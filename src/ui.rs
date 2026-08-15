@@ -286,17 +286,9 @@ fn render_models(app: &App, frame: &mut Frame, area: Rect) {
 
 fn render_thinking(app: &App, frame: &mut Frame, area: Rect) {
     let rows = app.modal_rows();
-    let default = app.default_thinking.as_deref();
     let items: Vec<ListItem> = rows
         .iter()
-        .map(|r| {
-            let is_default = default == Some(r.as_str());
-            let mut spans = vec![Span::raw(r.clone())];
-            if is_default {
-                spans.push(Span::styled("  default".to_string(), Style::new().fg(DIM)));
-            }
-            ListItem::new(Line::from(spans))
-        })
+        .map(|r| ListItem::new(Line::from(Span::raw(r.clone()))))
         .collect();
     let mut state = ListState::default();
     state.select(Some(app.modal_index()));
@@ -328,17 +320,10 @@ fn render_tuning(app: &App, frame: &mut Frame, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let val = if r.is_infinite() {
-                "∞".to_string()
-            } else if r.value == 0 {
-                format!("—  ({})", r.default_display())
-            } else {
-                r.value.to_string()
-            };
             let label = if editing && i == idx {
-                format!("{:<12}= {}█", r.label(), app.tuning_edit_buf())
+                format!("{:<13}= {}█", r.label(), app.tuning_edit_buf())
             } else {
-                format!("{:<12}= {}", r.label(), val)
+                format!("{:<13}= {}", r.label(), r.value_display())
             };
             ListItem::new(Line::from(label))
         })
@@ -395,6 +380,8 @@ fn help_lines(app: &App) -> Vec<&'static str> {
             "concurrency  how many agents run at the same time",
             "batch-size   how many files each agent reviews",
             "limit        review at most N files (most severe first)",
+            "min-severity only verdict findings at/above it (arrows cycle)",
+            "max-cost-usd stop at a resumable point past this spend",
         ]
     } else if !app.modal_rows().is_empty() {
         vec![

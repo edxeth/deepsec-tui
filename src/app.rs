@@ -31,6 +31,8 @@ pub struct Selection {
     pub concurrency: Option<u32>,
     pub batch_size: Option<u32>,
     pub limit: Option<u32>,
+    pub min_severity: Option<&'static str>,
+    pub max_cost_usd: Option<u32>,
 }
 
 /// The three wizard steps, derived from open state.
@@ -46,7 +48,14 @@ pub enum TuneKind {
     Concurrency,
     BatchSize,
     Limit,
+    /// revalidate only: verdict findings at this severity or above.
+    MinSeverity,
+    /// init/setup only: hard spend ceiling in USD.
+    MaxCostUsd,
 }
+
+/// Valid --min-severity values, best-first (deepsec severity order).
+pub const SEVERITIES: [&str; 6] = ["CRITICAL", "HIGH", "MEDIUM", "HIGH_BUG", "BUG", "LOW"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TuneRow {
@@ -60,13 +69,22 @@ impl TuneRow {
             TuneKind::Concurrency => "concurrency",
             TuneKind::BatchSize => "batch-size",
             TuneKind::Limit => "limit",
+            TuneKind::MinSeverity => "min-severity",
+            TuneKind::MaxCostUsd => "max-cost-usd",
         }
+    }
+
+    /// Cyclic enum fields cycle with arrows instead of counting.
+    fn is_enum(&self) -> bool {
+        matches!(self.kind, TuneKind::MinSeverity)
     }
     fn max(&self) -> u32 {
         match self.kind {
             TuneKind::Concurrency => 16,
             TuneKind::BatchSize => 10,
             TuneKind::Limit => 500,
+            TuneKind::MinSeverity => SEVERITIES.len() as u32,
+            TuneKind::MaxCostUsd => 1_000,
         }
     }
     /// What deepsec actually uses when this flag is omitted. Concurrency's
@@ -94,10 +112,19 @@ impl TuneRow {
                 // "all files" natively.
                 TuneKind::Concurrency => Some(1000),
                 TuneKind::BatchSize => Some(100_000),
-                TuneKind::Limit => None,
+                _ => None,
             }
         } else {
             (self.value > 0).then_some(self.value)
+        }
+    }
+
+    /// The severity selected on a MinSeverity row, if any.
+    pub fn severity(&self) -> Option<&'static str> {
+        if self.kind == TuneKind::MinSeverity && self.value > 0 && !self.is_infinite() {
+            SEVERITIES.get((self.value - 1) as usize).copied()
+        } else {
+            None
         }
     }
 
@@ -111,6 +138,21 @@ impl TuneRow {
             }
             TuneKind::BatchSize => "5".to_string(),
             TuneKind::Limit => "all".to_string(),
+            TuneKind::MinSeverity => "all".to_string(),
+            TuneKind::MaxCostUsd => "none".to_string(),
+        }
+    }
+
+    /// Value shown in the row (numbers, infinity, or the severity name).
+    pub fn value_display(&self) -> String {
+        if self.is_infinite() {
+            "∞".to_string()
+        } else if self.kind == TuneKind::MinSeverity && self.value > 0 {
+            SEVERITIES[(self.value - 1) as usize].to_string()
+        } else if self.value == 0 {
+            format!("—  ({})", self.default_display())
+        } else {
+            self.value.to_string()
         }
     }
 
@@ -119,6 +161,8 @@ impl TuneRow {
             TuneKind::Concurrency => "how many agents run at the same time",
             TuneKind::BatchSize => "how many files each agent reviews",
             TuneKind::Limit => "review at most this many files (most severe first)",
+            TuneKind::MinSeverity => "only verdict findings at this severity or above",
+            TuneKind::MaxCostUsd => "stop at a resumable point once spend exceeds this",
         }
     }
 }
@@ -169,6 +213,7 @@ impl Modal {
 
 pub struct App {
     pub providers: Vec<Provider>,
+    #[allow(dead_code)] // no longer used for preselection; kept for future use
     pub default_thinking: Option<String>,
     pub filter: String,
     pub filter_mode: bool,
@@ -402,8 +447,10 @@ impl App {
                             if let Some(buf) = t.editing.take() {
                                 let v: u32 = buf.parse().unwrap_or(0);
                                 let r = &mut t.rows[t.index];
-                                if v == 0 {
-                                    // typing 0 means infinity — for every field
+                                if r.is_enum() {
+                                    // severity rows don't take numbers
+                                } else if v == 0 {
+                                    // typing 0 means infinity — numeric fields
                                     r.value = TuneRow::INFINITE;
                                 } else {
                                     r.value = v.min(r.max());
@@ -430,7 +477,10 @@ impl App {
                             }
                             Key::Right => {
                                 let r = &mut t.rows[t.index];
-                                if r.is_infinite() {
+                                if r.is_enum() {
+                                    // 0 = default(all), 1..=6 = severities, wrap
+                                    r.value = (r.value + 1) % (r.max() + 1);
+                                } else if r.is_infinite() {
                                     // past the top wraps back to 1
                                     r.value = 1;
                                 } else if r.value < r.max() {
@@ -439,7 +489,10 @@ impl App {
                             }
                             Key::Left => {
                                 let r = &mut t.rows[t.index];
-                                if r.is_infinite() {
+                                if r.is_enum() {
+                                    let m = r.max();
+                                    r.value = if r.value == 0 { m } else { r.value - 1 };
+                                } else if r.is_infinite() {
                                     r.value = 0;
                                 } else if r.value <= 1 {
                                     // below the minimum — including straight
@@ -459,7 +512,9 @@ impl App {
                     self.show_help = true;
                 }
                 Key::Char(c) if c.is_ascii_digit() => {
-                    if let Some(t) = self.tuning.as_mut() {
+                    if let Some(t) = self.tuning.as_mut()
+                        && !t.rows[t.index].is_enum()
+                    {
                         // typing a digit jumps straight into the editor
                         t.editing = Some(c.to_string());
                     }
@@ -476,6 +531,11 @@ impl App {
                                 .find(|r| r.kind == k)
                                 .and_then(|r| r.emit())
                         };
+                        let sev = tuning
+                            .rows
+                            .iter()
+                            .find(|r| r.kind == TuneKind::MinSeverity)
+                            .and_then(|r| r.severity());
                         self.selected = Some(Selection {
                             provider: pending.provider,
                             model_id: pending.model_id,
@@ -484,8 +544,12 @@ impl App {
                             concurrency: val(TuneKind::Concurrency),
                             batch_size: val(TuneKind::BatchSize),
                             limit: val(TuneKind::Limit),
+                            min_severity: sev,
+                            max_cost_usd: val(TuneKind::MaxCostUsd),
                         });
-                    } else if let Some(t) = self.tuning.as_mut() {
+                    } else if let Some(t) = self.tuning.as_mut()
+                        && !t.rows[t.index].is_enum()
+                    {
                         // open typed-number editing on the focused field
                         let cur = t.rows[t.index].value;
                         let preload = if cur == TuneRow::INFINITE {
@@ -551,6 +615,8 @@ impl App {
                             concurrency: None,
                             batch_size: None,
                             limit: None,
+                            min_severity: None,
+                            max_cost_usd: None,
                         });
                     }
                 }
@@ -663,13 +729,14 @@ impl App {
             .into_iter()
             .map(str::to_string)
             .collect();
-        let mut index = rows.len(); // "(none)" row if no default matches
-        if let Some(default) = self.default_thinking.as_deref()
-            && let Some(pos) = rows.iter().position(|k| k == default)
-        {
-            index = pos;
+        // No settings-default preselection: the first (most "off") level is
+        // the starting point — the user always chooses.
+        let mut index = 0;
+        // "(none)" only when the model has no explicit "off" level; when
+        // "off" exists it already *is* the no-thinking choice.
+        if !rows.iter().any(|r| r == "off") {
+            rows.push("(none)".to_string());
         }
-        rows.push("(none)".to_string());
         // Returning from a later step restores the exact prior selection.
         if self.last_thinking > 0 && self.last_thinking < rows.len() {
             index = self.last_thinking;
@@ -702,8 +769,16 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
     //   init/setup:      --concurrency only
     //   process/revalidate: --concurrency --batch-size --limit
     match for_command {
-        Some("init") | Some("setup") => vec![row(TuneKind::Concurrency)],
-        Some("process") | Some("revalidate") => vec![
+        Some("init") | Some("setup") => {
+            vec![row(TuneKind::Concurrency), row(TuneKind::MaxCostUsd)]
+        }
+        Some("revalidate") => vec![
+            row(TuneKind::Concurrency),
+            row(TuneKind::BatchSize),
+            row(TuneKind::Limit),
+            row(TuneKind::MinSeverity),
+        ],
+        Some("process") => vec![
             row(TuneKind::Concurrency),
             row(TuneKind::BatchSize),
             row(TuneKind::Limit),
@@ -911,9 +986,11 @@ mod tests {
     fn full_flow_select_with_thinking() {
         let (_t, mut app) = fixture_app();
         app.on_key(Key::Enter); // open modal on preselected a1
-        assert!(app.modal_rows().iter().any(|k| k == "max"));
+        // no default preselection: first row (most "off") is the start
+        assert_eq!(app.modal_rows()[app.modal_index()], "high");
+        app.on_key(Key::Down); // user chooses max
         assert_eq!(app.modal_rows()[app.modal_index()], "max");
-        app.on_key(Key::Enter); // confirm default level
+        app.on_key(Key::Enter); // confirm chosen level
         let sel = app.selected.expect("selection made");
         assert_eq!(sel.provider, "alpha");
         assert_eq!(sel.model_id, "a1");
@@ -1045,7 +1122,11 @@ mod tests {
         assert_eq!(sel.concurrency, Some(2));
         assert_eq!(sel.batch_size, None);
         assert_eq!(sel.limit, None);
-        assert_eq!(sel.thinking.as_deref(), Some("max"));
+        assert_eq!(
+            sel.thinking.as_deref(),
+            Some("high"),
+            "first row preselected"
+        );
     }
 
     #[test]
@@ -1126,16 +1207,22 @@ mod tests {
         app.on_key(Key::Enter);
         assert_eq!(
             app.tuning_rows().len(),
-            1,
-            "init accepts only --concurrency"
+            2,
+            "init: concurrency + max-cost-usd"
         );
         assert_eq!(app.tuning_rows()[0].label(), "concurrency");
+        assert_eq!(app.tuning_rows()[1].label(), "max-cost-usd");
 
         let (_t2, mut app2) = tuning_fixture_app("zai", "glm-5.3");
         app2.set_for_command(Some("revalidate".into()));
         app2.on_key(Key::Enter);
         app2.on_key(Key::Enter);
-        assert_eq!(app2.tuning_rows().len(), 3, "revalidate accepts all three");
+        assert_eq!(
+            app2.tuning_rows().len(),
+            4,
+            "revalidate: + batch-size, limit, min-severity"
+        );
+        assert_eq!(app2.tuning_rows()[3].label(), "min-severity");
 
         let (_t3, mut app3) = tuning_fixture_app("zai", "glm-5.3");
         app3.on_key(Key::Enter);

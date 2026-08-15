@@ -38,6 +38,12 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if let Some(l) = sel.limit {
                 out.push_str(&format!(" --limit {l}"));
             }
+            if let Some(sev) = sel.min_severity {
+                out.push_str(&format!(" --min-severity {sev}"));
+            }
+            if let Some(c) = sel.max_cost_usd {
+                out.push_str(&format!(" --max-cost-usd {c}"));
+            }
             out.push('\n');
             out
         }
@@ -51,6 +57,8 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 "concurrency": sel.concurrency,
                 "batchSize": sel.batch_size,
                 "limit": sel.limit,
+                "minSeverity": sel.min_severity,
+                "maxCostUsd": sel.max_cost_usd,
             });
             format!("{value}\n")
         }
@@ -84,6 +92,12 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             }
             if let Some(l) = sel.limit {
                 deepsec.push_str(&format!(" --limit {l}"));
+            }
+            if let Some(sev) = sel.min_severity {
+                deepsec.push_str(&format!(" --min-severity {sev}"));
+            }
+            if let Some(c) = sel.max_cost_usd {
+                deepsec.push_str(&format!(" --max-cost-usd {c}"));
             }
             out.push_str(&format!("deepsec: {deepsec}\n"));
             out
@@ -161,6 +175,8 @@ mod tests {
             concurrency: None,
             batch_size: None,
             limit: None,
+            min_severity: None,
+            max_cost_usd: None,
         }
     }
 
@@ -173,6 +189,8 @@ mod tests {
             concurrency: Some(2),
             batch_size: Some(1),
             limit: Some(4),
+            min_severity: Some("HIGH"),
+            max_cost_usd: Some(20),
         }
     }
 
@@ -180,7 +198,7 @@ mod tests {
     fn deepsec_format_includes_tuning_flags() {
         assert_eq!(
             format_selection(&sel_tuned(), "deepsec"),
-            "--agent pi --model zai/glm-5.3 --thinking-level xhigh --concurrency 2 --batch-size 1 --limit 4\n"
+            "--agent pi --model zai/glm-5.3 --thinking-level xhigh --concurrency 2 --batch-size 1 --limit 4 --min-severity HIGH --max-cost-usd 20\n"
         );
     }
 

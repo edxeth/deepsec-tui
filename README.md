@@ -41,7 +41,7 @@ Standalone:
     dstune --format slug      # provider/model:level
     dstune --format deepsec   # --agent pi --model … --thinking-level …
 
-Command-aware tuning (`--for` shows only the fields that command accepts — init/setup take `--concurrency` only; process/revalidate also `--batch-size`/`--limit`):
+Command-aware tuning (`--for` shows only the fields that command accepts — init/setup offer `--concurrency` + `--max-cost-usd`; process also `--batch-size`/`--limit`; revalidate also `--min-severity`):
 
     dstune --format deepsec --for revalidate
 
