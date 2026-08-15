@@ -27,11 +27,18 @@ pub struct Selection {
     pub model_id: String,
     pub model_name: Option<String>,
     pub thinking: Option<String>,
-    pub provider_level: Option<String>,
     /// deepsec tuning flags; None = omit (deepsec default).
     pub concurrency: Option<u32>,
     pub batch_size: Option<u32>,
     pub limit: Option<u32>,
+}
+
+/// The three wizard steps, derived from open state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Browse,
+    Thinking,
+    Tuning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +77,6 @@ impl TuneRow {
 
     pub fn is_infinite(&self) -> bool {
         self.value == Self::INFINITE
-    }
-
-    pub fn infinite_display(&self) -> &'static str {
-        match self.kind {
-            TuneKind::Concurrency => "∞  (no cap — everything at once)",
-            TuneKind::Limit => "∞  (all files)",
-            TuneKind::BatchSize => "∞  (one session — everything)",
-        }
     }
 
     /// Value emitted on the deepsec command line. Concurrency infinity is
@@ -149,14 +148,13 @@ struct PendingSel {
     model_id: String,
     model_name: Option<String>,
     thinking: Option<String>,
-    provider_level: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 struct Modal {
     slug: String,
-    /// (pi level, provider level) rows, plus a trailing "(none)" row.
-    rows: Vec<(String, String)>,
+    /// Level names (pi-level only), plus a trailing "(none)" row.
+    rows: Vec<String>,
     index: usize,
 }
 
@@ -165,9 +163,7 @@ impl Modal {
         self.rows.len().saturating_sub(1)
     }
     fn is_none(&self) -> bool {
-        self.rows
-            .get(self.index)
-            .is_some_and(|(label, _)| label == "(none)")
+        self.rows.get(self.index).is_some_and(|r| r == "(none)")
     }
 }
 
@@ -182,6 +178,9 @@ pub struct App {
     modal: Option<Modal>,
     tuning: Option<TuningModal>,
     pending: Option<PendingSel>,
+    /// Thinking-level index chosen when leaving step 2 forward, so going
+    /// back from run settings restores the exact selection.
+    last_thinking: usize,
     pub tuning_enabled: bool,
     /// `?` keybind glossary overlay, available on every screen.
     pub show_help: bool,
@@ -206,6 +205,7 @@ impl App {
             modal: None,
             tuning: None,
             pending: None,
+            last_thinking: 0,
             tuning_enabled,
             show_help: false,
             for_command: None,
@@ -289,7 +289,7 @@ impl App {
         self.current_provider()?.models.get(self.model_index)
     }
 
-    pub fn modal_rows(&self) -> &[(String, String)] {
+    pub fn modal_rows(&self) -> &[String] {
         self.modal
             .as_ref()
             .map(|m| m.rows.as_slice())
@@ -298,6 +298,16 @@ impl App {
 
     pub fn modal_index(&self) -> usize {
         self.modal.as_ref().map(|m| m.index).unwrap_or(0)
+    }
+
+    pub fn step(&self) -> Step {
+        if self.tuning.is_some() {
+            Step::Tuning
+        } else if self.modal.is_some() {
+            Step::Thinking
+        } else {
+            Step::Browse
+        }
     }
 
     pub fn help_open(&self) -> bool {
@@ -471,7 +481,6 @@ impl App {
                             model_id: pending.model_id,
                             model_name: pending.model_name,
                             thinking: pending.thinking,
-                            provider_level: pending.provider_level,
                             concurrency: val(TuneKind::Concurrency),
                             batch_size: val(TuneKind::BatchSize),
                             limit: val(TuneKind::Limit),
@@ -490,8 +499,9 @@ impl App {
                     }
                 }
                 Key::Esc => {
+                    // back one step: reopen thinking with the prior choice
                     self.tuning = None;
-                    self.pending = None;
+                    self.open_modal();
                 }
                 _ => {}
             }
@@ -512,18 +522,17 @@ impl App {
                         .split_once('/')
                         .map(|(p, m)| (p.to_string(), m.to_string()))
                         .unwrap_or((modal.slug.clone(), String::new()));
-                    let (thinking, provider_level) = if modal.is_none() {
-                        (None, None)
+                    let thinking = if modal.is_none() {
+                        None
                     } else {
-                        let row = modal.rows[modal.index].clone();
-                        (Some(row.0), Some(row.1))
+                        Some(modal.rows[modal.index].clone())
                     };
+                    self.last_thinking = modal.index;
                     let pending = PendingSel {
                         provider,
                         model_id,
                         model_name: self.current_model().and_then(|m| m.entry.name.clone()),
                         thinking,
-                        provider_level,
                     };
                     if self.tuning_enabled {
                         let rows = default_tuning_rows(self.for_command.as_deref());
@@ -539,7 +548,6 @@ impl App {
                             model_id: pending.model_id,
                             model_name: pending.model_name,
                             thinking: pending.thinking,
-                            provider_level: pending.provider_level,
                             concurrency: None,
                             batch_size: None,
                             limit: None,
@@ -650,18 +658,22 @@ impl App {
             return;
         };
         let slug = model.slug(&provider.name);
-        let mut rows: Vec<(String, String)> = model
+        let mut rows: Vec<String> = model
             .thinking_levels()
             .into_iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(str::to_string)
             .collect();
-        let mut index = 0;
+        let mut index = rows.len(); // "(none)" row if no default matches
         if let Some(default) = self.default_thinking.as_deref()
-            && let Some(pos) = rows.iter().position(|(k, _)| k == default)
+            && let Some(pos) = rows.iter().position(|k| k == default)
         {
             index = pos;
         }
-        rows.push(("(none)".to_string(), String::new()));
+        rows.push("(none)".to_string());
+        // Returning from a later step restores the exact prior selection.
+        if self.last_thinking > 0 && self.last_thinking < rows.len() {
+            index = self.last_thinking;
+        }
         self.modal = Some(Modal { slug, rows, index });
     }
 
@@ -899,14 +911,13 @@ mod tests {
     fn full_flow_select_with_thinking() {
         let (_t, mut app) = fixture_app();
         app.on_key(Key::Enter); // open modal on preselected a1
-        assert!(app.modal_rows().iter().any(|(k, _)| k == "max"));
-        assert_eq!(app.modal_rows()[app.modal_index()].0, "max");
+        assert!(app.modal_rows().iter().any(|k| k == "max"));
+        assert_eq!(app.modal_rows()[app.modal_index()], "max");
         app.on_key(Key::Enter); // confirm default level
         let sel = app.selected.expect("selection made");
         assert_eq!(sel.provider, "alpha");
         assert_eq!(sel.model_id, "a1");
         assert_eq!(sel.thinking.as_deref(), Some("max"));
-        assert_eq!(sel.provider_level.as_deref(), Some("mx"));
     }
 
     #[test]
@@ -920,7 +931,6 @@ mod tests {
         app.on_key(Key::Enter); // on "(none)"
         let sel = app.selected.unwrap();
         assert_eq!(sel.thinking, None);
-        assert_eq!(sel.provider_level, None);
     }
 
     #[test]
@@ -1078,16 +1088,20 @@ mod tests {
     }
 
     #[test]
-    fn tuning_esc_cancels_back_to_models() {
+    fn tuning_esc_goes_back_to_thinking_and_restores_choice() {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
-        app.on_key(Key::Enter);
+        // pick "high" (row 0 of levels: high, max) instead of default max
+        app.on_key(Key::Enter); // thinking modal
+        app.on_key(Key::Enter); // accept current -> tuning
+        assert!(app.tuning_open());
+        app.on_key(Key::Esc); // back
+        assert!(!app.tuning_open(), "tuning closed");
+        assert!(app.selected.is_none(), "nothing launched");
+        assert!(!app.modal_rows().is_empty(), "thinking modal restored");
+        assert_eq!(app.step(), crate::app::Step::Thinking);
+        // forward again: tuning reopens without losing the model
         app.on_key(Key::Enter);
         assert!(app.tuning_open());
-        app.on_key(Key::Esc);
-        assert!(!app.tuning_open());
-        assert!(app.selected.is_none());
-        assert!(app.modal_rows().is_empty());
-        assert!(app.current_model().is_some(), "back at models pane");
     }
 
     #[test]

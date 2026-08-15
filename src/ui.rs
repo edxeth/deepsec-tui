@@ -1,11 +1,92 @@
-//! Ratatui rendering, kept thin over the App state machine.
+//! dstune interface — a three-step wizard over the App state machine.
+//!
+//! Design language (stark-technical, dark):
+//! - one accent (cyan) for focus and the current wizard step
+//! - green reserved exclusively for the launch action
+//! - dim chrome; bold only for the selected row, brand, and active step
+//! - rounded borders on modal surfaces, plain on the browse panes
+//! - a persistent keycap footer; `?` for the full glossary anywhere
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, Step};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph};
+
+const ACCENT: Color = Color::Cyan;
+const LAUNCH: Color = Color::LightGreen;
+const DIM: Color = Color::DarkGray;
+
+fn keycap(k: &str, label: &str) -> Vec<Span<'static>> {
+    vec![
+        Span::styled("[".to_string(), Style::new().fg(DIM)),
+        Span::styled(k.to_string(), Style::new().fg(ACCENT)),
+        Span::styled("] ".to_string(), Style::new().fg(DIM)),
+        Span::styled(format!("{label}  "), Style::new().fg(DIM)),
+    ]
+}
+
+fn footer_line(app: &App) -> Line<'static> {
+    let mut spans: Vec<Span> = Vec::new();
+    if app.help_open() {
+        spans.push(Span::styled(
+            "any key closes".to_string(),
+            Style::new().fg(DIM),
+        ));
+        return Line::from(spans);
+    }
+    if app.tuning_open() {
+        if app.tuning_editing() {
+            spans.extend(keycap("0-9", "type"));
+            spans.extend(keycap("⏎", "set"));
+            spans.extend(keycap("esc", "cancel"));
+        } else {
+            spans.extend(keycap("↑↓", "field"));
+            spans.extend(keycap("←→", "value"));
+            spans.extend(keycap("0", "∞"));
+            spans.extend(keycap("d", "default"));
+            spans.extend(keycap("tab", "go"));
+            spans.extend(keycap("esc", "back"));
+        }
+    } else if !app.modal_rows().is_empty() {
+        spans.extend(keycap("↑↓", "level"));
+        spans.extend(keycap("⏎", "next"));
+        spans.extend(keycap("esc", "back"));
+    } else if app.filter_mode {
+        spans.extend(keycap("⏎", "apply"));
+        spans.extend(keycap("esc", "clear"));
+    } else {
+        spans.extend(keycap("↑↓", "move"));
+        spans.extend(keycap("⏎", "select"));
+        spans.extend(keycap("/", "filter"));
+        spans.extend(keycap("esc", "back"));
+        spans.extend(keycap("q", "quit"));
+    }
+    spans.push(Span::styled("? keys".to_string(), Style::new().fg(ACCENT)));
+    Line::from(spans)
+}
+
+fn step_rail(app: &App) -> Line<'static> {
+    let step = app.step();
+    let mk = |_n: &str, label: &str, state: Step| -> Vec<Span<'static>> {
+        let (marker, style) = match (state == step, step > state) {
+            (true, _) => ("●", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            (false, true) => ("✓", Style::new().fg(DIM)),
+            (false, false) => ("○", Style::new().fg(DIM)),
+        };
+        vec![
+            Span::styled(format!("{marker} "), style),
+            Span::styled(label.to_string(), style),
+        ]
+    };
+    let mut spans = mk("1", "model", Step::Browse);
+    spans.push(Span::styled("  ›  ".to_string(), Style::new().fg(DIM)));
+    spans.extend(mk("2", "thinking", Step::Thinking));
+    spans.push(Span::styled("  ›  ".to_string(), Style::new().fg(DIM)));
+    spans.extend(mk("3", "run settings", Step::Tuning));
+    Line::from(spans)
+}
 
 pub fn render(app: &App, frame: &mut Frame) {
     let [header, main, footer] = Layout::vertical([
@@ -15,24 +96,53 @@ pub fn render(app: &App, frame: &mut Frame) {
     ])
     .areas(frame.area());
 
-    let filter_line = if app.filter_mode {
+    // brand + step rail
+    let brand = Line::from(vec![
+        Span::styled(
+            "dstune".to_string(),
+            Style::new()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  pick · tune · launch".to_string(), Style::new().fg(DIM)),
+    ]);
+    let [brand_area, rail_area] =
+        Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).areas(header);
+    frame.render_widget(Paragraph::new(brand), brand_area);
+    frame.render_widget(
+        Paragraph::new(step_rail(app)).alignment(ratatui::layout::Alignment::Right),
+        rail_area,
+    );
+
+    // filter / context line
+    let ctx = if app.filter_mode {
         Line::from(vec![
-            Span::styled("filter: ", Style::new().fg(Color::Yellow)),
-            Span::raw(app.filter.clone()),
-            Span::styled("█", Style::new().fg(Color::Yellow)),
-        ])
-    } else if app.filter.is_empty() {
-        Line::from(Span::styled(
-            "pi model picker — press / to filter",
-            Style::new().fg(Color::DarkGray),
-        ))
-    } else {
-        Line::from(vec![
-            Span::styled("filter: ", Style::new().fg(Color::DarkGray)),
+            Span::styled("filter ".to_string(), Style::new().fg(DIM)),
             Span::styled(app.filter.clone(), Style::new().fg(Color::Yellow)),
+            Span::styled("█".to_string(), Style::new().fg(Color::Yellow)),
         ])
+    } else if !app.filter.is_empty() {
+        Line::from(vec![
+            Span::styled("filter ".to_string(), Style::new().fg(DIM)),
+            Span::styled(app.filter.clone(), Style::new().fg(Color::Yellow)),
+            Span::styled("  (esc clears)".to_string(), Style::new().fg(DIM)),
+        ])
+    } else {
+        Line::from(Span::styled(
+            format!(
+                "{} models · ◆ = yours",
+                app.providers.iter().map(|p| p.models.len()).sum::<usize>()
+            ),
+            Style::new().fg(DIM),
+        ))
     };
-    frame.render_widget(Paragraph::new(filter_line), header);
+    let ctx_line = Rect {
+        x: header.x,
+        y: header.y + 1,
+        width: header.width,
+        height: 1,
+    };
+    frame.render_widget(Paragraph::new(ctx), ctx_line);
 
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(main);
@@ -41,53 +151,67 @@ pub fn render(app: &App, frame: &mut Frame) {
     render_models(app, frame, right);
 
     if !app.modal_rows().is_empty()
-        && let Some(area) = modal_area(main)
+        && let Some(area) = centered(
+            main,
+            44,
+            (app.modal_rows().len() as u16 + 2).min(main.height),
+        )
     {
-        render_modal(app, frame, area);
+        render_thinking(app, frame, area);
     }
-    if app.tuning_open()
-        && let Some(area) = modal_area(main)
-    {
-        render_tuning(app, frame, area);
+    if app.tuning_open() {
+        let h = (app.tuning_rows().len() as u16 + 4).min(main.height);
+        if let Some(area) = centered(main, 64, h) {
+            render_tuning(app, frame, area);
+        }
     }
 
-    let hint = if app.tuning_open() {
-        "↑/↓ field · ←→ or digits edit · 0 = ∞ · d default · Tab start · Esc back · ? keys"
-    } else if app.modal_rows().is_empty() {
-        "↑/↓ move · Tab/←→ switch pane · Enter select · / filter · Esc back · q quit · ? keys"
-    } else {
-        "↑/↓ level · Enter confirm · Esc back · ? keys"
-    };
-    frame.render_widget(
-        Paragraph::new(Span::styled(hint, Style::new().fg(Color::DarkGray))),
-        footer,
-    );
+    frame.render_widget(Paragraph::new(footer_line(app)), footer);
 
     if app.help_open() {
-        render_help(app, frame, main);
+        let lines = help_lines(app);
+        let h = (lines.len() as u16 + 2).min(main.height);
+        if let Some(area) = centered(main, 56, h) {
+            render_help(app, frame, area, lines);
+        }
     }
 }
 
-fn pane_style(focused: bool) -> Style {
-    if focused {
-        Style::new().fg(Color::Cyan)
-    } else {
-        Style::new().fg(Color::DarkGray)
+fn centered(parent: Rect, width: u16, height: u16) -> Option<Rect> {
+    if parent.width < width || parent.height < height {
+        return None;
     }
+    Some(Rect {
+        x: parent.x + (parent.width - width) / 2,
+        y: parent.y + (parent.height - height) / 2,
+        width,
+        height,
+    })
+}
+
+fn selected_row_style() -> Style {
+    Style::new()
+        .bg(Color::DarkGray)
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD)
 }
 
 fn render_providers(app: &App, frame: &mut Frame, area: Rect) {
-    let focused =
-        app.focus == Focus::Providers && app.modal_rows().is_empty() && !app.tuning_open();
+    let focused = app.focus == Focus::Providers && app.step() == Step::Browse;
     let visible = app.visible_provider_indices();
     let items: Vec<ListItem> = visible
         .iter()
         .map(|&i| {
             let p = &app.providers[i];
-            let tag = if p.user_defined { " ◆" } else { "" };
+            let marker = if p.user_defined {
+                Span::styled(" ◆".to_string(), Style::new().fg(Color::LightYellow))
+            } else {
+                Span::raw("")
+            };
             ListItem::new(Line::from(vec![
-                Span::raw(format!("{} ({})", p.name, p.models.len())),
-                Span::styled(tag, Style::new().fg(Color::LightYellow)),
+                Span::raw(format!("{} ", p.name)),
+                Span::styled(format!("({})", p.models.len()), Style::new().fg(DIM)),
+                marker,
             ]))
         })
         .collect();
@@ -95,26 +219,25 @@ fn render_providers(app: &App, frame: &mut Frame, area: Rect) {
     if let Some(pos) = visible.iter().position(|&i| i == app.provider_index()) {
         state.select(Some(pos));
     }
+    let border = if focused { ACCENT } else { DIM };
     frame.render_stateful_widget(
         List::new(items)
             .block(
                 Block::new()
                     .borders(Borders::ALL)
-                    .border_style(pane_style(focused))
-                    .title(" Providers "),
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(border))
+                    .title(Span::styled(" providers ", Style::new().fg(border))),
             )
-            .highlight_style(
-                Style::new()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            .highlight_style(selected_row_style())
+            .highlight_symbol("❯ "),
         area,
         &mut state,
     );
 }
 
 fn render_models(app: &App, frame: &mut Frame, area: Rect) {
-    let focused = app.focus == Focus::Models && app.modal_rows().is_empty() && !app.tuning_open();
+    let focused = app.focus == Focus::Models && app.step() == Step::Browse;
     let items: Vec<ListItem> = app
         .current_provider()
         .map(|p| {
@@ -125,13 +248,13 @@ fn render_models(app: &App, frame: &mut Frame, area: Rect) {
                     if let Some(name) = m.entry.name.as_deref()
                         && name != m.entry.id
                     {
-                        spans.push(Span::styled(
-                            format!(" — {name}"),
-                            Style::new().fg(Color::DarkGray),
-                        ));
+                        spans.push(Span::styled(format!(" · {name}"), Style::new().fg(DIM)));
                     }
                     if m.is_reasoning() {
-                        spans.push(Span::styled(" ⋅R", Style::new().fg(Color::LightGreen)));
+                        spans.push(Span::styled(
+                            " ⋅R".to_string(),
+                            Style::new().fg(Color::LightGreen),
+                        ));
                     }
                     ListItem::new(Line::from(spans))
                 })
@@ -140,182 +263,39 @@ fn render_models(app: &App, frame: &mut Frame, area: Rect) {
         .unwrap_or_default();
     let mut state = ListState::default();
     state.select(Some(app.model_index()));
+    let title = app
+        .current_provider()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "models".to_string());
+    let border = if focused { ACCENT } else { DIM };
     frame.render_stateful_widget(
         List::new(items)
             .block(
                 Block::new()
                     .borders(Borders::ALL)
-                    .border_style(pane_style(focused))
-                    .title(format!(
-                        " {} ",
-                        app.current_provider()
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("Models")
-                    )),
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(border))
+                    .title(Span::styled(format!(" {title} "), Style::new().fg(border))),
             )
-            .highlight_style(
-                Style::new()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            .highlight_style(selected_row_style())
+            .highlight_symbol("❯ "),
         area,
         &mut state,
     );
 }
 
-fn help_lines(app: &App) -> Vec<&'static str> {
-    if app.tuning_open() {
-        vec![
-            "↑/↓      select field",
-            "←/→      change value · ← from default or 1 = ∞",
-            "digits   start typing to edit the value",
-            "0        infinity: no cap / one session / all files",
-            "d        reset field to deepsec default",
-            "Tab      jump to the start row",
-            "Esc      cancel back to model list",
-            "",
-            "concurrency  how many agents run at the same time",
-            "batch-size   how many files each agent reviews",
-            "limit        review at most N files (most severe first)",
-            "",
-            "deepsec runs many short-lived agents — one per file",
-            "group — instead of one long conversation.",
-        ]
-    } else if !app.modal_rows().is_empty() {
-        vec![
-            "↑/↓      choose thinking level",
-            "Enter    confirm level",
-            "Esc      back to model list",
-        ]
-    } else {
-        vec![
-            "↑/↓      move within list",
-            "Tab/→    jump to models pane",
-            "Enter    select model",
-            "/        type to filter",
-            "Esc      clear filter / quit",
-            "q        quit",
-        ]
-    }
-}
-
-fn render_help(app: &App, frame: &mut Frame, area: Rect) {
-    let lines = help_lines(app);
-    let height = (lines.len() as u16 + 2).min(area.height);
-    let width = 52u16.min(area.width);
-    let rect = Rect {
-        x: area.x + (area.width.saturating_sub(width)) / 2,
-        y: area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    };
-    let items: Vec<ListItem> = lines
+fn render_thinking(app: &App, frame: &mut Frame, area: Rect) {
+    let rows = app.modal_rows();
+    let default = app.default_thinking.as_deref();
+    let items: Vec<ListItem> = rows
         .iter()
-        .map(|l| ListItem::new(Line::from(*l)))
-        .collect();
-    frame.render_widget(Clear, rect);
-    frame.render_widget(
-        List::new(items).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_style(Style::new().fg(Color::LightCyan))
-                .title(" keys — any key closes "),
-        ),
-        rect,
-    );
-}
-
-fn render_tuning(app: &App, frame: &mut Frame, area: Rect) {
-    let rows = app.tuning_rows();
-    if rows.is_empty() {
-        return;
-    }
-    let idx = app.tuning_index();
-    let editing = app.tuning_editing();
-    let mut items: Vec<ListItem> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let val = if r.is_infinite() {
-                r.infinite_display().to_string()
-            } else if r.value == 0 {
-                format!("—  (default: {})", r.default_display())
-            } else {
-                r.value.to_string()
-            };
-            let label = if editing && i == idx {
-                format!("{}  =  {}█", r.label(), app.tuning_edit_buf())
-            } else {
-                format!("{}  =  {}", r.label(), val)
-            };
-            ListItem::new(Line::from(label))
-        })
-        .collect();
-    items.push(ListItem::new(Line::from(
-        "▸ start deepsec with these settings",
-    )));
-    let mut state = ListState::default();
-    state.select(Some(idx));
-    frame.render_widget(Clear, area);
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(
-                Block::new()
-                    .borders(Borders::ALL)
-                    .border_style(Style::new().fg(Color::LightYellow))
-                    .title(" run settings — each file group gets its own short-lived agent "),
-            )
-            .highlight_style(
-                Style::new()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        area,
-        &mut state,
-    );
-    // description of the focused row, bottom line inside the box
-    if let Some(r) = rows.get(idx) {
-        let inner = Rect {
-            x: area.x + 2,
-            y: area.y + area.height.saturating_sub(2),
-            width: area.width.saturating_sub(4),
-            height: 1,
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                r.description(),
-                Style::new().fg(Color::DarkGray),
-            )),
-            inner,
-        );
-    }
-}
-
-fn modal_area(parent: Rect) -> Option<Rect> {
-    if parent.height < 8 || parent.width < 30 {
-        return None;
-    }
-    let width = (parent.width * 3 / 5).clamp(30, parent.width);
-    let height = (parent.height / 2).clamp(5, parent.height);
-    Some(Rect {
-        x: parent.x + (parent.width.saturating_sub(width)) / 2,
-        y: parent.y + (parent.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    })
-}
-
-fn render_modal(app: &App, frame: &mut Frame, area: Rect) {
-    let items: Vec<ListItem> = app
-        .modal_rows()
-        .iter()
-        .map(|(pi, prov)| {
-            let label = if pi == "(none)" || prov.is_empty() {
-                pi.clone()
-            } else {
-                format!("{pi}  →  {prov}")
-            };
-            ListItem::new(Line::from(label))
+        .map(|r| {
+            let is_default = default == Some(r.as_str());
+            let mut spans = vec![Span::raw(r.clone())];
+            if is_default {
+                spans.push(Span::styled("  default".to_string(), Style::new().fg(DIM)));
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect();
     let mut state = ListState::default();
@@ -326,15 +306,128 @@ fn render_modal(app: &App, frame: &mut Frame, area: Rect) {
             .block(
                 Block::new()
                     .borders(Borders::ALL)
-                    .border_style(Style::new().fg(Color::LightMagenta))
-                    .title(format!(" thinking — {} ", app.modal_title())),
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(ACCENT))
+                    .title(Span::styled(
+                        format!(" thinking — {} ", app.modal_title()),
+                        Style::new().fg(ACCENT),
+                    )),
             )
-            .highlight_style(
-                Style::new()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            .highlight_style(selected_row_style())
+            .highlight_symbol("❯ "),
         area,
         &mut state,
+    );
+}
+
+fn render_tuning(app: &App, frame: &mut Frame, area: Rect) {
+    let rows = app.tuning_rows();
+    let idx = app.tuning_index();
+    let editing = app.tuning_editing();
+    let mut items: Vec<ListItem> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let val = if r.is_infinite() {
+                "∞".to_string()
+            } else if r.value == 0 {
+                format!("—  ({})", r.default_display())
+            } else {
+                r.value.to_string()
+            };
+            let label = if editing && i == idx {
+                format!("{:<12}= {}█", r.label(), app.tuning_edit_buf())
+            } else {
+                format!("{:<12}= {}", r.label(), val)
+            };
+            ListItem::new(Line::from(label))
+        })
+        .collect();
+    items.push(ListItem::new(Line::from(Span::styled(
+        "▸ start deepsec".to_string(),
+        Style::new().fg(LAUNCH).add_modifier(Modifier::BOLD),
+    ))));
+    let mut state = ListState::default();
+    state.select(Some(idx));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(
+                Block::new()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(ACCENT))
+                    .title(Span::styled(
+                        " run settings ".to_string(),
+                        Style::new().fg(ACCENT),
+                    )),
+            )
+            .highlight_style(selected_row_style())
+            .highlight_symbol("❯ "),
+        area,
+        &mut state,
+    );
+    if let Some(r) = rows.get(idx) {
+        let inner = Rect {
+            x: area.x + 2,
+            y: area.y + area.height.saturating_sub(2),
+            width: area.width.saturating_sub(4),
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(r.description(), Style::new().fg(DIM))),
+            inner,
+        );
+    }
+}
+
+fn help_lines(app: &App) -> Vec<&'static str> {
+    if app.tuning_open() {
+        vec![
+            "↑/↓      select field",
+            "←/→      change value · from default or 1, ← = ∞",
+            "digits   start typing to edit the value",
+            "0        infinity: no cap / one session / all files",
+            "d        reset field to deepsec default",
+            "tab      jump to the start row",
+            "esc      back to thinking level",
+            "",
+            "concurrency  how many agents run at the same time",
+            "batch-size   how many files each agent reviews",
+            "limit        review at most N files (most severe first)",
+        ]
+    } else if !app.modal_rows().is_empty() {
+        vec![
+            "↑/↓      choose thinking level",
+            "⏎        next: run settings",
+            "esc/←    back to model list",
+        ]
+    } else {
+        vec![
+            "↑/↓      move within list",
+            "tab/→    jump to models pane",
+            "⏎        select model",
+            "/        type to filter",
+            "esc      clear filter / back",
+            "q        quit",
+        ]
+    }
+}
+
+fn render_help(_app: &App, frame: &mut Frame, area: Rect, lines: Vec<&'static str>) {
+    let items: Vec<ListItem> = lines
+        .iter()
+        .map(|l| ListItem::new(Line::from(*l)))
+        .collect();
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        List::new(items).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(ACCENT))
+                .title(Span::styled(" keys ", Style::new().fg(ACCENT))),
+        ),
+        area,
     );
 }

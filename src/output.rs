@@ -47,7 +47,6 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 "model": sel.model_id,
                 "name": sel.model_name,
                 "thinking": sel.thinking,
-                "providerLevel": sel.provider_level,
                 "deepsecThinking": sel.thinking.as_deref().map(deepsec_thinking),
                 "concurrency": sel.concurrency,
                 "batchSize": sel.batch_size,
@@ -61,12 +60,9 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 Some(name) => out.push_str(&format!("{slug} — {name}\n")),
                 None => out.push_str(&format!("{slug}\n")),
             }
-            match (&sel.thinking, &sel.provider_level) {
-                (Some(t), Some(pl)) => {
-                    out.push_str(&format!("thinking: {t} (provider level: {pl})\n"))
-                }
-                (Some(t), None) => out.push_str(&format!("thinking: {t}\n")),
-                _ => out.push_str("thinking: (none)\n"),
+            match &sel.thinking {
+                Some(t) => out.push_str(&format!("thinking: {t}\n")),
+                None => out.push_str("thinking: (none)\n"),
             }
             let pi = match &sel.thinking {
                 Some(t) => format!("{slug}:{t}"),
@@ -109,10 +105,7 @@ pub fn list_text(cfg: &Config, json: bool) -> String {
                         "name": m.entry.name,
                         "reasoning": m.is_reasoning(),
                         "contextWindow": m.entry.context_window,
-                        "thinkingLevels": m.thinking_levels()
-                            .into_iter()
-                            .map(|(k, v)| (k.to_string(), v.to_string()))
-                            .collect::<std::collections::BTreeMap<_, _>>(),
+                        "thinkingLevels": m.thinking_levels(),
                     })).collect::<Vec<_>>(),
                 })
             })
@@ -136,18 +129,7 @@ pub fn list_text(cfg: &Config, json: bool) -> String {
             let levels = if levels.is_empty() {
                 String::new()
             } else {
-                let joined = levels
-                    .iter()
-                    .map(|(k, v)| {
-                        if k == v {
-                            (*k).to_string()
-                        } else {
-                            format!("{k}->{v}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(" thinking: {joined}")
+                format!(" thinking: {}", levels.join(", "))
             };
             out.push_str(&format!(
                 "  {}{}{}{}\n",
@@ -170,13 +152,12 @@ pub fn list_text(cfg: &Config, json: bool) -> String {
 mod tests {
     use super::*;
 
-    fn sel(thinking: Option<&str>, provider_level: Option<&str>) -> Selection {
+    fn sel(thinking: Option<&str>) -> Selection {
         Selection {
             provider: "zai".into(),
             model_id: "glm-5.3".into(),
             model_name: Some("GLM 5.3".into()),
             thinking: thinking.map(String::from),
-            provider_level: provider_level.map(String::from),
             concurrency: None,
             batch_size: None,
             limit: None,
@@ -189,7 +170,6 @@ mod tests {
             model_id: "glm-5.3".into(),
             model_name: None,
             thinking: Some("max".into()),
-            provider_level: Some("max".into()),
             concurrency: Some(2),
             batch_size: Some(1),
             limit: Some(4),
@@ -206,7 +186,7 @@ mod tests {
 
     #[test]
     fn deepsec_format_omits_unset_tuning() {
-        let text = format_selection(&sel(Some("high"), None), "deepsec");
+        let text = format_selection(&sel(Some("high")), "deepsec");
         assert_eq!(
             text,
             "--agent pi --model zai/glm-5.3 --thinking-level high\n"
@@ -223,9 +203,9 @@ mod tests {
 
     #[test]
     fn human_format() {
-        let text = format_selection(&sel(Some("max"), Some("mx")), "human");
+        let text = format_selection(&sel(Some("max")), "human");
         assert!(text.contains("zai/glm-5.3 — GLM 5.3"));
-        assert!(text.contains("thinking: max (provider level: mx)"));
+        assert!(text.contains("thinking: max"));
         assert!(text.contains("pi:      zai/glm-5.3:max"));
         assert!(text.contains("deepsec: --agent pi --model zai/glm-5.3 --thinking-level xhigh"));
     }
@@ -233,17 +213,17 @@ mod tests {
     #[test]
     fn slug_and_deepsec_and_json_formats() {
         assert_eq!(
-            format_selection(&sel(Some("high"), Some("hi")), "slug"),
+            format_selection(&sel(Some("high")), "slug"),
             "zai/glm-5.3:high\n"
         );
         assert_eq!(
-            format_selection(&sel(Some("max"), Some("mx")), "deepsec"),
+            format_selection(&sel(Some("max")), "deepsec"),
             "--agent pi --model zai/glm-5.3 --thinking-level xhigh\n"
         );
-        let json = format_selection(&sel(None, None), "json");
+        let json = format_selection(&sel(None), "json");
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["model"], "glm-5.3");
         assert_eq!(parsed["thinking"], serde_json::Value::Null);
-        assert_eq!(format_selection(&sel(None, None), "slug"), "zai/glm-5.3\n");
+        assert_eq!(format_selection(&sel(None), "slug"), "zai/glm-5.3\n");
     }
 }

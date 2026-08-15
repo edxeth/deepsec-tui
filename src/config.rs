@@ -127,9 +127,11 @@ impl Model {
         self.entry.reasoning.unwrap_or(false)
     }
 
-    /// Thinking levels supported by this model: map keys with non-null
+    /// Thinking level names this model supports: map keys with non-null
     /// provider values, in canonical order (unknown keys appended sorted).
-    pub fn thinking_levels(&self) -> Vec<(&str, &str)> {
+    /// Only the Pi-level names are surfaced — the provider-side mapping is
+    /// resolver detail the user never needs to see.
+    pub fn thinking_levels(&self) -> Vec<&str> {
         let Some(map) = self.entry.thinking_level_map.as_ref() else {
             return Vec::new();
         };
@@ -145,9 +147,6 @@ impl Model {
                 .unwrap_or(CANONICAL_LEVELS.len())
         });
         levels
-            .into_iter()
-            .filter_map(|k| map.get(k).and_then(|v| v.as_deref()).map(|v| (k, v)))
-            .collect()
     }
 }
 
@@ -425,7 +424,7 @@ mod tests {
         let cost = m.entry.cost.as_ref().unwrap();
         assert_eq!(cost.input, Some(9.0), "override patches cost.input");
         assert_eq!(cost.output, Some(2.0), "cost.output survives merge");
-        assert_eq!(m.thinking_levels(), vec![("high", "high")]);
+        assert_eq!(m.thinking_levels(), vec!["high"]);
     }
 
     #[test]
@@ -443,7 +442,7 @@ mod tests {
         let m = &p.models[0];
         assert_eq!(
             m.thinking_levels(),
-            vec![("high", "H"), ("max", "M")],
+            vec!["high", "max"],
             "null entries dropped, canonical order"
         );
     }
@@ -516,10 +515,7 @@ mod tests {
             },
             source: Source::Catalog,
         };
-        assert_eq!(
-            m.thinking_levels(),
-            vec![("low", "L"), ("max", "M"), ("zzz", "Z")]
-        );
+        assert_eq!(m.thinking_levels(), vec!["low", "max", "zzz"]);
     }
 
     #[test]
