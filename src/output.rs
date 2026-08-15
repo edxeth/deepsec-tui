@@ -44,6 +44,12 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if let Some(c) = sel.max_cost_usd {
                 out.push_str(&format!(" --max-cost-usd {c}"));
             }
+            if let Some(d) = sel.diff {
+                out.push_str(&format!(" {d}"));
+            }
+            if sel.reinvestigate {
+                out.push_str(" --reinvestigate");
+            }
             out.push('\n');
             out
         }
@@ -59,6 +65,8 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 "limit": sel.limit,
                 "minSeverity": sel.min_severity,
                 "maxCostUsd": sel.max_cost_usd,
+                "diff": sel.diff,
+                "reinvestigate": sel.reinvestigate,
             });
             format!("{value}\n")
         }
@@ -98,6 +106,12 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             }
             if let Some(c) = sel.max_cost_usd {
                 deepsec.push_str(&format!(" --max-cost-usd {c}"));
+            }
+            if let Some(d) = sel.diff {
+                deepsec.push_str(&format!(" {d}"));
+            }
+            if sel.reinvestigate {
+                deepsec.push_str(" --reinvestigate");
             }
             out.push_str(&format!("deepsec: {deepsec}\n"));
             out
@@ -177,6 +191,8 @@ mod tests {
             limit: None,
             min_severity: None,
             max_cost_usd: None,
+            diff: None,
+            reinvestigate: false,
         }
     }
 
@@ -191,6 +207,8 @@ mod tests {
             limit: Some(4),
             min_severity: Some("HIGH"),
             max_cost_usd: Some(20),
+            diff: None,
+            reinvestigate: false,
         }
     }
 

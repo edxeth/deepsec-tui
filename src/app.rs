@@ -33,6 +33,10 @@ pub struct Selection {
     pub limit: Option<u32>,
     pub min_severity: Option<&'static str>,
     pub max_cost_usd: Option<u32>,
+    /// Selected --diff* flag name for process runs.
+    pub diff: Option<&'static str>,
+    /// Emit --reinvestigate (another pass over all files).
+    pub reinvestigate: bool,
 }
 
 /// The three wizard steps, derived from open state.
@@ -52,7 +56,18 @@ pub enum TuneKind {
     MinSeverity,
     /// init/setup only: hard spend ceiling in USD.
     MaxCostUsd,
+    /// process only: analyze only files changed vs a git state.
+    Diff,
+    /// process only: run another analysis pass over all files.
+    Reinvestigate,
 }
+
+/// Cyclic choices for the diff row: mode label -> emitted flag.
+pub const DIFF_MODES: [(&str, &str); 3] = [
+    ("vs HEAD", "--diff"),
+    ("staged", "--diff-staged"),
+    ("working", "--diff-working"),
+];
 
 /// Valid --min-severity values, best-first (deepsec severity order).
 pub const SEVERITIES: [&str; 6] = ["CRITICAL", "HIGH", "MEDIUM", "HIGH_BUG", "BUG", "LOW"];
@@ -71,12 +86,17 @@ impl TuneRow {
             TuneKind::Limit => "limit",
             TuneKind::MinSeverity => "min-severity",
             TuneKind::MaxCostUsd => "max-cost-usd",
+            TuneKind::Diff => "diff",
+            TuneKind::Reinvestigate => "reinvestigate",
         }
     }
 
     /// Cyclic enum fields cycle with arrows instead of counting.
     fn is_enum(&self) -> bool {
-        matches!(self.kind, TuneKind::MinSeverity)
+        matches!(
+            self.kind,
+            TuneKind::MinSeverity | TuneKind::Diff | TuneKind::Reinvestigate
+        )
     }
     fn max(&self) -> u32 {
         match self.kind {
@@ -85,6 +105,8 @@ impl TuneRow {
             TuneKind::Limit => 500,
             TuneKind::MinSeverity => SEVERITIES.len() as u32,
             TuneKind::MaxCostUsd => 1_000,
+            TuneKind::Diff => DIFF_MODES.len() as u32,
+            TuneKind::Reinvestigate => 1,
         }
     }
     /// What deepsec actually uses when this flag is omitted. Concurrency's
@@ -128,6 +150,20 @@ impl TuneRow {
         }
     }
 
+    /// The emitted flag for the selected diff mode, if any.
+    pub fn diff_flag(&self) -> Option<&'static str> {
+        if self.kind == TuneKind::Diff && self.value > 0 && !self.is_infinite() {
+            DIFF_MODES.get((self.value - 1) as usize).map(|m| m.1)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a Reinvestigate row is switched on.
+    pub fn reinvestigate_on(&self) -> bool {
+        self.kind == TuneKind::Reinvestigate && self.value > 0 && !self.is_infinite()
+    }
+
     pub fn default_display(&self) -> String {
         match self.kind {
             TuneKind::Concurrency => {
@@ -140,6 +176,8 @@ impl TuneRow {
             TuneKind::Limit => "all".to_string(),
             TuneKind::MinSeverity => "all".to_string(),
             TuneKind::MaxCostUsd => "none".to_string(),
+            TuneKind::Diff => "all files".to_string(),
+            TuneKind::Reinvestigate => "off".to_string(),
         }
     }
 
@@ -149,6 +187,10 @@ impl TuneRow {
             "∞".to_string()
         } else if self.kind == TuneKind::MinSeverity && self.value > 0 {
             SEVERITIES[(self.value - 1) as usize].to_string()
+        } else if self.kind == TuneKind::Diff && self.value > 0 {
+            DIFF_MODES[(self.value - 1) as usize].0.to_string()
+        } else if self.kind == TuneKind::Reinvestigate && self.value > 0 {
+            "all files".to_string()
         } else if self.value == 0 {
             format!("—  ({})", self.default_display())
         } else {
@@ -163,6 +205,8 @@ impl TuneRow {
             TuneKind::Limit => "review at most this many files (most severe first)",
             TuneKind::MinSeverity => "only verdict findings at this severity or above",
             TuneKind::MaxCostUsd => "stop at a resumable point once spend exceeds this",
+            TuneKind::Diff => "analyze only files changed vs a git state",
+            TuneKind::Reinvestigate => "another analysis pass over all files",
         }
     }
 }
@@ -536,6 +580,12 @@ impl App {
                             .iter()
                             .find(|r| r.kind == TuneKind::MinSeverity)
                             .and_then(|r| r.severity());
+                        let diff = tuning
+                            .rows
+                            .iter()
+                            .find(|r| r.kind == TuneKind::Diff)
+                            .and_then(|r| r.diff_flag());
+                        let reinv = tuning.rows.iter().any(|r| r.reinvestigate_on());
                         self.selected = Some(Selection {
                             provider: pending.provider,
                             model_id: pending.model_id,
@@ -546,6 +596,8 @@ impl App {
                             limit: val(TuneKind::Limit),
                             min_severity: sev,
                             max_cost_usd: val(TuneKind::MaxCostUsd),
+                            diff,
+                            reinvestigate: reinv,
                         });
                     } else if let Some(t) = self.tuning.as_mut()
                         && !t.rows[t.index].is_enum()
@@ -617,6 +669,8 @@ impl App {
                             limit: None,
                             min_severity: None,
                             max_cost_usd: None,
+                            diff: None,
+                            reinvestigate: false,
                         });
                     }
                 }
@@ -782,6 +836,8 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
             row(TuneKind::Concurrency),
             row(TuneKind::BatchSize),
             row(TuneKind::Limit),
+            row(TuneKind::Diff),
+            row(TuneKind::Reinvestigate),
         ],
         _ => vec![
             row(TuneKind::Concurrency),
@@ -1223,6 +1279,33 @@ mod tests {
             "revalidate: + batch-size, limit, min-severity"
         );
         assert_eq!(app2.tuning_rows()[3].label(), "min-severity");
+
+        let (_t4, mut app4) = tuning_fixture_app("zai", "glm-5.3");
+        app4.set_for_command(Some("process".into()));
+        app4.on_key(Key::Enter);
+        app4.on_key(Key::Enter);
+        assert_eq!(
+            app4.tuning_rows().len(),
+            5,
+            "process adds diff + reinvestigate"
+        );
+        assert_eq!(app4.tuning_rows()[3].label(), "diff");
+        assert_eq!(app4.tuning_rows()[4].label(), "reinvestigate");
+        for _ in 0..3 {
+            app4.on_key(Key::Down);
+        }
+        app4.on_key(Key::Right);
+        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff"));
+        app4.on_key(Key::Right);
+        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff-staged"));
+        app4.on_key(Key::Down);
+        app4.on_key(Key::Right);
+        assert!(app4.tuning_rows()[4].reinvestigate_on());
+        app4.on_key(Key::Tab);
+        app4.on_key(Key::Enter);
+        let sel = app4.selected.expect("selection");
+        assert_eq!(sel.diff, Some("--diff-staged"));
+        assert!(sel.reinvestigate);
 
         let (_t3, mut app3) = tuning_fixture_app("zai", "glm-5.3");
         app3.on_key(Key::Enter);
