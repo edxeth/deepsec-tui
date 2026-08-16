@@ -37,6 +37,9 @@ pub struct Selection {
     pub diff: Option<&'static str>,
     /// Emit --reinvestigate (another pass over all files).
     pub reinvestigate: bool,
+    /// Export mode: ready-to-use deepsec export flags, bypassing the
+    /// model-centric fields entirely.
+    pub raw_flags: Option<String>,
 }
 
 /// The three wizard steps, derived from open state.
@@ -60,7 +63,23 @@ pub enum TuneKind {
     Diff,
     /// process only: run another analysis pass over all files.
     Reinvestigate,
+    /// export only: which findings to include.
+    ExportFilter,
+    /// export only: output format.
+    ExportFormat,
+    /// export only: output path (free text).
+    Out,
 }
+
+/// Cyclic choices for the export filter row: label -> emitted flag.
+pub const EXPORT_FILTERS: [(&str, &str); 2] = [
+    ("true positives", "--only-true-positive"),
+    ("+ resolved", "--include-resolved"),
+];
+
+/// Export formats reachable by cycling; value 0 = deepsec default (json,
+/// flag omitted), value i selects EXPORT_FORMATS[i-1].
+pub const EXPORT_FORMATS: [&str; 1] = ["md-dir"];
 
 /// Cyclic choices for the diff row: mode label -> emitted flag.
 pub const DIFF_MODES: [(&str, &str); 3] = [
@@ -72,10 +91,12 @@ pub const DIFF_MODES: [(&str, &str); 3] = [
 /// Valid --min-severity values, best-first (deepsec severity order).
 pub const SEVERITIES: [&str; 6] = ["CRITICAL", "HIGH", "MEDIUM", "HIGH_BUG", "BUG", "LOW"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TuneRow {
     pub kind: TuneKind,
     pub value: u32, // 0 = deepsec default (flag omitted)
+    /// Free-text value for path rows (Out).
+    pub text: String,
 }
 
 impl TuneRow {
@@ -88,6 +109,9 @@ impl TuneRow {
             TuneKind::MaxCostUsd => "max-cost-usd",
             TuneKind::Diff => "diff",
             TuneKind::Reinvestigate => "reinvestigate",
+            TuneKind::ExportFilter => "filter",
+            TuneKind::ExportFormat => "format",
+            TuneKind::Out => "out",
         }
     }
 
@@ -95,8 +119,17 @@ impl TuneRow {
     fn is_enum(&self) -> bool {
         matches!(
             self.kind,
-            TuneKind::MinSeverity | TuneKind::Diff | TuneKind::Reinvestigate
+            TuneKind::MinSeverity
+                | TuneKind::Diff
+                | TuneKind::Reinvestigate
+                | TuneKind::ExportFilter
+                | TuneKind::ExportFormat
         )
+    }
+
+    /// Free-text rows (paths) type characters instead of numbers.
+    fn is_text(&self) -> bool {
+        matches!(self.kind, TuneKind::Out)
     }
     fn max(&self) -> u32 {
         match self.kind {
@@ -107,6 +140,9 @@ impl TuneRow {
             TuneKind::MaxCostUsd => 1_000,
             TuneKind::Diff => DIFF_MODES.len() as u32,
             TuneKind::Reinvestigate => 1,
+            TuneKind::ExportFilter => EXPORT_FILTERS.len() as u32,
+            TuneKind::ExportFormat => EXPORT_FORMATS.len() as u32,
+            TuneKind::Out => 0,
         }
     }
     /// What deepsec actually uses when this flag is omitted. Concurrency's
@@ -164,6 +200,24 @@ impl TuneRow {
         self.kind == TuneKind::Reinvestigate && self.value > 0 && !self.is_infinite()
     }
 
+    /// The flag for the selected export filter, if any.
+    pub fn export_filter_flag(&self) -> Option<&'static str> {
+        if self.kind == TuneKind::ExportFilter && self.value > 0 && !self.is_infinite() {
+            EXPORT_FILTERS.get((self.value - 1) as usize).map(|m| m.1)
+        } else {
+            None
+        }
+    }
+
+    /// Non-default export format, if selected.
+    pub fn export_format(&self) -> Option<&'static str> {
+        if self.kind == TuneKind::ExportFormat && self.value > 0 && !self.is_infinite() {
+            EXPORT_FORMATS.get((self.value - 1) as usize).copied()
+        } else {
+            None
+        }
+    }
+
     pub fn default_display(&self) -> String {
         match self.kind {
             TuneKind::Concurrency => {
@@ -178,6 +232,9 @@ impl TuneRow {
             TuneKind::MaxCostUsd => "none".to_string(),
             TuneKind::Diff => "all files".to_string(),
             TuneKind::Reinvestigate => "off".to_string(),
+            TuneKind::ExportFilter => "all".to_string(),
+            TuneKind::ExportFormat => "json".to_string(),
+            TuneKind::Out => "stdout".to_string(),
         }
     }
 
@@ -191,6 +248,16 @@ impl TuneRow {
             DIFF_MODES[(self.value - 1) as usize].0.to_string()
         } else if self.kind == TuneKind::Reinvestigate && self.value > 0 {
             "all files".to_string()
+        } else if self.kind == TuneKind::ExportFilter && self.value > 0 {
+            EXPORT_FILTERS[(self.value - 1) as usize].0.to_string()
+        } else if self.kind == TuneKind::ExportFormat && self.value > 0 {
+            EXPORT_FORMATS[(self.value - 1) as usize].to_string()
+        } else if self.is_text() {
+            if self.text.is_empty() {
+                format!("\u{2014}  ({})", self.default_display())
+            } else {
+                self.text.clone()
+            }
         } else if self.value == 0 {
             format!("—  ({})", self.default_display())
         } else {
@@ -207,6 +274,9 @@ impl TuneRow {
             TuneKind::MaxCostUsd => "stop at a resumable point once spend exceeds this",
             TuneKind::Diff => "analyze only files changed vs a git state",
             TuneKind::Reinvestigate => "another analysis pass over all files",
+            TuneKind::ExportFilter => "which findings the export includes",
+            TuneKind::ExportFormat => "json dump or a folder of markdown files",
+            TuneKind::Out => "where to write (empty = stdout for json)",
         }
     }
 }
@@ -273,6 +343,8 @@ pub struct App {
     pub tuning_enabled: bool,
     /// `?` keybind glossary overlay, available on every screen.
     pub show_help: bool,
+    /// Export wizard: settings-only flow, no model/thinking steps.
+    pub export_mode: bool,
     /// Which deepsec subcommand the selection is for (init/setup/process/
     /// revalidate). Gates which tuning fields are offered: init/setup accept
     /// only --concurrency; process/revalidate also --batch-size/--limit.
@@ -297,6 +369,7 @@ impl App {
             last_thinking: 0,
             tuning_enabled,
             show_help: false,
+            export_mode: false,
             for_command: None,
             selected: None,
             aborted: false,
@@ -419,6 +492,15 @@ impl App {
 
     pub fn set_for_command(&mut self, cmd: Option<String>) {
         self.for_command = cmd;
+        if self.for_command.as_deref() == Some("export") && self.tuning_enabled {
+            self.export_mode = true;
+            let rows = default_tuning_rows(Some("export"));
+            self.tuning = Some(TuningModal {
+                rows,
+                index: 0,
+                editing: None,
+            });
+        }
     }
 
     pub fn tuning_rows(&self) -> &[TuneRow] {
@@ -477,7 +559,7 @@ impl App {
             if self.tuning_editing() {
                 if let Some(t) = self.tuning.as_mut() {
                     match key {
-                        Key::Char(c) if c.is_ascii_digit() => {
+                        Key::Char(c) => {
                             if let Some(buf) = t.editing.as_mut() {
                                 buf.push(c);
                             }
@@ -489,15 +571,19 @@ impl App {
                         }
                         Key::Enter => {
                             if let Some(buf) = t.editing.take() {
-                                let v: u32 = buf.parse().unwrap_or(0);
                                 let r = &mut t.rows[t.index];
-                                if r.is_enum() {
-                                    // severity rows don't take numbers
-                                } else if v == 0 {
-                                    // typing 0 means infinity — numeric fields
-                                    r.value = TuneRow::INFINITE;
+                                if r.is_text() {
+                                    r.text = buf;
                                 } else {
-                                    r.value = v.min(r.max());
+                                    let v: u32 = buf.parse().unwrap_or(0);
+                                    if r.is_enum() {
+                                        // severity rows don't take numbers
+                                    } else if v == 0 {
+                                        // typing 0 means infinity — numeric fields
+                                        r.value = TuneRow::INFINITE;
+                                    } else {
+                                        r.value = v.min(r.max());
+                                    }
                                 }
                             }
                         }
@@ -555,17 +641,53 @@ impl App {
                 Key::Char('?') => {
                     self.show_help = true;
                 }
-                Key::Char(c) if c.is_ascii_digit() => {
+                Key::Char(c) => {
                     if let Some(t) = self.tuning.as_mut()
                         && !t.rows[t.index].is_enum()
                     {
-                        // typing a digit jumps straight into the editor
-                        t.editing = Some(c.to_string());
+                        // typing jumps straight into the editor (digits for
+                        // numbers, anything for text rows)
+                        if c.is_ascii_digit() || t.rows[t.index].is_text() {
+                            t.editing = Some(c.to_string());
+                        }
                     }
                 }
                 Key::Enter => {
                     let starts = self.tuning.as_ref().is_some_and(|t| t.on_confirm());
-                    if starts {
+                    if starts && self.export_mode {
+                        let tuning = self.tuning.take().expect("tuning checked above");
+                        let mut flags = String::new();
+                        for r in &tuning.rows {
+                            if let Some(f) = r.export_filter_flag() {
+                                flags.push_str(f);
+                                flags.push(' ');
+                            }
+                            if let Some(fmt) = r.export_format() {
+                                flags.push_str(&format!("--format {fmt} "));
+                            }
+                            if let Some(sev) = r.severity() {
+                                flags.push_str(&format!("--min-severity {sev} "));
+                            }
+                            if r.is_text() && !r.text.is_empty() {
+                                flags.push_str(&format!("--out {}", r.text));
+                            }
+                        }
+                        let flags = flags.trim_end().to_string();
+                        self.selected = Some(Selection {
+                            provider: String::new(),
+                            model_id: String::new(),
+                            model_name: None,
+                            thinking: None,
+                            concurrency: None,
+                            batch_size: None,
+                            limit: None,
+                            min_severity: None,
+                            max_cost_usd: None,
+                            diff: None,
+                            reinvestigate: false,
+                            raw_flags: Some(flags),
+                        });
+                    } else if starts {
                         let tuning = self.tuning.take().expect("tuning checked above");
                         let pending = self.pending.take().expect("pending set with tuning");
                         let val = |k: TuneKind| {
@@ -598,16 +720,19 @@ impl App {
                             max_cost_usd: val(TuneKind::MaxCostUsd),
                             diff,
                             reinvestigate: reinv,
+                            raw_flags: None,
                         });
                     } else if let Some(t) = self.tuning.as_mut()
                         && !t.rows[t.index].is_enum()
                     {
-                        // open typed-number editing on the focused field
-                        let cur = t.rows[t.index].value;
-                        let preload = if cur == TuneRow::INFINITE {
+                        // open typed editing on the focused field
+                        let r = &t.rows[t.index];
+                        let preload = if r.is_text() {
+                            r.text.clone()
+                        } else if r.value == TuneRow::INFINITE {
                             "0".to_string() // 0 re-commits as infinity
-                        } else if cur > 0 {
-                            cur.to_string()
+                        } else if r.value > 0 {
+                            r.value.to_string()
                         } else {
                             String::new()
                         };
@@ -671,6 +796,7 @@ impl App {
                             max_cost_usd: None,
                             diff: None,
                             reinvestigate: false,
+                            raw_flags: None,
                         });
                     }
                 }
@@ -818,11 +944,25 @@ impl App {
 /// Tuning always starts neutral (0 = flag omitted, deepsec's default applies).
 /// The end user chooses every value; the picker never presets them.
 fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
-    let row = |kind| TuneRow { kind, value: 0 };
+    let row = |kind| TuneRow {
+        kind,
+        value: 0,
+        text: String::new(),
+    };
     // Flag surface per subcommand (verified against deepsec 2.3.5 --help):
     //   init/setup:      --concurrency only
     //   process/revalidate: --concurrency --batch-size --limit
     match for_command {
+        Some("export") => vec![
+            row(TuneKind::ExportFilter),
+            row(TuneKind::ExportFormat),
+            row(TuneKind::MinSeverity),
+            TuneRow {
+                kind: TuneKind::Out,
+                value: 0,
+                text: String::new(),
+            },
+        ],
         Some("init") | Some("setup") => {
             vec![row(TuneKind::Concurrency), row(TuneKind::MaxCostUsd)]
         }
@@ -1375,6 +1515,7 @@ mod tests {
         let c = TuneRow {
             kind: TuneKind::Concurrency,
             value: 0,
+            text: String::new(),
         };
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1386,7 +1527,8 @@ mod tests {
         assert_eq!(
             TuneRow {
                 kind: TuneKind::BatchSize,
-                value: 0
+                value: 0,
+                text: String::new(),
             }
             .default_display(),
             "5"
@@ -1394,7 +1536,8 @@ mod tests {
         assert_eq!(
             TuneRow {
                 kind: TuneKind::Limit,
-                value: 0
+                value: 0,
+                text: String::new(),
             }
             .default_display(),
             "all"

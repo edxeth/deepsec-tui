@@ -15,6 +15,14 @@ pub fn deepsec_thinking(level: &str) -> &str {
 }
 
 pub fn format_selection(sel: &Selection, format: &str) -> String {
+    // Export wizard: the selection is already ready-to-use deepsec flags.
+    if let Some(flags) = &sel.raw_flags {
+        return if flags.is_empty() {
+            String::new()
+        } else {
+            format!("{flags}\n")
+        };
+    }
     let slug = format!("{}/{}", sel.provider, sel.model_id);
     match format {
         "slug" => match &sel.thinking {
@@ -55,6 +63,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
         }
         "json" => {
             let value = serde_json::json!({
+                "flags": &sel.raw_flags,
                 "provider": sel.provider,
                 "model": sel.model_id,
                 "name": sel.model_name,
@@ -193,6 +202,7 @@ mod tests {
             max_cost_usd: None,
             diff: None,
             reinvestigate: false,
+            raw_flags: None,
         }
     }
 
@@ -209,6 +219,7 @@ mod tests {
             max_cost_usd: Some(20),
             diff: None,
             reinvestigate: false,
+            raw_flags: None,
         }
     }
 
@@ -228,6 +239,35 @@ mod tests {
             "--agent pi --model zai/glm-5.3 --thinking-level high\n"
         );
         assert!(!text.contains("concurrency"));
+    }
+
+    fn sel_raw(flags: &str) -> Selection {
+        Selection {
+            provider: String::new(),
+            model_id: String::new(),
+            model_name: None,
+            thinking: None,
+            concurrency: None,
+            batch_size: None,
+            limit: None,
+            min_severity: None,
+            max_cost_usd: None,
+            diff: None,
+            reinvestigate: false,
+            raw_flags: Some(flags.to_string()),
+        }
+    }
+
+    #[test]
+    fn raw_flags_print_verbatim() {
+        assert_eq!(
+            format_selection(
+                &sel_raw("--only-true-positive --format md-dir --out ../f"),
+                "deepsec"
+            ),
+            "--only-true-positive --format md-dir --out ../f\n"
+        );
+        assert_eq!(format_selection(&sel_raw(""), "deepsec"), "");
     }
 
     #[test]

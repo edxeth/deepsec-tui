@@ -68,6 +68,12 @@ fn footer_line(app: &App) -> Line<'static> {
 }
 
 fn step_rail(app: &App) -> Line<'static> {
+    if app.export_mode {
+        return Line::from(Span::styled(
+            "\u{25cf} export".to_string(),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+    }
     let step = app.step();
     let mk = |_n: &str, label: &str, state: Step| -> Vec<Span<'static>> {
         let (marker, style) = match (state == step, step > state) {
@@ -367,6 +373,20 @@ fn render_tuning(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn help_lines(app: &App) -> Vec<&'static str> {
+    if app.export_mode {
+        return vec![
+            "\u{2191}/\u{2193}      select field",
+            "\u{2190}/\u{2192}      cycle filter / format / severity",
+            "type     edit the output path",
+            "tab      jump to the start row",
+            "esc      quit",
+            "",
+            "filter       all / true positives / + resolved",
+            "format       json / md-dir (folder of markdown)",
+            "min-severity only findings at/above it",
+            "out          where to write (empty = stdout)",
+        ];
+    }
     if app.tuning_open() {
         vec![
             "↑/↓      select field",

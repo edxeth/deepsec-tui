@@ -28,11 +28,18 @@ fn run() -> i32 {
                 }
             },
             "--for" => match args.next() {
-                Some(c) if matches!(c.as_str(), "init" | "setup" | "process" | "revalidate") => {
+                Some(c)
+                    if matches!(
+                        c.as_str(),
+                        "init" | "setup" | "process" | "revalidate" | "export"
+                    ) =>
+                {
                     for_cmd = Some(c)
                 }
                 Some(c) => {
-                    eprintln!("--for must be init, setup, process, or revalidate (got {c})");
+                    eprintln!(
+                        "--for must be init, setup, process, revalidate, or export (got {c})"
+                    );
                     return 2;
                 }
                 None => {
@@ -50,7 +57,7 @@ fn run() -> i32 {
             other => {
                 eprintln!("unknown argument: {other}");
                 eprintln!(
-                    "usage: dstune [--list] [--json] [--format human|slug|deepsec|json] [--for init|setup|process|revalidate] [--agent-dir <path>]"
+                    "usage: dstune [--list] [--json] [--format human|slug|deepsec|json] [--for init|setup|process|revalidate|export] [--agent-dir <path>]"
                 );
                 return 2;
             }
