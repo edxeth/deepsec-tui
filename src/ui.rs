@@ -410,7 +410,7 @@ fn render_menu(app: &App, frame: &mut Frame, area: Rect) {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::new().fg(ACCENT))
-                    .title(Span::styled(" deepsec command ", Style::new().fg(ACCENT))),
+                    .title(Span::styled(" deepsec ", Style::new().fg(ACCENT))),
             )
             .highlight_style(selected_row_style())
             .highlight_symbol("\u{276f} "),

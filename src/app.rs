@@ -382,7 +382,7 @@ struct PendingSel {
 #[derive(Clone, Debug)]
 struct Modal {
     slug: String,
-    /// Level names (pi-level only), plus a trailing "(none)" row.
+    /// "off" first, then the model's other level names.
     rows: Vec<String>,
     index: usize,
 }
@@ -392,7 +392,7 @@ impl Modal {
         self.rows.len().saturating_sub(1)
     }
     fn is_none(&self) -> bool {
-        self.rows.get(self.index).is_some_and(|r| r == "(none)")
+        self.index == 0 && self.rows.first().is_some_and(|r| r == "off")
     }
 }
 
@@ -1034,16 +1034,13 @@ impl App {
         let mut rows: Vec<String> = model
             .thinking_levels()
             .into_iter()
+            .filter(|l| *l != "off") // synthesized below, always first
             .map(str::to_string)
             .collect();
-        // No settings-default preselection: the first (most "off") level is
-        // the starting point — the user always chooses.
+        // "off" is always the top row: no thinking. No settings-default
+        // preselection — index 0 (off) is the neutral starting point.
+        rows.insert(0, "off".to_string());
         let mut index = 0;
-        // "(none)" only when the model has no explicit "off" level; when
-        // "off" exists it already *is* the no-thinking choice.
-        if !rows.iter().any(|r| r == "off") {
-            rows.push("(none)".to_string());
-        }
         // Returning from a later step restores the exact prior selection.
         if self.last_thinking > 0 && self.last_thinking < rows.len() {
             index = self.last_thinking;
@@ -1367,8 +1364,9 @@ mod tests {
     fn full_flow_select_with_thinking() {
         let (_t, mut app) = fixture_app();
         app.on_key(Key::Enter); // open modal on preselected a1
-        // no default preselection: first row (most "off") is the start
-        assert_eq!(app.modal_rows()[app.modal_index()], "high");
+        // no default preselection: "off" (first row) is the start
+        assert_eq!(app.modal_rows()[app.modal_index()], "off");
+        app.on_key(Key::Down); // high
         app.on_key(Key::Down); // user chooses max
         assert_eq!(app.modal_rows()[app.modal_index()], "max");
         app.on_key(Key::Enter); // confirm chosen level
@@ -1379,14 +1377,12 @@ mod tests {
     }
 
     #[test]
-    fn modal_none_row_selects_without_thinking() {
+    fn off_is_first_row_and_selects_without_thinking() {
         let (_t, mut app) = fixture_app();
         app.on_key(Key::Enter); // open modal
-        let rows = app.modal_rows().len();
-        for _ in 0..rows {
-            app.on_key(Key::Down);
-        }
-        app.on_key(Key::Enter); // on "(none)"
+        // "off" is the FIRST row, above every real level
+        assert_eq!(app.modal_rows()[0], "off");
+        app.on_key(Key::Enter); // accept off
         let sel = app.selected.unwrap();
         assert_eq!(sel.thinking, None);
     }
@@ -1397,7 +1393,7 @@ mod tests {
         app.on_key(Key::Down); // a1 -> a2
         assert_eq!(app.current_model().unwrap().entry.id, "a2");
         app.on_key(Key::Enter);
-        assert_eq!(app.modal_rows().len(), 1); // only "(none)"
+        assert_eq!(app.modal_rows(), vec!["off"]); // only "off", no levels
         assert_eq!(app.modal_index(), 0);
         app.on_key(Key::Enter);
         let sel = app.selected.unwrap();
@@ -1487,8 +1483,10 @@ mod tests {
     #[test]
     fn tuning_starts_neutral_user_sets_values() {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
-        app.on_key(Key::Enter); // open thinking modal
-        app.on_key(Key::Enter); // accept max -> tuning opens
+        app.on_key(Key::Enter); // open thinking modal (off preselected)
+        app.on_key(Key::Down);
+        app.on_key(Key::Down); // choose max
+        app.on_key(Key::Enter); // accept -> tuning opens
         assert!(app.tuning_open());
         let rows = app.tuning_rows();
         assert_eq!(rows[0].label(), "concurrency");
@@ -1505,8 +1503,8 @@ mod tests {
         assert_eq!(sel.limit, None);
         assert_eq!(
             sel.thinking.as_deref(),
-            Some("high"),
-            "first row preselected"
+            Some("max"),
+            "chosen level flows through"
         );
     }
 
