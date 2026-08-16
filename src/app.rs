@@ -106,8 +106,11 @@ pub const EXPORT_FILTERS: [(&str, &str); 2] = [
 pub const EXPORT_FORMATS: [&str; 1] = ["md-dir"];
 
 /// Cyclic choices for the diff row: mode label -> emitted flag.
+/// Diff modes as (label, emitted flag). `--diff <ref>` needs a ref, so
+/// the committed-changes choice is the self-contained HEAD~1 (last
+/// commit); older ranges stay a native `--diff origin/main` call.
 pub const DIFF_MODES: [(&str, &str); 3] = [
-    ("vs HEAD", "--diff"),
+    ("last commit", "--diff HEAD~1"),
     ("staged", "--diff-staged"),
     ("working", "--diff-working"),
 ];
@@ -1617,7 +1620,7 @@ mod tests {
             app4.on_key(Key::Down);
         }
         app4.on_key(Key::Right);
-        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff"));
+        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff HEAD~1"));
         app4.on_key(Key::Right);
         assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff-staged"));
         app4.on_key(Key::Down);
