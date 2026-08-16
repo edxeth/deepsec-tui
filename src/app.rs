@@ -37,9 +37,31 @@ pub struct Selection {
     pub diff: Option<&'static str>,
     /// Emit --reinvestigate (another pass over all files).
     pub reinvestigate: bool,
-    /// Export mode: ready-to-use deepsec export flags, bypassing the
+    /// Export/enrich mode: ready-to-use deepsec flags, bypassing the
     /// model-centric fields entirely.
     pub raw_flags: Option<String>,
+    /// Menu mode: the deepsec subcommand dstune should execute.
+    pub command: Option<String>,
+}
+
+impl Selection {
+    pub fn empty() -> Selection {
+        Selection {
+            provider: String::new(),
+            model_id: String::new(),
+            model_name: None,
+            thinking: None,
+            concurrency: None,
+            batch_size: None,
+            limit: None,
+            min_severity: None,
+            max_cost_usd: None,
+            diff: None,
+            reinvestigate: false,
+            raw_flags: None,
+            command: None,
+        }
+    }
 }
 
 /// The three wizard steps, derived from open state.
@@ -69,6 +91,8 @@ pub enum TuneKind {
     ExportFormat,
     /// export only: output path (free text).
     Out,
+    /// enrich only: path-prefix filter (free text).
+    Filter,
 }
 
 /// Cyclic choices for the export filter row: label -> emitted flag.
@@ -86,6 +110,44 @@ pub const DIFF_MODES: [(&str, &str); 3] = [
     ("vs HEAD", "--diff"),
     ("staged", "--diff-staged"),
     ("working", "--diff-working"),
+];
+
+/// The command menu shown on bare invocation. (sandbox intentionally
+/// omitted: out of scope for this tool; init-project needs a positional
+/// path and stays a direct deepsec call.)
+pub const MENU: [(&str, &str, bool, bool); 11] = [
+    // (command, description, is_settings_flow, is_direct)
+    (
+        "init",
+        "set up a workspace and run the first audit",
+        false,
+        false,
+    ),
+    (
+        "setup",
+        "resume or reconcile the one-shot setup",
+        false,
+        false,
+    ),
+    (
+        "process",
+        "investigate findings with an agent",
+        false,
+        false,
+    ),
+    (
+        "revalidate",
+        "re-check findings, confirm true positives",
+        false,
+        false,
+    ),
+    ("export", "write the report (markdown or json)", true, false),
+    ("enrich", "add git history + ownership context", true, false),
+    ("scan", "regex matchers only, no AI", false, true),
+    ("triage", "P0/P1/P2 labels, no code reading", false, true),
+    ("report", "summary of the current state", false, true),
+    ("status", "workspace and findings state", false, true),
+    ("metrics", "findings stats across projects", false, true),
 ];
 
 /// Valid --min-severity values, best-first (deepsec severity order).
@@ -112,6 +174,7 @@ impl TuneRow {
             TuneKind::ExportFilter => "filter",
             TuneKind::ExportFormat => "format",
             TuneKind::Out => "out",
+            TuneKind::Filter => "filter",
         }
     }
 
@@ -129,7 +192,7 @@ impl TuneRow {
 
     /// Free-text rows (paths) type characters instead of numbers.
     fn is_text(&self) -> bool {
-        matches!(self.kind, TuneKind::Out)
+        matches!(self.kind, TuneKind::Out | TuneKind::Filter)
     }
     fn max(&self) -> u32 {
         match self.kind {
@@ -143,6 +206,7 @@ impl TuneRow {
             TuneKind::ExportFilter => EXPORT_FILTERS.len() as u32,
             TuneKind::ExportFormat => EXPORT_FORMATS.len() as u32,
             TuneKind::Out => 0,
+            TuneKind::Filter => 0,
         }
     }
     /// What deepsec actually uses when this flag is omitted. Concurrency's
@@ -235,6 +299,7 @@ impl TuneRow {
             TuneKind::ExportFilter => "all".to_string(),
             TuneKind::ExportFormat => "json".to_string(),
             TuneKind::Out => "stdout".to_string(),
+            TuneKind::Filter => "all".to_string(),
         }
     }
 
@@ -254,12 +319,12 @@ impl TuneRow {
             EXPORT_FORMATS[(self.value - 1) as usize].to_string()
         } else if self.is_text() {
             if self.text.is_empty() {
-                format!("\u{2014}  ({})", self.default_display())
+                format!("default ({})", self.default_display())
             } else {
                 self.text.clone()
             }
         } else if self.value == 0 {
-            format!("—  ({})", self.default_display())
+            format!("default ({})", self.default_display())
         } else {
             self.value.to_string()
         }
@@ -276,7 +341,10 @@ impl TuneRow {
             TuneKind::Reinvestigate => "another analysis pass over all files",
             TuneKind::ExportFilter => "which findings the export includes",
             TuneKind::ExportFormat => "json dump or a folder of markdown files",
-            TuneKind::Out => "where to write (empty = stdout for json)",
+            TuneKind::Out => "where to write, e.g. ../myapp-findings (empty = stdout for json)",
+            TuneKind::Filter => {
+                "only files whose path starts with this, e.g. src/Api (empty = all)"
+            }
         }
     }
 }
@@ -343,8 +411,13 @@ pub struct App {
     pub tuning_enabled: bool,
     /// `?` keybind glossary overlay, available on every screen.
     pub show_help: bool,
-    /// Export wizard: settings-only flow, no model/thinking steps.
+    /// Export/enrich wizard: settings-only flow, no model/thinking steps.
     pub export_mode: bool,
+    /// Command menu (bare invocation): pick the deepsec command first.
+    menu_open: bool,
+    menu_index: usize,
+    /// Command chosen from the menu; Some means dstune should exec deepsec.
+    pub run_command: Option<String>,
     /// Which deepsec subcommand the selection is for (init/setup/process/
     /// revalidate). Gates which tuning fields are offered: init/setup accept
     /// only --concurrency; process/revalidate also --batch-size/--limit.
@@ -370,6 +443,9 @@ impl App {
             tuning_enabled,
             show_help: false,
             export_mode: false,
+            menu_open: false,
+            menu_index: 0,
+            run_command: None,
             for_command: None,
             selected: None,
             aborted: false,
@@ -490,11 +566,42 @@ impl App {
             .is_some()
     }
 
+    pub fn enable_menu(&mut self) {
+        self.menu_open = true;
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    pub fn menu_index(&self) -> usize {
+        self.menu_index
+    }
+
+    fn menu_choose(&mut self, idx: usize) {
+        let Some((name, _, _settings, direct)) = MENU.get(idx).copied() else {
+            return;
+        };
+        let name = name.to_string();
+        self.menu_open = false;
+        self.run_command = Some(name.clone());
+        if direct {
+            // plain command: run immediately, no wizard
+            self.selected = Some(Selection {
+                command: Some(name),
+                ..Selection::empty()
+            });
+        } else {
+            self.set_for_command(Some(name));
+        }
+    }
+
     pub fn set_for_command(&mut self, cmd: Option<String>) {
-        self.for_command = cmd;
-        if self.for_command.as_deref() == Some("export") && self.tuning_enabled {
+        self.for_command = cmd.clone();
+        let settings = matches!(self.for_command.as_deref(), Some("export") | Some("enrich"));
+        if settings && self.tuning_enabled {
             self.export_mode = true;
-            let rows = default_tuning_rows(Some("export"));
+            let rows = default_tuning_rows(self.for_command.as_deref());
             self.tuning = Some(TuningModal {
                 rows,
                 index: 0,
@@ -526,6 +633,25 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: Key) {
+        if self.menu_open {
+            match key {
+                Key::Up => self.menu_index = self.menu_index.saturating_sub(1),
+                Key::Down => {
+                    if self.menu_index + 1 < MENU.len() {
+                        self.menu_index += 1;
+                    }
+                }
+                Key::Enter => self.menu_choose(self.menu_index),
+                Key::Char('?') => {
+                    self.show_help = true;
+                }
+                Key::Char('q') | Key::Esc => {
+                    self.aborted = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.show_help {
             if matches!(key, Key::Esc | Key::Enter | Key::Char('?')) {
                 self.show_help = false;
@@ -668,24 +794,20 @@ impl App {
                             if let Some(sev) = r.severity() {
                                 flags.push_str(&format!("--min-severity {sev} "));
                             }
+                            if r.kind == TuneKind::Concurrency
+                                && let Some(v) = r.emit()
+                            {
+                                flags.push_str(&format!("--concurrency {v} "));
+                            }
                             if r.is_text() && !r.text.is_empty() {
-                                flags.push_str(&format!("--out {}", r.text));
+                                flags.push_str(&format!("--{} {}", r.label(), r.text));
                             }
                         }
                         let flags = flags.trim_end().to_string();
                         self.selected = Some(Selection {
-                            provider: String::new(),
-                            model_id: String::new(),
-                            model_name: None,
-                            thinking: None,
-                            concurrency: None,
-                            batch_size: None,
-                            limit: None,
-                            min_severity: None,
-                            max_cost_usd: None,
-                            diff: None,
-                            reinvestigate: false,
                             raw_flags: Some(flags),
+                            command: self.run_command.clone(),
+                            ..Selection::empty()
                         });
                     } else if starts {
                         let tuning = self.tuning.take().expect("tuning checked above");
@@ -721,6 +843,7 @@ impl App {
                             diff,
                             reinvestigate: reinv,
                             raw_flags: None,
+                            command: self.run_command.clone(),
                         });
                     } else if let Some(t) = self.tuning.as_mut()
                         && !t.rows[t.index].is_enum()
@@ -797,6 +920,7 @@ impl App {
                             diff: None,
                             reinvestigate: false,
                             raw_flags: None,
+                            command: None,
                         });
                     }
                 }
@@ -963,6 +1087,15 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
                 text: String::new(),
             },
         ],
+        Some("enrich") => vec![
+            row(TuneKind::Concurrency),
+            row(TuneKind::MinSeverity),
+            TuneRow {
+                kind: TuneKind::Filter,
+                value: 0,
+                text: String::new(),
+            },
+        ],
         Some("init") | Some("setup") => {
             vec![row(TuneKind::Concurrency), row(TuneKind::MaxCostUsd)]
         }
@@ -987,7 +1120,12 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
     }
 }
 
-pub fn run_tui(cfg: Config, format: &str, for_command: Option<String>) -> Result<bool, String> {
+pub fn run_tui(
+    cfg: Config,
+    format: &str,
+    for_command: Option<String>,
+    menu: bool,
+) -> Result<i32, String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::execute;
     use crossterm::terminal::{
@@ -997,6 +1135,9 @@ pub fn run_tui(cfg: Config, format: &str, for_command: Option<String>) -> Result
     use std::io::stderr;
 
     let mut app = App::new(cfg, matches!(format, "deepsec" | "human"));
+    if menu {
+        app.enable_menu();
+    }
     app.set_for_command(for_command);
     // Render on stderr so command substitution can capture the selection on
     // stdout while the TUI stays visible on the user's terminal (fzf pattern).
@@ -1051,10 +1192,51 @@ pub fn run_tui(cfg: Config, format: &str, for_command: Option<String>) -> Result
     execute!(stderr(), crossterm::cursor::Show).map_err(|e| e.to_string())?;
     match result {
         Ok(Some(selection)) => {
+            // Menu mode: dstune executes deepsec itself. Print-mode
+            // (--for / command substitution) stays print-only.
+            if let Some(command) = &selection.command {
+                let mut args = String::new();
+                if !selection.provider.is_empty() {
+                    args = crate::output::format_selection(&selection, "deepsec")
+                        .trim()
+                        .to_string();
+                } else if let Some(flags) = &selection.raw_flags {
+                    args = flags.clone();
+                }
+                println!("\u{276f} deepsec {command} {args}");
+                let mut cmd = std::process::Command::new("deepsec");
+                cmd.arg(command);
+                for a in args.split_whitespace() {
+                    cmd.arg(a);
+                }
+                // Workspace commands must run from the workspace root.
+                let ws_needed = matches!(
+                    command.as_str(),
+                    "process"
+                        | "revalidate"
+                        | "export"
+                        | "report"
+                        | "status"
+                        | "metrics"
+                        | "triage"
+                        | "enrich"
+                        | "scan"
+                );
+                if ws_needed
+                    && !std::path::Path::new("deepsec.config.ts").exists()
+                    && std::path::Path::new(".deepsec/deepsec.config.ts").exists()
+                {
+                    cmd.current_dir(".deepsec");
+                }
+                let status = cmd
+                    .status()
+                    .map_err(|e| format!("failed to run deepsec: {e}"))?;
+                return Ok(status.code().unwrap_or(0));
+            }
             print!("{}", crate::output::format_selection(&selection, format));
-            Ok(true)
+            Ok(0)
         }
-        Ok(None) => Ok(false),
+        Ok(None) => Ok(1),
         Err(err) => Err(err),
     }
 }
@@ -1643,6 +1825,97 @@ mod tests {
         assert_eq!(app.tuning_edit_buf(), "4");
         app.on_key(Key::Enter);
         assert_eq!(app.tuning_rows()[1].value, 4);
+    }
+
+    #[test]
+    fn menu_direct_command_selects_immediately() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.enable_menu();
+        assert!(app.menu_open());
+        // "status" is entry index 9
+        for _ in 0..9 {
+            app.on_key(Key::Down);
+        }
+        app.on_key(Key::Enter);
+        assert!(!app.menu_open());
+        assert_eq!(app.run_command.as_deref(), Some("status"));
+        let sel = app.selected.expect("direct command selected");
+        assert_eq!(sel.command.as_deref(), Some("status"));
+        assert_eq!(sel.raw_flags, None);
+    }
+
+    #[test]
+    fn menu_wizard_command_sets_for_command() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.enable_menu();
+        for _ in 0..2 {
+            app.on_key(Key::Down); // -> process
+        }
+        app.on_key(Key::Enter);
+        assert!(!app.menu_open());
+        assert_eq!(app.run_command.as_deref(), Some("process"));
+        assert!(
+            app.selected.is_none(),
+            "wizard begins, nothing selected yet"
+        );
+    }
+
+    #[test]
+    fn menu_export_opens_settings_directly() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.enable_menu();
+        for _ in 0..4 {
+            app.on_key(Key::Down); // -> export
+        }
+        app.on_key(Key::Enter);
+        assert!(!app.menu_open());
+        assert_eq!(app.run_command.as_deref(), Some("export"));
+        assert!(app.tuning_open(), "settings flow, no model step");
+        assert_eq!(app.tuning_rows().len(), 4);
+    }
+
+    #[test]
+    fn menu_enrich_settings_rows_and_flags() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.enable_menu();
+        for _ in 0..5 {
+            app.on_key(Key::Down); // -> enrich
+        }
+        app.on_key(Key::Enter);
+        assert!(app.tuning_open());
+        let labels: Vec<&str> = app.tuning_rows().iter().map(|r| r.label()).collect();
+        assert_eq!(labels, vec!["concurrency", "min-severity", "filter"]);
+        // set concurrency 2 via editor, severity HIGH, filter src/Api
+        app.on_key(Key::Char('2'));
+        app.on_key(Key::Enter);
+        app.on_key(Key::Down);
+        for _ in 0..2 {
+            app.on_key(Key::Right); // CRITICAL -> HIGH
+        }
+        app.on_key(Key::Down);
+        app.on_key(Key::Enter); // editor on filter
+        app.on_key(Key::Backspace); // drop "all"? text starts empty; ensure empty
+        for c in "src/Api".chars() {
+            app.on_key(Key::Char(c));
+        }
+        app.on_key(Key::Enter);
+        app.on_key(Key::Tab);
+        app.on_key(Key::Enter);
+        let sel = app.selected.expect("selection");
+        assert_eq!(
+            sel.raw_flags.as_deref(),
+            Some("--concurrency 2 --min-severity HIGH --filter src/Api")
+        );
+    }
+
+    #[test]
+    fn value_display_uses_default_wording() {
+        let r = TuneRow {
+            kind: TuneKind::Concurrency,
+            value: 0,
+            text: String::new(),
+        };
+        assert!(r.value_display().starts_with("default ("));
     }
 
     #[test]

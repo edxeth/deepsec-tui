@@ -63,6 +63,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
         }
         "json" => {
             let value = serde_json::json!({
+                "command": &sel.command,
                 "flags": &sel.raw_flags,
                 "provider": sel.provider,
                 "model": sel.model_id,
@@ -203,6 +204,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             raw_flags: None,
+            command: None,
         }
     }
 
@@ -220,6 +222,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             raw_flags: None,
+            command: None,
         }
     }
 
@@ -255,6 +258,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             raw_flags: Some(flags.to_string()),
+            command: None,
         }
     }
 

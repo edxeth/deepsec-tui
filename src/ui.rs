@@ -7,7 +7,7 @@
 //! - rounded borders on modal surfaces, plain on the browse panes
 //! - a persistent keycap footer; `?` for the full glossary anywhere
 
-use crate::app::{App, Focus, Step};
+use crate::app::{App, Focus, MENU, Step};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -36,7 +36,11 @@ fn footer_line(app: &App) -> Line<'static> {
         ));
         return Line::from(spans);
     }
-    if app.tuning_open() {
+    if app.menu_open() {
+        spans.extend(keycap("\u{2191}\u{2193}", "command"));
+        spans.extend(keycap("\u{23ce}", "choose"));
+        spans.extend(keycap("q", "quit"));
+    } else if app.tuning_open() {
         if app.tuning_editing() {
             spans.extend(keycap("0-9", "type"));
             spans.extend(keycap("⏎", "set"));
@@ -68,6 +72,12 @@ fn footer_line(app: &App) -> Line<'static> {
 }
 
 fn step_rail(app: &App) -> Line<'static> {
+    if app.menu_open() {
+        return Line::from(Span::styled(
+            "\u{25cf} command".to_string(),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+    }
     if app.export_mode {
         return Line::from(Span::styled(
             "\u{25cf} export".to_string(),
@@ -103,6 +113,14 @@ pub fn render(app: &App, frame: &mut Frame) {
     .areas(frame.area());
 
     // brand + step rail
+    if app.menu_open() {
+        let area = frame.area();
+        if let Some(m) = centered(area, 64, (MENU.len() as u16 + 3).min(area.height)) {
+            render_menu(app, frame, m);
+        }
+        frame.render_widget(Paragraph::new(footer_line(app)), footer);
+        return;
+    }
     let brand = Line::from(vec![
         Span::styled(
             "dstune".to_string(),
@@ -370,6 +388,35 @@ fn render_tuning(app: &App, frame: &mut Frame, area: Rect) {
             inner,
         );
     }
+}
+
+fn render_menu(app: &App, frame: &mut Frame, area: Rect) {
+    let items: Vec<ListItem> = MENU
+        .iter()
+        .map(|(name, desc, _, _)| {
+            ListItem::new(Line::from(vec![
+                Span::raw(format!("{name:<12}")),
+                Span::styled((*desc).to_string(), Style::new().fg(DIM)),
+            ]))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(app.menu_index()));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(
+                Block::new()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(ACCENT))
+                    .title(Span::styled(" deepsec command ", Style::new().fg(ACCENT))),
+            )
+            .highlight_style(selected_row_style())
+            .highlight_symbol("\u{276f} "),
+        area,
+        &mut state,
+    );
 }
 
 fn help_lines(app: &App) -> Vec<&'static str> {

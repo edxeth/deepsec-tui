@@ -33,7 +33,15 @@ Requires Rust ≥ 1.85 (edition 2024) and an existing Pi agent config.
 
 ## Usage
 
-Standalone:
+Standalone — running the binary bare opens a command menu, then the
+wizard for that command, and dstune runs deepsec itself (no shell
+wrapper needed):
+
+    dstune                    # menu: init · setup · process · revalidate ·
+                              #        export · enrich · scan · triage ·
+                              #        report · status · metrics
+
+Scripting / wrapper mode (print flags instead of running):
 
     dstune                    # full TUI (human output)
     dstune --list             # non-interactive tree

@@ -86,9 +86,11 @@ fn run() -> i32 {
         return 2;
     }
 
-    match app::run_tui(cfg, &format, for_cmd) {
-        Ok(true) => 0,
-        Ok(false) => 1, // user aborted
+    // Bare invocation: show the command menu (dstune then runs deepsec
+    // itself). With --for (scripting / the ds wrapper): print-only.
+    let menu = for_cmd.is_none();
+    match app::run_tui(cfg, &format, for_cmd, menu) {
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             2
