@@ -38,8 +38,8 @@ wizard for that command, and dstune runs deepsec itself (no shell
 wrapper needed):
 
     dstune                    # menu: init · setup · process · revalidate ·
-                              #        export · enrich · scan · triage ·
-                              #        report · status · metrics
+                              #        export · enrich · scan · report ·
+                              #        status · metrics
 
 Scripting / wrapper mode (print flags instead of running):
 

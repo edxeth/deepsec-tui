@@ -112,10 +112,11 @@ pub const DIFF_MODES: [(&str, &str); 3] = [
     ("working", "--diff-working"),
 ];
 
-/// The command menu shown on bare invocation. (sandbox intentionally
-/// omitted: out of scope for this tool; init-project needs a positional
-/// path and stays a direct deepsec call.)
-pub const MENU: [(&str, &str, bool, bool); 11] = [
+/// The command menu shown on bare invocation. Deliberately omitted:
+/// sandbox (cloud execution, out of scope), init-project (positional path
+/// arg, doesn't fit the menu), triage (hardcodes a non-Pi backend
+/// upstream, so no model picker value).
+pub const MENU: [(&str, &str, bool, bool); 10] = [
     // (command, description, is_settings_flow, is_direct)
     (
         "init",
@@ -144,7 +145,6 @@ pub const MENU: [(&str, &str, bool, bool); 11] = [
     ("export", "write the report (markdown or json)", true, false),
     ("enrich", "add git history + ownership context", true, false),
     ("scan", "regex matchers only, no AI", false, true),
-    ("triage", "P0/P1/P2 labels, no code reading", false, true),
     ("report", "summary of the current state", false, true),
     ("status", "workspace and findings state", false, true),
     ("metrics", "findings stats across projects", false, true),
@@ -1832,8 +1832,8 @@ mod tests {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
         app.enable_menu();
         assert!(app.menu_open());
-        // "status" is entry index 9
-        for _ in 0..9 {
+        // "status" is entry index 8 (after triage was removed)
+        for _ in 0..8 {
             app.on_key(Key::Down);
         }
         app.on_key(Key::Enter);
