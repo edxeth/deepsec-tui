@@ -57,7 +57,7 @@ fn run() -> i32 {
             other => {
                 eprintln!("unknown argument: {other}");
                 eprintln!(
-                    "usage: dstune [--list] [--json] [--format human|slug|deepsec|json] [--for init|setup|process|revalidate|export] [--agent-dir <path>]"
+                    "usage: deepsec-tui [--list] [--json] [--format human|slug|deepsec|json] [--for init|setup|process|revalidate|export] [--agent-dir <path>]"
                 );
                 return 2;
             }
@@ -86,7 +86,7 @@ fn run() -> i32 {
         return 2;
     }
 
-    // Bare invocation: show the command menu (dstune then runs deepsec
+    // Bare invocation: show the command menu (deepsec-tui then runs deepsec
     // itself). With --for (scripting / the ds wrapper): print-only.
     let menu = for_cmd.is_none();
     match app::run_tui(cfg, &format, for_cmd, menu) {

@@ -42,7 +42,7 @@ pub struct Selection {
     /// Export/enrich mode: ready-to-use deepsec flags, bypassing the
     /// model-centric fields entirely.
     pub raw_flags: Option<String>,
-    /// Menu mode: the deepsec subcommand dstune should execute.
+    /// Menu mode: the deepsec subcommand deepsec-tui should execute.
     pub command: Option<String>,
 }
 
@@ -436,7 +436,7 @@ pub struct App {
     /// Command menu (bare invocation): pick the deepsec command first.
     menu_open: bool,
     menu_index: usize,
-    /// Command chosen from the menu; Some means dstune should exec deepsec.
+    /// Command chosen from the menu; Some means deepsec-tui should exec deepsec.
     pub run_command: Option<String>,
     /// Which deepsec subcommand the selection is for (init/setup/process/
     /// revalidate). Gates which tuning fields are offered: init/setup accept
@@ -1217,7 +1217,7 @@ pub fn run_tui(
     execute!(stderr(), crossterm::cursor::Show).map_err(|e| e.to_string())?;
     match result {
         Ok(Some(selection)) => {
-            // Menu mode: dstune executes deepsec itself. Print-mode
+            // Menu mode: deepsec-tui executes deepsec itself. Print-mode
             // (--for / command substitution) stays print-only.
             if let Some(command) = &selection.command {
                 let mut args = String::new();

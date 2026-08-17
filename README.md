@@ -1,89 +1,42 @@
-# dstune
+# deepsec-tui
 
-A terminal model-picker for the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent) config — and a run-tuner for [deepsec](https://github.com/vercel-labs/deepsec).
+deepsec-tui is a terminal wizard for [deepsec](https://github.com/vercel-labs/deepsec). It picks models and run settings from the config of the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent).
 
-Point it at your existing `~/.pi/agent` configuration (`models.json`, `models-store.json`, `settings.json`) and it lists every model you actually have — grouped by provider, filtered by your `enabledModels` patterns — then walks you through model → thinking level → deepsec run settings, and prints ready-to-use flags.
+## Why I built this
 
-```
-┌ Providers ────────────┐┌ zai ────────────────────────────────────┐
-│9router (14) ◆         ││glm-5-turbo — GLM-5-Turbo ⋅R             │
-│zai (4) ◆              ││glm-5.2 — GLM-5.2 ⋅R                    │
-└───────────────────────┘└──────────────────────────────────────────┘
-        ┌ run settings — each file group gets its own agent ┐
-        │ concurrency = 2        batch-size = —  (default)   │
-        │ limit = —  (default)   ▸ start deepsec             │
-        └────────────────────────────────────────────────────┘
-```
+I use deepsec to audit my repositories. deepsec uses the Pi agent as one of its backends, and it reads the models from the Pi config. A Pi config can hold many models from many providers. deepsec asks for a model, a thinking level, and run settings as command-line flags.
+
+The flags are hard to remember, and they have real costs. One provider rejects more than two parallel sessions. One model stops with a timeout at the highest thinking level. A wrong setting wastes money or stops a run.
+
+So I built deepsec-tui. It shows the models I actually have, the settings that matter, and the deepsec default for each field. Then it runs the command for me.
+
+## What it does
+
+dstune is a wizard with three steps. First, you pick a model. deepsec-tui groups the models by provider and filters them with your `enabledModels` patterns. Second, you pick a thinking level. deepsec-tui shows only the levels that the model supports. Third, you set the run settings, for example concurrency and batch size.
+
+deepsec-tui shows the deepsec default for each field. It also shows only the fields that your command accepts. When you start the run, deepsec-tui prints the full deepsec command. Then it runs the command and shows the output.
 
 ## What it reads
 
-- `models.json` — custom providers and models (full entries replace catalog entries; `modelOverrides` patch field-by-field)
-- `models-store.json` — cached builtin provider catalogs
-- `settings.json` — `enabledModels` patterns (exact, bare-id, and glob matching, case-insensitive — same semantics as Pi), `defaultModel` / `defaultThinkingLevel` preselections
-
-No Pi config is modified. Read-only.
+deepsec-tui reads the Pi config files: `models.json`, `models-store.json`, and `settings.json`. It applies the same model-selection rules as Pi. deepsec-tui never writes to these files.
 
 ## Install
 
-Requires Rust ≥ 1.85 (edition 2024) and an existing Pi agent config.
+You need Rust 1.85 or newer and an existing Pi config.
 
     cargo install --path .
-    # or, once published / from your fork:
-    cargo install --git https://github.com/edxeth/dstune
 
 ## Usage
 
-Standalone — running the binary bare opens a command menu, then the
-wizard for that command, and dstune runs deepsec itself (no shell
-wrapper needed):
+Run deepsec-tui without arguments to open the command menu. The menu lists the deepsec commands with a short description for each. Select a command, and the wizard for that command starts.
 
-    dstune                    # menu: init · setup · process · revalidate ·
-                              #        export · enrich · scan · report ·
-                              #        status · metrics
+deepsec-tui has a second mode for scripts. In this mode, deepsec-tui prints flags instead of running deepsec. The `--for` option limits the fields to one command, and `--format` selects the output form.
 
-Scripting / wrapper mode (print flags instead of running):
-
-    dstune                    # full TUI (human output)
-    dstune --list             # non-interactive tree
-    dstune --json             # machine-readable inventory
-    dstune --format slug      # provider/model:level
-    dstune --format deepsec   # --agent pi --model … --thinking-level …
-
-Command-aware tuning (`--for` shows only the fields that command accepts — init/setup offer `--concurrency` + `--max-cost-usd`; process also `--batch-size`/`--limit`; revalidate also `--min-severity`):
-
-    dstune --format deepsec --for revalidate
-
-The TUI renders on stderr and prints the selection to stdout, so it composes with command substitution (fzf-style):
-
-    deepsec init --yes --agent pi $(dstune --format deepsec)
-
-A popular wrapper (zsh):
-
-    ds() {
-      local -a pflags
-      case $1 in
-        init|setup) pflags+=(--model-auth local) ;;
-      esac
-      case $1 in
-        init|setup|process|revalidate)
-          local out
-          out=$(dstune --format deepsec --for "$1") || return 1
-          pflags+=(${=out})
-          ;;
-      esac
-      deepsec "$1" "${pflags[@]}" "${@:2}"
-    }
-
-## Keys
-
-Browse: `↑/↓` move · `Tab/←→` switch pane · `Enter` select · `/` filter · `q` quit.
-Thinking level: `↑/↓` then `Enter`.
-Run settings: `↑/↓` field · `←/→` or digits to edit · `0` sets ∞ (no cap / one session / all files) · `d` resets to the deepsec default · `Tab` jumps to the start row · `Enter` on the start row launches.
-`?` shows a context-aware key glossary anywhere.
+Press `?` inside deepsec-tui to see the keys for the current step.
 
 ## Compatibility
 
-Linux and macOS. No platform-specific code; the terminal handling is crossterm/ratatui throughout.
+deepsec-tui runs on Linux and macOS. The terminal handling uses crossterm and ratatui, with no platform-specific code.
 
 ## License
 

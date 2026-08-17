@@ -1,4 +1,4 @@
-//! dstune interface — a three-step wizard over the App state machine.
+//! deepsec-tui interface — a three-step wizard over the App state machine.
 //!
 //! Design language (stark-technical, dark):
 //! - one accent (cyan) for focus and the current wizard step
@@ -123,7 +123,7 @@ pub fn render(app: &App, frame: &mut Frame) {
     }
     let brand = Line::from(vec![
         Span::styled(
-            "dstune".to_string(),
+            "deepsec-tui".to_string(),
             Style::new()
                 .fg(Color::LightCyan)
                 .add_modifier(Modifier::BOLD),
