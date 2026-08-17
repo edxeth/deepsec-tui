@@ -37,6 +37,8 @@ pub struct Selection {
     pub diff: Option<&'static str>,
     /// Emit --reinvestigate (another pass over all files).
     pub reinvestigate: bool,
+    /// Emit --force (redo already-done work).
+    pub force: bool,
     /// Export/enrich mode: ready-to-use deepsec flags, bypassing the
     /// model-centric fields entirely.
     pub raw_flags: Option<String>,
@@ -58,6 +60,7 @@ impl Selection {
             max_cost_usd: None,
             diff: None,
             reinvestigate: false,
+            force: false,
             raw_flags: None,
             command: None,
         }
@@ -93,6 +96,8 @@ pub enum TuneKind {
     Out,
     /// enrich only: path-prefix filter (free text).
     Filter,
+    /// revalidate/enrich: redo already-done work (the --force flag).
+    Force,
 }
 
 /// Cyclic choices for the export filter row: label -> emitted flag.
@@ -178,6 +183,7 @@ impl TuneRow {
             TuneKind::ExportFormat => "format",
             TuneKind::Out => "out",
             TuneKind::Filter => "filter",
+            TuneKind::Force => "force",
         }
     }
 
@@ -190,6 +196,7 @@ impl TuneRow {
                 | TuneKind::Reinvestigate
                 | TuneKind::ExportFilter
                 | TuneKind::ExportFormat
+                | TuneKind::Force
         )
     }
 
@@ -210,6 +217,7 @@ impl TuneRow {
             TuneKind::ExportFormat => EXPORT_FORMATS.len() as u32,
             TuneKind::Out => 0,
             TuneKind::Filter => 0,
+            TuneKind::Force => 1,
         }
     }
     /// What deepsec actually uses when this flag is omitted. Concurrency's
@@ -267,6 +275,11 @@ impl TuneRow {
         self.kind == TuneKind::Reinvestigate && self.value > 0 && !self.is_infinite()
     }
 
+    /// Whether a Force row is switched on.
+    pub fn force_on(&self) -> bool {
+        self.kind == TuneKind::Force && self.value > 0 && !self.is_infinite()
+    }
+
     /// The flag for the selected export filter, if any.
     pub fn export_filter_flag(&self) -> Option<&'static str> {
         if self.kind == TuneKind::ExportFilter && self.value > 0 && !self.is_infinite() {
@@ -303,6 +316,7 @@ impl TuneRow {
             TuneKind::ExportFormat => "json".to_string(),
             TuneKind::Out => "stdout".to_string(),
             TuneKind::Filter => "all".to_string(),
+            TuneKind::Force => "off".to_string(),
         }
     }
 
@@ -316,6 +330,8 @@ impl TuneRow {
             DIFF_MODES[(self.value - 1) as usize].0.to_string()
         } else if self.kind == TuneKind::Reinvestigate && self.value > 0 {
             "all files".to_string()
+        } else if self.kind == TuneKind::Force && self.value > 0 {
+            "on".to_string()
         } else if self.kind == TuneKind::ExportFilter && self.value > 0 {
             EXPORT_FILTERS[(self.value - 1) as usize].0.to_string()
         } else if self.kind == TuneKind::ExportFormat && self.value > 0 {
@@ -348,6 +364,7 @@ impl TuneRow {
             TuneKind::Filter => {
                 "only files whose path starts with this, e.g. src/Api (empty = all)"
             }
+            TuneKind::Force => "redo already-done work — needed after fixing code",
         }
     }
 }
@@ -802,6 +819,9 @@ impl App {
                             {
                                 flags.push_str(&format!("--concurrency {v} "));
                             }
+                            if r.force_on() {
+                                flags.push_str("--force ");
+                            }
                             if r.is_text() && !r.text.is_empty() {
                                 flags.push_str(&format!("--{} {}", r.label(), r.text));
                             }
@@ -833,6 +853,7 @@ impl App {
                             .find(|r| r.kind == TuneKind::Diff)
                             .and_then(|r| r.diff_flag());
                         let reinv = tuning.rows.iter().any(|r| r.reinvestigate_on());
+                        let force = tuning.rows.iter().any(|r| r.force_on());
                         self.selected = Some(Selection {
                             provider: pending.provider,
                             model_id: pending.model_id,
@@ -845,6 +866,7 @@ impl App {
                             max_cost_usd: val(TuneKind::MaxCostUsd),
                             diff,
                             reinvestigate: reinv,
+                            force,
                             raw_flags: None,
                             command: self.run_command.clone(),
                         });
@@ -922,6 +944,7 @@ impl App {
                             max_cost_usd: None,
                             diff: None,
                             reinvestigate: false,
+                            force: false,
                             raw_flags: None,
                             command: None,
                         });
@@ -1090,6 +1113,7 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
         Some("enrich") => vec![
             row(TuneKind::Concurrency),
             row(TuneKind::MinSeverity),
+            row(TuneKind::Force),
             TuneRow {
                 kind: TuneKind::Filter,
                 value: 0,
@@ -1104,6 +1128,7 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
             row(TuneKind::BatchSize),
             row(TuneKind::Limit),
             row(TuneKind::MinSeverity),
+            row(TuneKind::Force),
         ],
         Some("process") => vec![
             row(TuneKind::Concurrency),
@@ -1598,8 +1623,8 @@ mod tests {
         app2.on_key(Key::Enter);
         assert_eq!(
             app2.tuning_rows().len(),
-            4,
-            "revalidate: + batch-size, limit, min-severity"
+            5,
+            "revalidate: + batch-size, limit, min-severity, force"
         );
         assert_eq!(app2.tuning_rows()[3].label(), "min-severity");
 
@@ -1885,7 +1910,10 @@ mod tests {
         app.on_key(Key::Enter);
         assert!(app.tuning_open());
         let labels: Vec<&str> = app.tuning_rows().iter().map(|r| r.label()).collect();
-        assert_eq!(labels, vec!["concurrency", "min-severity", "filter"]);
+        assert_eq!(
+            labels,
+            vec!["concurrency", "min-severity", "force", "filter"]
+        );
         // set concurrency 2 via editor, severity HIGH, filter src/Api
         app.on_key(Key::Char('2'));
         app.on_key(Key::Enter);
@@ -1894,6 +1922,7 @@ mod tests {
             app.on_key(Key::Right); // CRITICAL -> HIGH
         }
         app.on_key(Key::Down);
+        app.on_key(Key::Down); // skip the force row to filter
         app.on_key(Key::Enter); // editor on filter
         app.on_key(Key::Backspace); // drop "all"? text starts empty; ensure empty
         for c in "src/Api".chars() {
@@ -1917,6 +1946,37 @@ mod tests {
             text: String::new(),
         };
         assert!(r.value_display().starts_with("default ("));
+    }
+
+    #[test]
+    fn revalidate_force_row_toggles_and_emits() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.set_for_command(Some("revalidate".into()));
+        app.on_key(Key::Enter); // thinking modal
+        app.on_key(Key::Down);
+        app.on_key(Key::Down); // max
+        app.on_key(Key::Enter); // -> tuning
+        let labels: Vec<&str> = app.tuning_rows().iter().map(|r| r.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "concurrency",
+                "batch-size",
+                "limit",
+                "min-severity",
+                "force"
+            ]
+        );
+        assert!(!app.tuning_rows()[4].force_on());
+        for _ in 0..4 {
+            app.on_key(Key::Down);
+        }
+        app.on_key(Key::Right); // toggle on
+        assert!(app.tuning_rows()[4].force_on());
+        app.on_key(Key::Tab);
+        app.on_key(Key::Enter);
+        let sel = app.selected.expect("selection");
+        assert!(sel.force);
     }
 
     #[test]

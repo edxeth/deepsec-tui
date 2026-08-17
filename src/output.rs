@@ -58,6 +58,9 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if sel.reinvestigate {
                 out.push_str(" --reinvestigate");
             }
+            if sel.force {
+                out.push_str(" --force");
+            }
             out.push('\n');
             out
         }
@@ -77,6 +80,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 "maxCostUsd": sel.max_cost_usd,
                 "diff": sel.diff,
                 "reinvestigate": sel.reinvestigate,
+                "force": sel.force,
             });
             format!("{value}\n")
         }
@@ -122,6 +126,9 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             }
             if sel.reinvestigate {
                 deepsec.push_str(" --reinvestigate");
+            }
+            if sel.force {
+                deepsec.push_str(" --force");
             }
             out.push_str(&format!("deepsec: {deepsec}\n"));
             out
@@ -203,6 +210,7 @@ mod tests {
             max_cost_usd: None,
             diff: None,
             reinvestigate: false,
+            force: false,
             raw_flags: None,
             command: None,
         }
@@ -221,6 +229,7 @@ mod tests {
             max_cost_usd: Some(20),
             diff: None,
             reinvestigate: false,
+            force: false,
             raw_flags: None,
             command: None,
         }
@@ -257,6 +266,7 @@ mod tests {
             max_cost_usd: None,
             diff: None,
             reinvestigate: false,
+            force: false,
             raw_flags: Some(flags.to_string()),
             command: None,
         }
