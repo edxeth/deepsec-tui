@@ -127,25 +127,39 @@ impl Model {
         self.entry.reasoning.unwrap_or(false)
     }
 
-    /// Thinking level names this model supports: map keys with non-null
-    /// provider values, in canonical order (unknown keys appended sorted).
-    /// Only the Pi-level names are surfaced — the provider-side mapping is
-    /// resolver detail the user never needs to see.
+    /// Thinking levels this model supports, mirroring pi-ai's
+    /// getSupportedThinkingLevels exactly:
+    /// - non-reasoning model: ["off"]
+    /// - base levels (off..high) are supported by default; an explicit
+    ///   null in thinkingLevelMap excludes them
+    /// - xhigh/max are opt-in: supported only when mapped non-null
+    /// - unknown non-null keys are appended after the canonical ones
     pub fn thinking_levels(&self) -> Vec<&str> {
-        let Some(map) = self.entry.thinking_level_map.as_ref() else {
-            return Vec::new();
-        };
-        let mut levels: Vec<&str> = map
+        if !self.is_reasoning() {
+            return vec!["off"];
+        }
+        let map = self.entry.thinking_level_map.as_ref();
+        let mut levels = CANONICAL_LEVELS
             .iter()
-            .filter(|(_, v)| v.is_some())
-            .map(|(k, _)| k.as_str())
-            .collect();
-        levels.sort_by_key(|k| {
-            CANONICAL_LEVELS
+            .filter(|level| {
+                let entry = map.and_then(|m| m.get(**level));
+                if **level == "xhigh" || **level == "max" {
+                    entry.is_some_and(|v| v.is_some())
+                } else {
+                    !matches!(entry, Some(None))
+                }
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        if let Some(m) = map {
+            let mut extras: Vec<&String> = m
                 .iter()
-                .position(|c| c == k)
-                .unwrap_or(CANONICAL_LEVELS.len())
-        });
+                .filter(|(k, v)| v.is_some() && !CANONICAL_LEVELS.contains(&k.as_str()))
+                .map(|(k, _)| k)
+                .collect();
+            extras.sort();
+            levels.extend(extras.iter().map(|k| k.as_str()));
+        }
         levels
     }
 }
@@ -400,7 +414,8 @@ mod tests {
         let m = &cfg.providers[0].models[0];
         assert_eq!(m.entry.name.as_deref(), Some("User M1"));
         assert!(!m.is_reasoning(), "full entry replaces catalog wholesale");
-        assert!(m.thinking_levels().is_empty());
+        // full-entry replacement dropped reasoning → non-reasoning → ["off"]
+        assert_eq!(m.thinking_levels(), vec!["off"]);
     }
 
     #[test]
@@ -424,7 +439,11 @@ mod tests {
         let cost = m.entry.cost.as_ref().unwrap();
         assert_eq!(cost.input, Some(9.0), "override patches cost.input");
         assert_eq!(cost.output, Some(2.0), "cost.output survives merge");
-        assert_eq!(m.thinking_levels(), vec!["high"]);
+        // pi semantics: base levels default-on; only explicit null excludes
+        assert_eq!(
+            m.thinking_levels(),
+            vec!["off", "minimal", "medium", "high"]
+        );
     }
 
     #[test]
@@ -442,8 +461,8 @@ mod tests {
         let m = &p.models[0];
         assert_eq!(
             m.thinking_levels(),
-            vec!["high", "max"],
-            "null entries dropped, canonical order"
+            vec!["off", "low", "medium", "high", "max"],
+            "minimal excluded by null; xhigh opt-in absent; base defaults on"
         );
     }
 
@@ -506,6 +525,7 @@ mod tests {
         let m = Model {
             entry: ModelEntry {
                 id: "x".into(),
+                reasoning: Some(true),
                 thinking_level_map: Some(BTreeMap::from([
                     ("zzz".to_string(), Some("Z".to_string())),
                     ("max".to_string(), Some("M".to_string())),
@@ -515,7 +535,10 @@ mod tests {
             },
             source: Source::Catalog,
         };
-        assert_eq!(m.thinking_levels(), vec!["low", "max", "zzz"]);
+        assert_eq!(
+            m.thinking_levels(),
+            vec!["off", "minimal", "low", "medium", "high", "max", "zzz"]
+        );
     }
 
     #[test]

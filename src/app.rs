@@ -1391,8 +1391,10 @@ mod tests {
         app.on_key(Key::Enter); // open modal on preselected a1
         // no default preselection: "off" (first row) is the start
         assert_eq!(app.modal_rows()[app.modal_index()], "off");
-        app.on_key(Key::Down); // high
-        app.on_key(Key::Down); // user chooses max
+        // rows: off, minimal, medium (low excluded by null), high, max
+        for _ in 0..4 {
+            app.on_key(Key::Down); // down to max
+        }
         assert_eq!(app.modal_rows()[app.modal_index()], "max");
         app.on_key(Key::Enter); // confirm chosen level
         let sel = app.selected.expect("selection made");
@@ -1509,8 +1511,9 @@ mod tests {
     fn tuning_starts_neutral_user_sets_values() {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
         app.on_key(Key::Enter); // open thinking modal (off preselected)
-        app.on_key(Key::Down);
-        app.on_key(Key::Down); // choose max
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        } // choose max
         app.on_key(Key::Enter); // accept -> tuning opens
         assert!(app.tuning_open());
         let rows = app.tuning_rows();
@@ -1953,8 +1956,9 @@ mod tests {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
         app.set_for_command(Some("revalidate".into()));
         app.on_key(Key::Enter); // thinking modal
-        app.on_key(Key::Down);
-        app.on_key(Key::Down); // max
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        } // max
         app.on_key(Key::Enter); // -> tuning
         let labels: Vec<&str> = app.tuning_rows().iter().map(|r| r.label()).collect();
         assert_eq!(
