@@ -52,7 +52,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if let Some(c) = sel.max_cost_usd {
                 out.push_str(&format!(" --max-cost-usd {c}"));
             }
-            if let Some(d) = sel.diff {
+            if let Some(d) = &sel.diff {
                 out.push_str(&format!(" {d}"));
             }
             if sel.reinvestigate {
@@ -121,7 +121,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if let Some(c) = sel.max_cost_usd {
                 deepsec.push_str(&format!(" --max-cost-usd {c}"));
             }
-            if let Some(d) = sel.diff {
+            if let Some(d) = &sel.diff {
                 deepsec.push_str(&format!(" {d}"));
             }
             if sel.reinvestigate {

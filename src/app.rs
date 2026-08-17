@@ -33,8 +33,8 @@ pub struct Selection {
     pub limit: Option<u32>,
     pub min_severity: Option<&'static str>,
     pub max_cost_usd: Option<u32>,
-    /// Selected --diff* flag name for process runs.
-    pub diff: Option<&'static str>,
+    /// Selected --diff* flag (with optional ref) for process runs.
+    pub diff: Option<String>,
     /// Emit --reinvestigate (another pass over all files).
     pub reinvestigate: bool,
     /// Emit --force (redo already-done work).
@@ -192,12 +192,16 @@ impl TuneRow {
         matches!(
             self.kind,
             TuneKind::MinSeverity
-                | TuneKind::Diff
                 | TuneKind::Reinvestigate
                 | TuneKind::ExportFilter
                 | TuneKind::ExportFormat
                 | TuneKind::Force
         )
+    }
+
+    /// Hybrid rows (diff): presets cycle with arrows AND accept typed text.
+    fn is_hybrid(&self) -> bool {
+        matches!(self.kind, TuneKind::Diff)
     }
 
     /// Free-text rows (paths) type characters instead of numbers.
@@ -261,10 +265,17 @@ impl TuneRow {
         }
     }
 
-    /// The emitted flag for the selected diff mode, if any.
-    pub fn diff_flag(&self) -> Option<&'static str> {
+    /// The emitted flag for the selected diff mode. A typed ref emits
+    /// `--diff <ref>`; presets emit their preset flag; default omits.
+    pub fn diff_flag(&self) -> Option<String> {
         if self.kind == TuneKind::Diff && self.value > 0 && !self.is_infinite() {
-            DIFF_MODES.get((self.value - 1) as usize).map(|m| m.1)
+            if !self.text.is_empty() {
+                Some(format!("--diff {}", self.text))
+            } else {
+                DIFF_MODES
+                    .get((self.value - 1) as usize)
+                    .map(|m| m.1.to_string())
+            }
         } else {
             None
         }
@@ -327,7 +338,11 @@ impl TuneRow {
         } else if self.kind == TuneKind::MinSeverity && self.value > 0 {
             SEVERITIES[(self.value - 1) as usize].to_string()
         } else if self.kind == TuneKind::Diff && self.value > 0 {
-            DIFF_MODES[(self.value - 1) as usize].0.to_string()
+            if !self.text.is_empty() {
+                format!("ref: {}", self.text)
+            } else {
+                DIFF_MODES[(self.value - 1) as usize].0.to_string()
+            }
         } else if self.kind == TuneKind::Reinvestigate && self.value > 0 {
             "all files".to_string()
         } else if self.kind == TuneKind::Force && self.value > 0 {
@@ -718,7 +733,12 @@ impl App {
                         Key::Enter => {
                             if let Some(buf) = t.editing.take() {
                                 let r = &mut t.rows[t.index];
-                                if r.is_text() {
+                                if r.is_hybrid() {
+                                    // typed ref: store it and mark nonzero
+                                    // so value_display/diff_flag pick it up
+                                    r.text = buf;
+                                    r.value = 1;
+                                } else if r.is_text() {
                                     r.text = buf;
                                 } else {
                                     let v: u32 = buf.parse().unwrap_or(0);
@@ -792,8 +812,9 @@ impl App {
                         && !t.rows[t.index].is_enum()
                     {
                         // typing jumps straight into the editor (digits for
-                        // numbers, anything for text rows)
-                        if c.is_ascii_digit() || t.rows[t.index].is_text() {
+                        // numbers, anything for text/hybrid rows)
+                        let r = &t.rows[t.index];
+                        if c.is_ascii_digit() || r.is_text() || r.is_hybrid() {
                             t.editing = Some(c.to_string());
                         }
                     }
@@ -875,7 +896,7 @@ impl App {
                     {
                         // open typed editing on the focused field
                         let r = &t.rows[t.index];
-                        let preload = if r.is_text() {
+                        let preload = if r.is_text() || r.is_hybrid() {
                             r.text.clone()
                         } else if r.value == TuneRow::INFINITE {
                             "0".to_string() // 0 re-commits as infinity
@@ -1646,16 +1667,22 @@ mod tests {
             app4.on_key(Key::Down);
         }
         app4.on_key(Key::Right);
-        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff HEAD~1"));
+        assert_eq!(
+            app4.tuning_rows()[3].diff_flag(),
+            Some("--diff HEAD~1".to_string())
+        );
         app4.on_key(Key::Right);
-        assert_eq!(app4.tuning_rows()[3].diff_flag(), Some("--diff-staged"));
+        assert_eq!(
+            app4.tuning_rows()[3].diff_flag(),
+            Some("--diff-staged".to_string())
+        );
         app4.on_key(Key::Down);
         app4.on_key(Key::Right);
         assert!(app4.tuning_rows()[4].reinvestigate_on());
         app4.on_key(Key::Tab);
         app4.on_key(Key::Enter);
         let sel = app4.selected.expect("selection");
-        assert_eq!(sel.diff, Some("--diff-staged"));
+        assert_eq!(sel.diff, Some("--diff-staged".to_string()));
         assert!(sel.reinvestigate);
 
         let (_t3, mut app3) = tuning_fixture_app("zai", "glm-5.3");
@@ -1981,6 +2008,31 @@ mod tests {
         app.on_key(Key::Enter);
         let sel = app.selected.expect("selection");
         assert!(sel.force);
+    }
+
+    #[test]
+    fn diff_row_accepts_typed_ref() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.set_for_command(Some("process".into()));
+        app.on_key(Key::Enter); // thinking
+        for _ in 0..5 { app.on_key(Key::Down); }
+        app.on_key(Key::Enter); // -> tuning
+        for _ in 0..3 { app.on_key(Key::Down); } // diff row
+        // typing HEAD~22 jumps into the editor
+        for c in "HEAD~22".chars() {
+            app.on_key(Key::Char(c));
+        }
+        assert!(app.tuning_editing());
+        assert_eq!(app.tuning_edit_buf(), "HEAD~22");
+        app.on_key(Key::Enter); // commit
+        assert_eq!(
+            app.tuning_rows()[3].value_display(),
+            "ref: HEAD~22"
+        );
+        app.on_key(Key::Tab);
+        app.on_key(Key::Enter);
+        let sel = app.selected.expect("selection");
+        assert_eq!(sel.diff, Some("--diff HEAD~22".to_string()));
     }
 
     #[test]
