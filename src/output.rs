@@ -61,6 +61,9 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             if sel.force {
                 out.push_str(" --force");
             }
+            if let Some(f) = &sel.filter_text {
+                out.push_str(&format!(" --filter {f}"));
+            }
             out.push('\n');
             out
         }
@@ -81,6 +84,7 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
                 "diff": sel.diff,
                 "reinvestigate": sel.reinvestigate,
                 "force": sel.force,
+                "filter": &sel.filter_text,
             });
             format!("{value}\n")
         }
@@ -129,6 +133,9 @@ pub fn format_selection(sel: &Selection, format: &str) -> String {
             }
             if sel.force {
                 deepsec.push_str(" --force");
+            }
+            if let Some(f) = &sel.filter_text {
+                deepsec.push_str(&format!(" --filter {f}"));
             }
             out.push_str(&format!("deepsec: {deepsec}\n"));
             out
@@ -211,6 +218,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             force: false,
+            filter_text: None,
             raw_flags: None,
             command: None,
         }
@@ -230,6 +238,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             force: false,
+            filter_text: None,
             raw_flags: None,
             command: None,
         }
@@ -267,6 +276,7 @@ mod tests {
             diff: None,
             reinvestigate: false,
             force: false,
+            filter_text: None,
             raw_flags: Some(flags.to_string()),
             command: None,
         }

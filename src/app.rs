@@ -37,6 +37,8 @@ pub struct Selection {
     pub diff: Option<String>,
     /// Emit --reinvestigate (another pass over all files).
     pub reinvestigate: bool,
+    /// Text filter (e.g. --filter on revalidate/enrich).
+    pub filter_text: Option<String>,
     /// Emit --force (redo already-done work).
     pub force: bool,
     /// Export/enrich mode: ready-to-use deepsec flags, bypassing the
@@ -61,6 +63,7 @@ impl Selection {
             diff: None,
             reinvestigate: false,
             force: false,
+            filter_text: None,
             raw_flags: None,
             command: None,
         }
@@ -844,7 +847,7 @@ impl App {
                                 flags.push_str("--force ");
                             }
                             if r.is_text() && !r.text.is_empty() {
-                                flags.push_str(&format!("--{} {}", r.label(), r.text));
+                                flags.push_str(&format!("--{} {} ", r.label(), r.text));
                             }
                         }
                         let flags = flags.trim_end().to_string();
@@ -875,6 +878,12 @@ impl App {
                             .and_then(|r| r.diff_flag());
                         let reinv = tuning.rows.iter().any(|r| r.reinvestigate_on());
                         let force = tuning.rows.iter().any(|r| r.force_on());
+                        let filter_text = tuning
+                            .rows
+                            .iter()
+                            .find(|r| r.kind == TuneKind::Filter)
+                            .filter(|r| !r.text.is_empty())
+                            .map(|r| r.text.clone());
                         self.selected = Some(Selection {
                             provider: pending.provider,
                             model_id: pending.model_id,
@@ -888,6 +897,7 @@ impl App {
                             diff,
                             reinvestigate: reinv,
                             force,
+                            filter_text,
                             raw_flags: None,
                             command: self.run_command.clone(),
                         });
@@ -966,6 +976,7 @@ impl App {
                             diff: None,
                             reinvestigate: false,
                             force: false,
+                            filter_text: None,
                             raw_flags: None,
                             command: None,
                         });
@@ -1150,6 +1161,11 @@ fn default_tuning_rows(for_command: Option<&str>) -> Vec<TuneRow> {
             row(TuneKind::Limit),
             row(TuneKind::MinSeverity),
             row(TuneKind::Force),
+            TuneRow {
+                kind: TuneKind::Filter,
+                value: 0,
+                text: String::new(),
+            },
         ],
         Some("process") => vec![
             row(TuneKind::Concurrency),
@@ -1647,8 +1663,8 @@ mod tests {
         app2.on_key(Key::Enter);
         assert_eq!(
             app2.tuning_rows().len(),
-            5,
-            "revalidate: + batch-size, limit, min-severity, force"
+            6,
+            "revalidate: + batch-size, limit, min-severity, force, filter"
         );
         assert_eq!(app2.tuning_rows()[3].label(), "min-severity");
 
@@ -1995,7 +2011,8 @@ mod tests {
                 "batch-size",
                 "limit",
                 "min-severity",
-                "force"
+                "force",
+                "filter"
             ]
         );
         assert!(!app.tuning_rows()[4].force_on());
@@ -2015,9 +2032,13 @@ mod tests {
         let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
         app.set_for_command(Some("process".into()));
         app.on_key(Key::Enter); // thinking
-        for _ in 0..5 { app.on_key(Key::Down); }
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        }
         app.on_key(Key::Enter); // -> tuning
-        for _ in 0..3 { app.on_key(Key::Down); } // diff row
+        for _ in 0..3 {
+            app.on_key(Key::Down);
+        } // diff row
         // typing HEAD~22 jumps into the editor
         for c in "HEAD~22".chars() {
             app.on_key(Key::Char(c));
@@ -2025,14 +2046,45 @@ mod tests {
         assert!(app.tuning_editing());
         assert_eq!(app.tuning_edit_buf(), "HEAD~22");
         app.on_key(Key::Enter); // commit
-        assert_eq!(
-            app.tuning_rows()[3].value_display(),
-            "ref: HEAD~22"
-        );
+        assert_eq!(app.tuning_rows()[3].value_display(), "ref: HEAD~22");
         app.on_key(Key::Tab);
         app.on_key(Key::Enter);
         let sel = app.selected.expect("selection");
         assert_eq!(sel.diff, Some("--diff HEAD~22".to_string()));
+    }
+
+    #[test]
+    fn revalidate_filter_row_emits() {
+        let (_t, mut app) = tuning_fixture_app("zai", "glm-5.3");
+        app.set_for_command(Some("revalidate".into()));
+        app.on_key(Key::Enter); // thinking
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        }
+        app.on_key(Key::Enter); // -> tuning
+        let labels: Vec<&str> = app.tuning_rows().iter().map(|r| r.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "concurrency",
+                "batch-size",
+                "limit",
+                "min-severity",
+                "force",
+                "filter"
+            ]
+        );
+        for _ in 0..5 {
+            app.on_key(Key::Down);
+        } // filter row
+        for c in "app/".chars() {
+            app.on_key(Key::Char(c));
+        }
+        app.on_key(Key::Enter); // commit text
+        app.on_key(Key::Tab);
+        app.on_key(Key::Enter);
+        let sel = app.selected.expect("selection");
+        assert_eq!(sel.filter_text.as_deref(), Some("app/"));
     }
 
     #[test]
