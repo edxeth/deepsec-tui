@@ -192,6 +192,11 @@ fn cost_text(s: &RunViewScreen, running: bool) -> String {
             }
             if running {
                 t.push_str(" so far");
+            } else if let (Phase::Ended(End::Stopped), Some(lost)) =
+                (s.phase(), s.sentences().lost_cost())
+            {
+                // Stop run of 2026-11-25: the kept batches' cost only.
+                t.push_str(&format!(" recorded; {lost}"));
             }
             t
         }
@@ -248,8 +253,20 @@ fn summary_rows(s: &RunViewScreen, theme: &Theme, wide: bool, cells: usize) -> V
         } else {
             rows.extend(findings_rows(s, theme, wide, cells));
         }
-        let mut line = format!("{}   Time {time}", cost_text(s, running));
-        if wide
+        let cost = cost_text(s, running);
+        let mut line = format!("{cost}   Time {time}");
+        if LABEL + width(&line) > cells {
+            // The longer cost words of a stop (a lost batch's cost is not
+            // included) take the row; Time gets its own.
+            rows.push(Line::from(vec![
+                label("Cost"),
+                Span::raw(fit(&cost, cells.saturating_sub(LABEL), Fit::End, theme)),
+            ]));
+            rows.push(Line::from(vec![label("Time"), Span::raw(time)]));
+            if let Some(m) = model_text(s, theme, cells.saturating_sub(LABEL)) {
+                rows.push(Line::from(vec![label("Model"), Span::raw(m)]));
+            }
+        } else if wide
             && let Some(m) = model_text(s, theme, cells.saturating_sub(LABEL + width(&line) + 9))
         {
             line.push_str(&format!("   Model {m}"));
@@ -318,29 +335,7 @@ fn batches_rows(
     let filled = (done * bar_w + total / 2)
         .checked_div(total)
         .unwrap_or(bar_w);
-    let failed = st.batches_failed.max(s.facts.batches_errored.unwrap_or(0));
-    let counts = |with_running: bool| {
-        let mut text = format!("{done} of {total} done");
-        if with_running
-            && running
-            && let Some(n) = s.facts.in_flight.filter(|n| *n > 0)
-        {
-            text.push_str(&format!(" {} {n} running", g.dot));
-            // Life in a long batch: the agent's turn and tool calls.
-            if let Some((turn, tools)) = s.facts.agent {
-                let calls = if tools == 1 { "call" } else { "calls" };
-                if turn > 0 {
-                    text.push_str(&format!(", agent turn {turn}, {tools} tool {calls}"));
-                } else {
-                    text.push_str(&format!(", {tools} tool {calls}"));
-                }
-            }
-        }
-        if failed > 0 {
-            text.push_str(&format!(" {} {failed} failed", g.dot));
-        }
-        text
-    };
+    let counts = |with_running: bool| batch_counts(s, theme, total, with_running && running);
     let room = cells.saturating_sub(LABEL + bar_w as usize + 2);
     let bar = |text: String| {
         Line::from(vec![
@@ -362,6 +357,32 @@ fn batches_rows(
         bar(String::new()),
         Line::from(vec![label(""), Span::raw(full)]),
     ]
+}
+
+/// `2 of 5 done · 1 running, agent turn 3, 4 tool calls · 1 failed`; the
+/// running part only with `with_running`.
+fn batch_counts(s: &RunViewScreen, theme: &Theme, total: u32, with_running: bool) -> String {
+    let g = theme.g;
+    let st = &s.facts.stats;
+    let done = st.batches_done.min(total);
+    let failed = st.batches_failed.max(s.facts.batches_errored.unwrap_or(0));
+    let mut text = format!("{done} of {total} done");
+    if with_running && let Some(n) = s.facts.in_flight.filter(|n| *n > 0) {
+        text.push_str(&format!(" {} {n} running", g.dot));
+        // Life in a long batch: the agent's turn and tool calls.
+        if let Some((turn, tools)) = s.facts.agent {
+            let calls = if tools == 1 { "call" } else { "calls" };
+            if turn > 0 {
+                text.push_str(&format!(", agent turn {turn}, {tools} tool {calls}"));
+            } else {
+                text.push_str(&format!(", {tools} tool {calls}"));
+            }
+        }
+    }
+    if failed > 0 {
+        text.push_str(&format!(" {} {failed} failed", g.dot));
+    }
+    text
 }
 
 const SEVERITIES: [Severity; 6] = [
@@ -397,10 +418,21 @@ fn findings_row(
     let mut spans = vec![label(if first { "Findings" } else { "" })];
     let by = s.facts.by_severity();
     let output_n = s.facts.new_findings();
-    if by.is_none() && output_n > 0 {
+    let words = if by.is_none() && output_n > 0 {
         // The run records were not read yet; the output gives the total only.
+        Some(format!(
+            "{output_n} new; severities are read from the run records"
+        ))
+    } else {
+        // A batch line counted findings the records do not hold yet (stop
+        // run of 2026-11-25: 0 by severity beside that batch's cost).
+        s.facts
+            .findings_updating()
+            .map(|n| format!("{n} new; severities are still being read from the run records"))
+    };
+    if let Some(words) = words {
         spans.push(Span::raw(fit(
-            &format!("{output_n} new; severities are read from the run records"),
+            &words,
             cells.saturating_sub(LABEL),
             Fit::End,
             theme,
@@ -562,27 +594,41 @@ fn draw_log(s: &mut RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
 }
 
 /// The stop dialog's sentences (DESIGN.md §5 "Stopping a run"): deepsec
-/// is ended at once, what that loses and costs, what is kept, and the way
-/// to let the run finish instead.
+/// is ended when the user confirms, what that loses then and what is true
+/// about its cost, what is kept, and the way to let the run finish
+/// instead. The dialog does not pause the run (stop run of 2026-11-25: the
+/// batch running when it opened finished before the confirm and was kept).
 fn dialog_texts(s: &RunViewScreen) -> Vec<&'static str> {
     if s.batched() {
         let mut t = vec![
-            "deepsec cannot stop between batches, so it is ended now: the batch in progress is lost, and what it used is paid for.",
+            "deepsec cannot stop between batches, so it is ended when you confirm. A batch still running then is lost; a batch that finishes before that is kept.",
+            "deepsec records no cost for a lost batch; the provider may still charge for the part it did.",
         ];
         let kept = s.again().kept();
         if !kept.is_empty() {
             t.push(kept);
         }
-        t.push("To keep that batch, choose Keep running.");
+        t.push("To keep a running batch, choose Keep running.");
         t
     } else if s.costs_money() {
         vec![
-            "deepsec is ended now: the work in progress is lost, and what it used is paid for.",
+            "deepsec is ended when you confirm: the work in progress is lost, and the provider may still charge for the part it did.",
             "To keep it, choose Keep running.",
         ]
     } else {
-        vec!["deepsec is ended now."]
+        vec!["deepsec is ended when you confirm."]
     }
+}
+
+/// The dialog's live batch line: the run goes on while it is open.
+fn dialog_batches(s: &RunViewScreen, theme: &Theme) -> Option<String> {
+    if !s.batched() {
+        return None;
+    }
+    Some(match s.facts.stats.batches_total {
+        Some(total) => format!("Now: {}", batch_counts(s, theme, total, true)),
+        None => format!("Now: waiting for the first batch{}", theme.g.ellipsis),
+    })
 }
 
 fn draw_dialog(s: &RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
@@ -593,6 +639,11 @@ fn draw_dialog(s: &RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
     let mut lines = vec![Line::default()];
     for t in texts {
         lines.extend(wrap(t, cells, 0).into_iter().map(Line::raw));
+    }
+    if let Some(now) = dialog_batches(s, theme) {
+        lines.push(Line::default());
+        let now = clean_line(&now, theme.ascii);
+        lines.extend(wrap(&now, cells, 0).into_iter().map(Line::raw));
     }
     lines.push(Line::default());
     let stop = if d.quit {

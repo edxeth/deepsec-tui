@@ -1,5 +1,6 @@
 //! Loading run records (`runs/<runId>.json`).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -8,6 +9,7 @@ use serde_json::Value;
 
 use super::discovery::Workspace;
 use super::error::WorkspaceError;
+use super::findings::collect_json_files;
 use super::json::Fields;
 use super::model::{InvocationMode, LoadWarning, RunKind, RunPhase, RunRecord, RunStats, ScanMode};
 use super::read::{DataReader, is_valid_run_id, json_error};
@@ -170,4 +172,101 @@ fn read_run(
         };
     }
     Some(run)
+}
+
+/// What the file records hold for one run (Past runs, item 2 of the stop
+/// run of 2026-11-25): deepsec writes a run's totals only at its end, so a
+/// run that ended early or was killed has none, while the batches it
+/// finished are in the file records. The cost leaves out a batch lost at
+/// the stop: deepsec records nothing for it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RecordedSoFar {
+    /// Files with an `analysisHistory` entry of the run.
+    pub files_analyzed: u64,
+    /// Findings with `producedByRunId` = the run.
+    pub findings: u64,
+    /// Sum of the entries' `costUsd`; None when no entry has one.
+    pub cost_usd: Option<f64>,
+    /// Entries of the run without a cost (the real total is higher).
+    pub entries_without_cost: u64,
+}
+
+impl RecordedSoFar {
+    /// Nothing of the run is in the file records.
+    pub fn is_empty(&self) -> bool {
+        self.files_analyzed == 0 && self.findings == 0 && self.cost_usd.is_none()
+    }
+}
+
+/// [`RecordedSoFar`] for each of `run_ids` (every id gets an entry), from
+/// one pass over the project's file records. A record that cannot be read
+/// is left out (summarize_files reports it).
+pub fn recorded_so_far(
+    ws: &Workspace,
+    project_id: &str,
+    run_ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, RecordedSoFar>, WorkspaceError> {
+    let mut out: BTreeMap<String, RecordedSoFar> = run_ids
+        .iter()
+        .map(|id| (id.clone(), RecordedSoFar::default()))
+        .collect();
+    if run_ids.is_empty() {
+        return Ok(out);
+    }
+    let files_dir = ws.project_data_dir(project_id)?.join("files");
+    let mut paths = Vec::new();
+    match collect_json_files(&files_dir, &mut paths) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound && paths.is_empty() => return Ok(out),
+        Err(source) => {
+            return Err(WorkspaceError::Io {
+                operation: "read file records directory",
+                path: files_dir,
+                source,
+            });
+        }
+    }
+    let reader = DataReader::new(&ws.data_root);
+    for path in &paths {
+        let Ok(Value::Object(rec)) = reader
+            .read(path)
+            .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| json_error(&e)))
+        else {
+            continue;
+        };
+        add_record(&rec, &mut out);
+    }
+    Ok(out)
+}
+
+fn add_record(rec: &serde_json::Map<String, Value>, out: &mut BTreeMap<String, RecordedSoFar>) {
+    let mut analyzed = BTreeSet::new();
+    let entries = rec.get("analysisHistory").and_then(Value::as_array);
+    for entry in entries.into_iter().flatten() {
+        let Some(id) = entry.get("runId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(sum) = out.get_mut(id) else { continue };
+        if analyzed.insert(id) {
+            sum.files_analyzed += 1;
+        }
+        match entry
+            .get("costUsd")
+            .and_then(Value::as_f64)
+            .filter(|c| c.is_finite() && *c >= 0.0)
+        {
+            Some(c) => sum.cost_usd = Some(sum.cost_usd.unwrap_or(0.0) + c),
+            None => sum.entries_without_cost += 1,
+        }
+    }
+    let findings = rec.get("findings").and_then(Value::as_array);
+    for f in findings.into_iter().flatten() {
+        if let Some(sum) = f
+            .get("producedByRunId")
+            .and_then(Value::as_str)
+            .and_then(|id| out.get_mut(id))
+        {
+            sum.findings += 1;
+        }
+    }
 }

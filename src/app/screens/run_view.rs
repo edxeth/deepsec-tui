@@ -748,7 +748,7 @@ impl Screen for RunViewScreen {
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
         match key {
             KeyId::Stop if self.batched() => Some(
-                "Stop the run, after asking. ctrl+c does the same. deepsec is ended within seconds: the batch in progress is lost, and what it used so far is paid for. Finished batches are kept; a new run continues with what is left. A change check makes its list again without the files already reviewed; only a check against a git ref (--diff) reads all its files again. To keep the batch in progress, let the run finish.",
+                "Stop the run, after asking. ctrl+c does the same. deepsec is ended when you confirm: a batch still running then is lost; deepsec records no cost for it, and the provider may still charge for the part it did. Finished batches are kept; a new run continues with what is left. A change check makes its list again without the files already reviewed; only a check against a git ref (--diff) reads all its files again. To keep a running batch, let the run finish.",
             ),
             KeyId::Run => Some(
                 "Go to the review screen; nothing runs before you confirm there. After a process, re-check or triage run that did not finish: a new run that takes what is left, as Past runs offers. After a change check: the matching check, with its files listed again. Otherwise: the same settings again.",

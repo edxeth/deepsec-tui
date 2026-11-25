@@ -682,7 +682,9 @@ fn ctrl_c_while_stopping_ends_the_child_at_once() {
     wait_for(&mut app, &format!("{} stopped", G.stopped));
     let t = flat(&mut app);
     assert!(
-        t.contains("The 3 batches in progress were lost; what they used is paid for."),
+        t.contains(
+            "The 3 batches in progress were lost; the provider may still charge for the part they did."
+        ),
         "{t}"
     );
     assert!(!alive(pid));
@@ -850,7 +852,7 @@ fn stop_ends_a_deepsec_that_goes_on_after_sigint() {
     key(&mut app, KeyCode::Esc);
     let t = flat(&mut app);
     assert!(!t.contains("will finish the batches"), "{t}");
-    assert!(t.contains("the batch in progress is lost"), "{t}");
+    assert!(t.contains("A batch still running then is lost"), "{t}");
     assert!(t.contains("Keep running"), "{t}");
     key(&mut app, KeyCode::Right);
     let asked = Instant::now();
@@ -865,7 +867,9 @@ fn stop_ends_a_deepsec_that_goes_on_after_sigint() {
     let t = flat(&mut app);
     assert!(t.contains("Stopped by you after 0 of 3 batches."), "{t}");
     assert!(
-        t.contains("The batch in progress was lost; what it used is paid for."),
+        t.contains(
+            "The batch in progress was lost; the provider may still charge for the part it did."
+        ),
         "{t}"
     );
     let rec =
@@ -1817,4 +1821,199 @@ fn stop_dialog_of_a_change_check_says_its_files_are_read_again() {
     key(&mut app, KeyCode::Right);
     key(&mut app, KeyCode::Enter);
     wait_for(&mut app, &format!("{} stopped", G.stopped));
+}
+
+// ------------------------------------------------- stop run of 2026-11-25
+
+/// The stop run of 2026-11-25 (evidence2, run 20261125180318-e86429d5e87464c4,
+/// shortened): batch 1 (src/backup.ts) prints its agent's cost, then its
+/// batch line with 5 findings, and only then is its file record written
+/// (cost 0.002252125, 1 CRITICAL, 2 MEDIUM, 2 BUG); batch 2 (src/users.ts)
+/// starts and never ends. deepsec ignores SIGINT here (as with the Pi
+/// agent). Each step waits for a file the test creates: go1, go2, go3.
+fn stop_run_script() -> String {
+    let rec = format!(
+        r#"printf '{{"runId":"{RUN}","projectId":"web-store","createdAt":"2026-11-25T18:03:18.960Z","type":"process","phase":"running","pid":%s,"stats":{{}}}}' $$ > data/web-store/runs/{RUN}.json"#
+    );
+    let f = |sev: &str| {
+        format!(
+            r#"{{"severity":"{sev}","vulnSlug":"x","title":"{sev}","producedByRunId":"{RUN}"}}"#
+        )
+    };
+    let new = [f("CRITICAL"), f("MEDIUM"), f("MEDIUM"), f("BUG"), f("BUG")].join(",");
+    format!(
+        r#"#!/bin/sh
+echo $$ > pid
+mkdir -p data/web-store/runs data/web-store/files/src
+{rec}
+printf '{{"filePath":"src/backup.ts","status":"processing","lockedByRunId":"{RUN}","analysisHistory":[],"findings":[]}}' > data/web-store/files/src/backup.ts.json
+printf '{{"filePath":"src/users.ts","status":"processing","lockedByRunId":"{RUN}","analysisHistory":[],"findings":[]}}' > data/web-store/files/src/users.ts.json
+trap '' INT
+echo 'Processing project web-store'
+echo 'Batch 1/3: Processing batch 1/3 (1 files, 1 in flight)'
+echo '  > Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)'
+echo '    Pi turn 1 (investigate)'
+echo '    tool: read: src/backup.ts'
+while [ ! -f go1 ]; do sleep 0.05; done
+echo '    Investigation complete (12.8s, 1 turns, 2 tool calls $0.002 2222 tokens)'
+while [ ! -f go2 ]; do sleep 0.05; done
+echo '  Batch 1/3 complete: 1 analyses, 5 findings (0 in flight, 1/3 done)'
+while [ ! -f go3 ]; do sleep 0.05; done
+printf '{{"filePath":"src/backup.ts","status":"analyzed","analysisHistory":[{{"runId":"{RUN}","costUsd":0.002252125}}],"findings":[{new}]}}' > data/web-store/files/src/backup.ts.json
+echo 'Batch 2/3: Processing batch 2/3 (1 files, 1 in flight)'
+echo '  > Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)'
+echo '    Pi turn 1 (investigate)'
+while :; do sleep 0.1; done
+"#
+    )
+}
+
+fn go(fx: &Fx, step: &str) {
+    std::fs::write(fx.ws.join(step), "").unwrap();
+}
+
+/// The text inside the stop dialog's box, rows joined with spaces.
+fn dialog_text(app: &mut App) -> String {
+    let rows: Vec<Vec<String>> = screen(app, 120, 36)
+        .iter()
+        .map(|r| r.chars().map(String::from).collect())
+        .collect();
+    let Some(top) = rows
+        .iter()
+        .position(|r| r.concat().contains("Stop this run?"))
+    else {
+        return String::new();
+    };
+    let left = rows[top].iter().position(|c| c == "┏").unwrap();
+    let right = left + 1 + rows[top][left + 1..].iter().position(|c| c == "┓").unwrap();
+    let mut out = Vec::new();
+    for r in &rows[top + 1..] {
+        if r[left] == "┗" {
+            break;
+        }
+        out.push(r[left + 1..right].concat().trim().to_string());
+    }
+    out.join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Stop run of 2026-11-25 (item 1): the dialog does not pause the run, and
+// the batch running when it opened finished before the confirm and was
+// kept. The dialog says what happens at the confirm, shows the live batch
+// line so a batch is seen to finish, and claims nothing about cost it
+// cannot know: deepsec records none for a lost batch, the provider may
+// still charge for its part.
+#[test]
+fn stop_dialog_speaks_of_the_moment_of_confirming_and_shows_the_live_batches() {
+    let (fx, ctx) = fixture(&stop_run_script());
+    let p = plan(&fx, CommandId::Process);
+    let mut app = start_with(ctx, |c| {
+        RunViewScreen::new(p, c).with_kill_after(Duration::from_millis(300))
+    });
+    wait_for(&mut app, "tool: read: src/backup.ts");
+    key(&mut app, KeyCode::Esc);
+    let d = dialog_text(&mut app);
+    assert!(d.contains("ended when you confirm"), "{d}");
+    assert!(d.contains("A batch still running then is lost"), "{d}");
+    assert!(
+        d.contains("a batch that finishes before that is kept"),
+        "{d}"
+    );
+    assert!(
+        d.contains("deepsec records no cost for a lost batch"),
+        "{d}"
+    );
+    assert!(
+        d.contains("the provider may still charge for the part it did"),
+        "{d}"
+    );
+    assert!(!d.contains("paid for"), "{d}");
+    assert!(!d.contains("the batch in progress"), "{d}");
+    assert!(d.contains("0 of 3 done · 1 running"), "{d}");
+    go(&fx, "go1");
+    go(&fx, "go2");
+    go(&fx, "go3");
+    pump(&mut app, "the batch to finish inside the dialog", |a, _| {
+        dialog_text(a).contains("1 of 3 done · 1 running")
+    });
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &format!("{} stopped", G.stopped));
+}
+
+// Stop run of 2026-11-25 (item 3): one frame showed '$0.002 so far' (the
+// agent's cost line) beside 0 findings, because the batch line had counted
+// 5 findings that the file records, the source of the severities, did not
+// hold yet. A frame never shows the cost of a batch whose findings are not
+// counted: the agent's cost waits for its batch line, and findings the
+// output counted ahead of the records are shown as a total, marked as
+// updating.
+#[test]
+fn a_frame_never_shows_a_cost_ahead_of_its_findings() {
+    let (fx, ctx) = fixture(&stop_run_script());
+    let mut app = start(&fx, ctx, CommandId::Process);
+    wait_for(&mut app, "tool: read: src/backup.ts");
+    // The disk watcher has read the records (all zero) by now.
+    std::thread::sleep(Duration::from_millis(1200));
+    app.poll_jobs();
+    go(&fx, "go1");
+    wait_for(&mut app, "Investigation complete");
+    let t = text(&mut app);
+    assert!(t.contains("Cost      not known yet"), "{t}");
+    go(&fx, "go2");
+    wait_for(&mut app, "1/3 done)");
+    let t = text(&mut app);
+    assert!(
+        t.contains("Findings  5 new; severities are still being read from the run records"),
+        "{t}"
+    );
+    assert!(t.contains("$0.002 so far"), "{t}");
+    go(&fx, "go3");
+    pump(&mut app, "the records", |a, _| text(a).contains("◆ CRIT 1"));
+    let t = text(&mut app);
+    assert!(t.contains("■ MED 2"), "{t}");
+    assert!(t.contains("○ BUG 2"), "{t}");
+    assert!(t.contains("$0.0023 so far"), "{t}");
+}
+
+// Stop run of 2026-11-25 (item 2): the stopped run's end state shows the
+// cost the file records hold for its kept batch and says that the lost
+// batch's cost is not in it; the sentence claims nothing it cannot know.
+#[test]
+fn stopped_end_state_says_the_lost_batch_cost_is_not_included() {
+    let (fx, ctx) = fixture(&stop_run_script());
+    let p = plan(&fx, CommandId::Process);
+    let mut app = start_with(ctx, |c| {
+        RunViewScreen::new(p, c).with_kill_after(Duration::from_millis(300))
+    });
+    go(&fx, "go1");
+    go(&fx, "go2");
+    go(&fx, "go3");
+    wait_for(&mut app, "Batch 2/3");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &format!("{} stopped", G.stopped));
+    pump(&mut app, "the records", |a, _| text(a).contains("◆ CRIT 1"));
+    let t = flat(&mut app);
+    assert!(
+        t.contains("Cost $0.0023 recorded; the lost batch's cost is not included"),
+        "{t}"
+    );
+    assert!(t.contains("Stopped by you after 1 of 3 batches."), "{t}");
+    assert!(
+        t.contains(
+            "The batch in progress was lost; the provider may still charge for the part it did."
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("paid for"), "{t}");
+    // DESIGN.md §4 Clip rule: the longer cost words are never cut.
+    for (w, h) in SIZES {
+        if let Err(e) = crate::ui::cliptest::check(w, h, |f| app.draw(f)) {
+            panic!("{w}x{h}:\n{e}");
+        }
+    }
 }

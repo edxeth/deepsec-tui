@@ -50,7 +50,7 @@ pub use model::{
 };
 pub use projects::{ProjectList, ProjectSummary, list_projects};
 pub use read::{MAX_JSON_DEPTH, MAX_RECORD_BYTES, is_valid_run_id, open_record, read_record};
-pub use runs::{RunList, list_runs};
+pub use runs::{RecordedSoFar, RunList, list_runs, recorded_so_far};
 pub use setup_state::{
     SETUP_LOCK_FILE, SetupError, SetupProgress, SetupRead, SetupState, SetupStop,
     read_setup_lock_pid, read_setup_state,

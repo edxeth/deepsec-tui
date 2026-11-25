@@ -150,6 +150,10 @@ pub struct Facts {
     /// scan: (files with candidates, total matches).
     pub scan: Option<(u64, u64)>,
     pub disk: Option<DiskProgress>,
+    /// The agents' costs from the output as of the newest batch line: an
+    /// agent's cost line comes before its batch line, which counts the
+    /// batch's findings, so a cost is shown only with its findings.
+    pub batch_cost: Option<f64>,
     pub disk_run_id: Option<String>,
     pub run_record: Option<RunRecordStats>,
     /// How the copy of deepsec's stdout to the app's stdout stopped early
@@ -172,6 +176,7 @@ impl Facts {
             last_error: None,
             scan: None,
             disk: None,
+            batch_cost: None,
             disk_run_id: None,
             run_record: None,
             copy: None,
@@ -180,6 +185,11 @@ impl Facts {
 
     pub fn apply(&mut self, ev: &RunEvent, now: Instant, ascii: bool) {
         self.stats.apply(ev, now);
+        if let RunEvent::Progress(Progress::BatchFinished { .. } | Progress::BatchFailed { .. }) =
+            ev
+        {
+            self.batch_cost = self.stats.cost_usd;
+        }
         match ev {
             RunEvent::Line(l) => {
                 if let Some(s) = scan_summary(&l.text) {
@@ -267,6 +277,26 @@ impl Facts {
             .max(self.direct_findings.unwrap_or(0))
     }
 
+    /// The new findings the output counted that the file records, the
+    /// source of the severities, do not hold yet (a batch line comes before
+    /// its records are read): Some(total) while the records lag.
+    pub fn findings_updating(&self) -> Option<u32> {
+        let disk = self.disk.as_ref()?.findings();
+        let n = self.new_findings();
+        (n > disk).then_some(n)
+    }
+
+    /// The agents' costs from the output that can be shown: those of the
+    /// batches whose batch line came (see batch_cost); all of them for a
+    /// command without batch lines.
+    fn output_cost(&self) -> Option<f64> {
+        if self.stats.batches_total.is_some() {
+            self.batch_cost
+        } else {
+            self.stats.cost_usd
+        }
+    }
+
     /// Findings by severity, from the file records; None before the run
     /// record was found.
     pub fn by_severity(&self) -> Option<BTreeMap<u8, (Severity, u32)>> {
@@ -292,7 +322,7 @@ impl Facts {
                 return Cost::Unknown;
             }
         }
-        if let Some(usd) = self.stats.cost_usd {
+        if let Some(usd) = self.output_cost() {
             return Cost::Known {
                 usd,
                 partial: false,
@@ -654,32 +684,67 @@ impl SentenceCtx<'_> {
         }
     }
 
-    /// What a stop loses, as the tail of a sentence: the work in flight,
-    /// paid for when the command costs money. None when nothing was in
-    /// flight. `past`: said after the end.
+    /// What a stop loses, as the tail of a sentence. None when nothing was
+    /// in flight. `past`: said after the end, of the batches in flight at
+    /// the newest batch line; before it, of the batches still running when
+    /// deepsec is ended (one may finish in the grace and is kept: stop run
+    /// of 2026-11-25). About cost only what is true: deepsec records none
+    /// for a lost batch, and the provider may still charge for its part
+    /// (nothing here can see that).
     fn lost(&self, past: bool) -> Option<String> {
-        let paid = |they: &str| {
+        let charge = |it: &str| {
             if self.costs_money {
-                if past {
-                    format!("; what {they} used is paid for.")
-                } else {
-                    format!("; what {they} used so far is paid for.")
-                }
+                format!("; the provider may still charge for the part {it} did.")
             } else {
                 ".".to_string()
             }
         };
-        let (was, were) = if past { ("was", "were") } else { ("is", "are") };
         if !self.batched {
+            let was = if past { "was" } else { "is" };
             return self
                 .costs_money
-                .then(|| format!("the work in progress {was} lost{}", paid("it")));
+                .then(|| format!("the work in progress {was} lost{}", charge("it")));
+        }
+        let none_recorded = |it: &str| {
+            if self.costs_money {
+                format!("; deepsec records no cost for {it}.")
+            } else {
+                ".".to_string()
+            }
+        };
+        if !past {
+            return match self.facts.in_flight {
+                Some(0) => None,
+                Some(1) | None => Some(format!(
+                    "a batch still running then is lost{}",
+                    none_recorded("it")
+                )),
+                Some(_) => Some(format!(
+                    "the batches still running then are lost{}",
+                    none_recorded("them")
+                )),
+            };
         }
         Some(match self.facts.in_flight {
             Some(0) => return None,
-            Some(1) => format!("the batch in progress {was} lost{}", paid("it")),
-            Some(n) => format!("the {n} batches in progress {were} lost{}", paid("they")),
-            None => format!("any batch in progress {was} lost{}", paid("it")),
+            Some(1) => format!("the batch in progress was lost{}", charge("it")),
+            Some(n) => format!("the {n} batches in progress were lost{}", charge("they")),
+            None => format!("any batch in progress was lost{}", charge("it")),
+        })
+    }
+
+    /// The end-state cost words after a stop that lost a batch: what the
+    /// records hold leaves out the lost batches (deepsec records no cost for
+    /// them). None when no batch was in flight at the newest batch line.
+    pub fn lost_cost(&self) -> Option<&'static str> {
+        if !self.batched || !self.costs_money {
+            return None;
+        }
+        Some(match self.facts.in_flight {
+            Some(0) => return None,
+            Some(1) => "the lost batch's cost is not included",
+            Some(_) => "the lost batches' cost is not included",
+            None => "a lost batch's cost is not included",
         })
     }
 

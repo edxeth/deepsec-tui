@@ -77,6 +77,9 @@ struct RunRow {
     /// Missing in the record: the theme's dash is drawn.
     outcome: Option<String>,
     cost: Option<f64>,
+    /// files, outcome and cost are what the file records hold so far (the
+    /// run ended before deepsec wrote its totals): drawn with '+'.
+    so_far: bool,
     /// processorConfig.model as recorded (only compared with the catalog).
     raw_model: Option<String>,
     model: Option<String>,
@@ -519,11 +522,18 @@ impl RunsScreen {
             Piece::raw(" "),
             cl(left(word, 13, t)),
         ];
+        // '+': recorded so far, the real figure can be higher.
+        let more = |s: String| if r.so_far { format!("{s}+") } else { s };
         if wide {
-            s.push(cl(right(&count(r.files, dash), 9, t)));
+            s.push(cl(right(&more(count(r.files, dash)), 9, t)));
         }
-        s.push(cl(right(r.outcome.as_deref().unwrap_or(dash), 12, t)));
-        s.push(cl(right(&cost_text(r, dash), 9, t)));
+        let outcome = r.outcome.clone().map_or_else(|| dash.to_string(), &more);
+        s.push(cl(right(&outcome, 12, t)));
+        let cost = match r.cost {
+            Some(_) => more(cost_text(r, dash)),
+            None => cost_text(r, dash),
+        };
+        s.push(cl(right(&cost, 9, t)));
         if wide {
             let model = r.model.as_deref().unwrap_or(dash);
             s.push(Piece::raw("  "));
@@ -674,6 +684,7 @@ fn to_row(
         files,
         outcome,
         cost: r.cost_usd(),
+        so_far: false,
         model: r.model.as_deref().map(c),
         raw_model: r.model.clone(),
         thinking: thinking_of(data_root, &r.record_path).map(|t| c(&t)),
@@ -690,12 +701,67 @@ fn load(
     // The file locks decide whether a run on another machine is past
     // deepsec's hour (guidance::life_of).
     let files = workspace::summarize_files(ws, project).ok();
-    let rows = list
+    let mut rows: Vec<(String, RunRow)> = list
         .runs
         .into_iter()
-        .map(|r| to_row(r, &ws.data_root, files.as_ref(), ascii))
+        .map(|r| {
+            (
+                r.run_id.clone(),
+                to_row(r, &ws.data_root, files.as_ref(), ascii),
+            )
+        })
         .collect();
-    Ok((rows, list.warnings))
+    // A run that ended before deepsec wrote its totals: what its file
+    // records hold (one more pass over them, only when such a run exists).
+    let want: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter(|(_, r)| lacks_totals(r))
+        .map(|(id, _)| id.clone())
+        .collect();
+    if !want.is_empty() {
+        // Not readable: the rows stay as the run records say (unknown).
+        let recorded = workspace::recorded_so_far(ws, project, &want).unwrap_or_default();
+        for (id, row) in &mut rows {
+            if let Some(s) = recorded.get(id).filter(|s| !s.is_empty()) {
+                row.files = Some(s.files_analyzed as f64);
+                row.outcome = Some(format!("{} new", s.findings));
+                row.cost = s.cost_usd;
+                row.so_far = true;
+            }
+        }
+    }
+    Ok((rows.into_iter().map(|(_, r)| r).collect(), list.warnings))
+}
+
+/// A process run that ended early or was killed with no totals in its
+/// record (deepsec writes them only at an orderly end).
+fn lacks_totals(r: &RunRow) -> bool {
+    r.kind == Some(RunKind::Process)
+        && matches!(r.state, State::EndedEarly | State::Killed)
+        && r.files.is_none()
+        && r.outcome.is_none()
+        && r.cost.is_none()
+}
+
+/// The context part of a run with figures recorded so far.
+fn so_far_text(r: &RunRow) -> Option<String> {
+    if !r.so_far {
+        return None;
+    }
+    let files = count(r.files, "?");
+    let files = if files == "1" {
+        "1 file".to_string()
+    } else {
+        format!("{files} files")
+    };
+    let findings = r.outcome.as_deref().unwrap_or("0 new");
+    let cost = match r.cost {
+        Some(c) => crate::ui::money::usd(Some(c)),
+        None => "cost unknown".to_string(),
+    };
+    Some(format!(
+        "so far recorded: {files}, {findings} findings, {cost}"
+    ))
 }
 
 impl Screen for RunsScreen {
@@ -986,7 +1052,13 @@ impl Screen for RunsScreen {
             _ => None,
         };
         parts.extend(action);
-        if !wide && let Some(n) = r.files {
+        if let Some(s) = so_far_text(r) {
+            parts.push(s);
+            parts.push(
+                "deepsec wrote no totals for this run; a batch lost at its end is not included"
+                    .to_string(),
+            );
+        } else if !wide && let Some(n) = r.files {
             parts.push(format!("{} files", count(Some(n), "?")));
         }
         if let (Some(a), Some(b)) = (r.started, r.ended) {
@@ -1036,6 +1108,10 @@ impl Screen for RunsScreen {
                 vec![(
                     "$".to_string(),
                     "The total deepsec recorded for the run. unknown: deepsec recorded none."
+                        .to_string(),
+                ), (
+                    "+".to_string(),
+                    "The run ended before deepsec wrote its totals: files, new findings and cost are what its file records hold so far. A batch lost at the stop is not in them; deepsec records no cost for it."
                         .to_string(),
                 )],
             ),
@@ -1836,5 +1912,82 @@ mod tests {
             rows.join("\n")
         );
         assert!(!joined.contains('…'), "{joined}");
+    }
+    // Real stop run 20261125180318-e86429d5e87464c4 (evidence2 snaps
+    // 01-after-stop, shortened): deepsec wrote no totals (stats {}), but
+    // the one batch it kept is in the file records: 1 file, 5 new findings,
+    // costUsd 0.002252125. Past runs sums them for that run id, marked as
+    // recorded so far; a run with nothing recorded stays unknown.
+    #[test]
+    fn a_stopped_run_shows_what_its_file_records_hold_so_far() {
+        const STOPPED: &str = "20261125180318-e86429d5e87464c4";
+        const OLDER: &str = "20261125162527-225b843abe8d0229";
+        let (fx, ctx) = fixture();
+        let mut v = record(
+            STOPPED,
+            "process",
+            "error",
+            "2026-11-25T18:03:18.960Z",
+            Some(dead_pid()),
+        );
+        v["completedAt"] = json!("2026-11-25T18:03:33.322Z");
+        write(&fx, &v);
+        // Killed, nothing recorded: stays unknown.
+        write(
+            &fx,
+            &record(
+                PROC_ID,
+                "process",
+                "running",
+                "2026-11-24T13:15:02.000Z",
+                Some(dead_pid()),
+            ),
+        );
+        let files = fx.runs.parent().unwrap().join("files/src");
+        std::fs::create_dir_all(&files).unwrap();
+        let f = |sev: &str, run: &str| json!({"severity": sev, "vulnSlug": "x", "title": sev, "producedByRunId": run});
+        let backup = json!({
+            "filePath": "src/backup.ts", "projectId": "web-store", "status": "analyzed",
+            "analysisHistory": [
+                {"runId": OLDER, "costUsd": 0.00186513},
+                {"runId": STOPPED, "costUsd": 0.002252125},
+            ],
+            "findings": [
+                f("CRITICAL", OLDER), f("MEDIUM", OLDER), f("BUG", OLDER),
+                f("CRITICAL", STOPPED), f("MEDIUM", STOPPED), f("MEDIUM", STOPPED),
+                f("BUG", STOPPED), f("BUG", STOPPED),
+            ],
+        });
+        std::fs::write(files.join("backup.ts.json"), backup.to_string()).unwrap();
+        let users = json!({
+            "filePath": "src/users.ts", "projectId": "web-store", "status": "processing",
+            "lockedByRunId": STOPPED, "lockedAt": "2026-11-25T18:03:18.966Z",
+            "analysisHistory": [], "findings": [],
+        });
+        std::fs::write(files.join("users.ts.json"), users.to_string()).unwrap();
+        let mut app = open(ctx);
+        let screen = render(&mut app, 120, 36).join("\n");
+        let row = |id_part: &str| {
+            screen
+                .lines()
+                .find(|l| l.contains("process") && l.contains(id_part))
+                .unwrap_or_else(|| panic!("{screen}"))
+                .to_string()
+        };
+        let stopped = row("d5e87464c4");
+        assert!(stopped.contains("ended early"), "{stopped}");
+        assert!(stopped.contains(" 1+ "), "{stopped}");
+        assert!(stopped.contains("5 new+"), "{stopped}");
+        assert!(stopped.contains("$0.0023+"), "{stopped}");
+        assert!(!stopped.contains("unknown"), "{stopped}");
+        let line = context(&mut app, 120, 36);
+        assert!(
+            line.contains("so far recorded: 1 file, 5 new findings, $0.0023"),
+            "{line}"
+        );
+        let killed = row("d4e5f60718");
+        assert!(killed.contains("killed"), "{killed}");
+        assert!(killed.contains("unknown"), "{killed}");
+        assert!(!killed.contains('+'), "{killed}");
     }
 }
