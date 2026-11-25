@@ -1224,7 +1224,7 @@ fn whole_app_states_reach_their_screens() {
         ("trust-dialog", "Turn on git hints?"),
         ("home-git-full", "files changed, not committed"),
         ("hints-git-full", "deepsec-tui  What now"),
-        ("recipes-stub-empty", "Recipes will be here"),
+        ("recipes-stub-empty", "13 recipes"),
         ("guide-top", "Using deepsec step by step"),
         ("guide-scrolled", "Situation"),
         ("guide-end", "What this guide does not know"),

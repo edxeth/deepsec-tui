@@ -558,7 +558,7 @@ impl ReviewScreen {
                             branch: branch.clone(),
                         });
                     }
-                    Action::Launch(d)
+                    Action::Launch(Box::new(d))
                 }
             },
         }

@@ -225,6 +225,8 @@ mod tests {
                 .collect(),
             pin: Default::default(),
             git: None,
+            recipe: None,
+            recipe_files: None,
         }
     }
 

@@ -41,6 +41,16 @@ const LABEL_W: usize = 31;
 /// Value column, counted in the row area (b+1): cursor, marker, blank, label.
 const VALUE_X: usize = 3 + LABEL_W;
 
+/// The group a recipe's file list stands in for.
+const RECIPE_FILES_GROUP: &str = "group:files";
+
+/// The list-file value the rules see for a recipe draft before the launch
+/// writes the real one (any absolute path; it is never run).
+const RECIPE_LIST_STANDIN: &str = "/recipe-file-list";
+
+/// The note when an edit drops the link to the recipe.
+const RECIPE_DROPPED: &str = "The recipe no longer applies: its list of files is dropped, and this run uses the settings chosen here.";
+
 /// A drawn line and the form row it belongs to (None for errors and gaps).
 type RowLine = (Option<usize>, Line<'static>);
 
@@ -183,6 +193,10 @@ impl FormScreen {
     /// Choose option k of a group: every other option is cleared; an
     /// option with a value of its own waits for it in its sub-field.
     fn pick(&mut self, g: &'static Group, k: usize) {
+        // Any choice of files replaces the recipe's list.
+        if self.recipe_owns(g) {
+            self.unlink_recipe();
+        }
         let keep = (k > 0).then(|| g.options[k - 1]);
         for o in g.options {
             if keep.is_none_or(|x| x.field != o.field) {
@@ -237,8 +251,50 @@ impl FormScreen {
         &self.draft
     }
 
-    /// What the form holds now, for the presets screen.
+    /// Whether this group's row stands for the file list of the recipe the
+    /// draft came from: a read-only row in place of the group's choices.
+    fn recipe_owns(&self, g: &Group) -> bool {
+        g.id == RECIPE_FILES_GROUP
+            && self
+                .draft
+                .recipe
+                .as_ref()
+                .is_some_and(|r| r.file_set.is_some())
+    }
+
+    /// The files the recipe passes (names deepsec can read from a list) and
+    /// the names it leaves out.
+    fn recipe_count(&self) -> (usize, usize) {
+        let all = self.draft.recipe_files.as_deref().unwrap_or_default();
+        let fit = all
+            .iter()
+            .filter(|n| deepsec::list_line_unfit(n).is_none())
+            .count();
+        (fit, all.len() - fit)
+    }
+
+    /// Drop the recipe link: the draft is a plain one from now on.
+    fn unlink_recipe(&mut self) {
+        self.draft.recipe = None;
+        self.draft.recipe_files = None;
+    }
+
+    /// What the form holds now, for the presets screen. A draft opened from
+    /// a recipe leaves out the values the recipe computed for this launch
+    /// (its inputs: list file, wave, export folder, project, comment file,
+    /// code folder): they are never saved in a preset.
     pub fn current_settings(&self) -> Settings {
+        let mut values = self.draft.user_values();
+        if let Some(r) = self
+            .draft
+            .recipe
+            .as_ref()
+            .and_then(|r| deepsec::recipe(&r.id))
+        {
+            for i in r.inputs {
+                values.remove(i.field());
+            }
+        }
         Settings {
             command: self.draft.command.name().to_string(),
             model: self.draft.model.as_ref().map(|m| presets::ModelRef {
@@ -247,7 +303,7 @@ impl FormScreen {
             }),
             thinking: self.draft.thinking.map(|t| t.as_str().to_string()),
             // Never deepsec-tui's provider pin: it follows the model.
-            values: self.draft.user_values(),
+            values,
         }
     }
 
@@ -339,6 +395,9 @@ impl FormScreen {
         let mut rows = Vec::new();
         for g in self.groups() {
             rows.push(Row::Group(g));
+            if self.recipe_owns(g) {
+                continue;
+            }
             let chosen = self.chosen(g);
             let sub = (chosen > 0)
                 .then(|| self.sub_field(&g.options[chosen - 1]))
@@ -387,7 +446,13 @@ impl FormScreen {
     /// §9 'Error when empty').
     pub fn errors(&self) -> BTreeMap<String, Vec<String>> {
         let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if let Err(errs) = deepsec::validate(self.draft.command, &self.draft.values) {
+        // A recipe's file list is filled at launch; the rules see it now,
+        // so a setting that would be ignored with it is marked here.
+        let mut values = self.draft.values.clone();
+        if self.groups().iter().any(|g| self.recipe_owns(g)) {
+            values.insert("files-from".into(), RECIPE_LIST_STANDIN.into());
+        }
+        if let Err(errs) = deepsec::validate(self.draft.command, &values) {
             for e in errs {
                 map.entry(e.field).or_default().push(e.message);
             }
@@ -683,6 +748,19 @@ impl FormScreen {
         for (i, row) in self.rows().into_iter().enumerate() {
             let sel = i == self.cursor;
             match row {
+                Row::Group(g) if self.recipe_owns(g) => {
+                    let marker = Some(Span::styled(t.g.changed, t.changed()));
+                    let (n, out_n) = self.recipe_count();
+                    let mut text = format!("{n} (computed by the recipe)");
+                    if out_n > 0 {
+                        text = format!("{n} (computed by the recipe; {out_n} names left out)");
+                    }
+                    let spans = vec![
+                        Span::raw(pad("Files to read", LABEL_W, t)),
+                        Span::styled(fit(&text, value_w, Fit::End, t), t.strong()),
+                    ];
+                    out.push((Some(i), list_row_cols(t, sel, true, marker, spans, cells)));
+                }
                 Row::Group(g) => {
                     let chosen = self.chosen(g);
                     let changed = chosen > 0;
@@ -855,6 +933,9 @@ impl FormScreen {
     /// (DESIGN.md §8.4): the field or group help, or what the row does.
     fn row_help(&self) -> &'static str {
         match self.selected() {
+            Row::Group(g) if self.recipe_owns(g) => {
+                "The recipe lists these files again at launch and the review shows them. Choosing other files here drops the recipe."
+            }
             Row::Group(g) | Row::Radio(g, _) => g.help,
             Row::Field(f) | Row::Sub(f) => f.help,
             Row::Advanced => "Settings most runs leave alone.",
@@ -929,6 +1010,17 @@ impl FormScreen {
         // The changed settings are marked on their rows and in this
         // command line; the box does not list them again.
         lines
+    }
+
+    /// The line that names the recipe a draft came from.
+    fn recipe_line(&self, ctx: &Ctx, cells: usize) -> Option<Line<'static>> {
+        let t = &ctx.theme;
+        let r = deepsec::recipe(&self.draft.recipe.as_ref()?.id)?;
+        let name = fit(r.name, cells.saturating_sub(7), Fit::End, t);
+        Some(Line::from(vec![
+            Span::raw("Recipe "),
+            Span::styled(name, t.strong()),
+        ]))
     }
 
     /// Row 1: 'Model <id>   Thinking <level>' in one row; the model id is
@@ -1021,7 +1113,9 @@ impl FormScreen {
             .map(|(i, (v, text))| {
                 let current = match list.target {
                     Target::Field(f) => self.draft.values.get(f.id).cloned() == *v,
-                    Target::Group(g) => *v == Some(self.chosen(g).to_string()),
+                    Target::Group(g) => {
+                        !self.recipe_owns(g) && *v == Some(self.chosen(g).to_string())
+                    }
                 };
                 let radio = if current { t.g.radio_on } else { t.g.radio_off };
                 list_row_cols(
@@ -1109,6 +1203,281 @@ impl Screen for FormScreen {
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
+        let linked = self.draft.recipe.is_some();
+        let action = self.key(key, ev, ctx);
+        if linked && self.draft.recipe.is_none() {
+            return match action {
+                Action::None | Action::Note(_) => Action::warn(RECIPE_DROPPED),
+                other => other,
+            };
+        }
+        action
+    }
+    fn on_text(&mut self, ev: &KeyEvent, _ctx: &Ctx) -> Action {
+        let Some(ed) = self.editor.as_mut() else {
+            return Action::None;
+        };
+        let repeatable = matches!(ed.field.kind, Kind::Repeatable(_));
+        if repeatable && ev.code == KeyCode::Backspace && ed.input.text().is_empty() {
+            if let Some(last) = ed.lines.pop() {
+                ed.input.set(&last);
+            }
+            return Action::None;
+        }
+        match ed.input.handle(ev) {
+            InputEvent::Cancel => self.editor = None,
+            InputEvent::Submit if repeatable && !ed.input.text().is_empty() => {
+                ed.lines.push(ed.input.text().to_string());
+                ed.input.set("");
+            }
+            InputEvent::Submit => {
+                let ed = self.editor.take().expect("editing");
+                let value = if repeatable {
+                    ed.lines.join("\n")
+                } else {
+                    ed.input.text().to_string()
+                };
+                // An empty value means the deepsec default: the key is removed.
+                // A group option keeps waiting for its value (DESIGN.md §9).
+                if self.group_of(ed.field.id).is_some() {
+                    self.pending = value.is_empty().then_some(ed.field.id);
+                }
+                self.set(ed.field, (!value.is_empty()).then_some(value));
+            }
+            InputEvent::Edited | InputEvent::Ignored => {}
+        }
+        Action::None
+    }
+
+    fn on_quit(&mut self, _ev: &KeyEvent, ctx: &Ctx) -> Action {
+        if self.options.is_some() {
+            return Action::None;
+        }
+        // DESIGN.md §5: q with changed settings asks first.
+        let n = self.unsaved();
+        if n > 0 && ctx.script.is_none() {
+            return Action::Push(Box::new(DiscardDialog::new(n)));
+        }
+        Action::Quit(crate::app::QUIT_CODE)
+    }
+
+    fn on_return(&mut self, value: Box<dyn Any>, ctx: &Ctx) -> Action {
+        let value = match value.downcast::<FlowBack>() {
+            Ok(back) => {
+                // Back from the review: keep what was confirmed there, and
+                // put the cursor on the first error (DESIGN.md §8.11).
+                self.draft = back.0;
+                self.pending = None;
+                self.select_first_error();
+                return Action::None;
+            }
+            Err(v) => v,
+        };
+        let Ok(settings) = value.downcast::<Settings>() else {
+            return Action::None;
+        };
+        // Saved settings replace the recipe's.
+        let was_recipe = self.draft.recipe.is_some();
+        self.unlink_recipe();
+        let current_model = self.draft.model_slug().unwrap_or_else(|| "none".into());
+        let current_level = self
+            .draft
+            .thinking
+            .map_or("deepsec default (xhigh)", |l| l.as_str())
+            .to_string();
+        match self.apply_settings(&settings, ctx) {
+            Err(e) => Action::err(e),
+            Ok(r)
+                if r.dropped.is_empty()
+                    && r.bad_thinking.is_none()
+                    && r.missing_model.is_none() =>
+            {
+                if was_recipe {
+                    Action::warn(format!("Loaded the saved settings. {RECIPE_DROPPED}"))
+                } else {
+                    Action::ok("Loaded the saved settings.")
+                }
+            }
+            Ok(r) => {
+                // DESIGN.md §8.11 stale preset: one sentence per problem.
+                let t = &ctx.theme;
+                let mut parts = Vec::new();
+                if let Some(m) = &r.missing_model {
+                    parts.push(format!(
+                        "{} Model {} is no longer in your Pi config; kept {}.",
+                        t.g.warn,
+                        shown(m, t),
+                        shown(&current_model, t)
+                    ));
+                }
+                if let Some(l) = &r.bad_thinking {
+                    parts.push(format!(
+                        "{} Thinking {} is not offered by {}; kept {current_level}.",
+                        t.g.warn,
+                        shown(l, t),
+                        shown(&self.draft.model_slug().unwrap_or_default(), t)
+                    ));
+                }
+                if !r.dropped.is_empty() {
+                    let n = r.dropped.len();
+                    let ids: Vec<String> = r.dropped.iter().map(|d| shown(d, t)).collect();
+                    parts.push(format!(
+                        "{} {n} saved setting{} no longer exist{} and {} skipped: {}.",
+                        t.g.warn,
+                        if n == 1 { "" } else { "s" },
+                        if n == 1 { "s" } else { "" },
+                        if n == 1 { "was" } else { "were" },
+                        ids.join(", ")
+                    ));
+                }
+                Action::NotePaged(Note {
+                    kind: NoteKind::Plain,
+                    text: parts.join(" "),
+                })
+            }
+        }
+    }
+
+    fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
+        let t = &ctx.theme;
+        let wide = ctx.wide();
+        self.sync_wide(wide);
+        let form_area = if wide {
+            Rect {
+                width: 78.min(area.width),
+                ..area
+            }
+        } else {
+            area
+        };
+        // The header names the screen ('Settings for <cmd>'), so the box
+        // has no title of its own.
+        let block = pane(t, "", None, true);
+        let inner = block.inner(form_area);
+        let rows_full = row_area(inner);
+        let w = inner.width as usize;
+        let cells = rows_full.width as usize;
+        let (lines, cursor_pos) = self.lines(ctx, cells);
+        // The recap row and a blank row, for commands with a model.
+        let mut heads: Vec<Line<'static>> = self.recipe_line(ctx, w).into_iter().collect();
+        let recap = self.recap(ctx, w);
+        if recap.width() > 0 {
+            heads.push(recap);
+        }
+        // The head rows and a blank row.
+        let head = if heads.is_empty() { 0 } else { heads.len() + 1 };
+        let list_h = (inner.height as usize).saturating_sub(head);
+        self.page = list_h.max(1);
+        let cur_line = lines
+            .iter()
+            .position(|(i, _)| *i == Some(self.cursor))
+            .unwrap_or(0);
+        // The focused row and its error lines stay on screen.
+        let err_after = lines[cur_line + 1..]
+            .iter()
+            .take_while(|(i, _)| i.is_none())
+            .count()
+            .min(list_h.saturating_sub(1));
+        let mut off = scroll_offset(cur_line, lines.len(), list_h);
+        if cur_line + err_after >= off + list_h {
+            off = cur_line + err_after + 1 - list_h;
+        }
+        let below = lines.len().saturating_sub(off + list_h);
+        f.render_widget(pane_marks(block, t, true, off, below), form_area);
+        if head > 0 {
+            let rows = (head as u16 - 1).min(inner.height);
+            draw_lines(f, Rect::new(inner.x, inner.y, inner.width, rows), heads);
+        }
+        let list_rect = Rect::new(
+            rows_full.x,
+            inner.y + head as u16,
+            rows_full.width,
+            list_h as u16,
+        );
+        let mut sel_y = None;
+        let shown_lines: Vec<Line> = lines
+            .into_iter()
+            .enumerate()
+            .skip(off)
+            .take(list_h)
+            .map(|(k, (_, l))| {
+                if k == cur_line {
+                    sel_y = Some(list_rect.y + (k - off) as u16);
+                }
+                l
+            })
+            .collect();
+        draw_lines(f, list_rect, shown_lines);
+        if let Some((line, x)) = cursor_pos
+            && line >= off
+            && line < off + list_h
+        {
+            f.set_cursor_position(Position::new(
+                list_rect.x + x as u16,
+                list_rect.y + (line - off) as u16,
+            ));
+        }
+        if wide {
+            let r = Rect::new(
+                form_area.right(),
+                area.y,
+                area.width - form_area.width,
+                area.height,
+            );
+            let b = pane(t, "Command line", None, false);
+            let bi = b.inner(r);
+            f.render_widget(b, r);
+            let lines = self.command_box(ctx, bi.width as usize);
+            draw_lines(f, bi, lines.into_iter().take(bi.height as usize).collect());
+        }
+        self.draw_options(f, list_rect, sel_y, ctx);
+    }
+
+    /// DESIGN.md §8.4: the help of the selected row (up to 3 rows; the
+    /// whole text is under ?), after the full value when the row cuts it.
+    /// The keys are on the hint line, so the context line does not repeat
+    /// them.
+    fn context(&self, ctx: &Ctx) -> Line<'static> {
+        let t = &ctx.theme;
+        let cols = ctx.size.0;
+        let help = vec![Piece::raw(self.row_help())];
+        if let Some(e) = &self.editor
+            && matches!(e.field.kind, Kind::Repeatable(_))
+        {
+            let how = "Type one line; enter adds it, enter on an empty line saves them all.";
+            return context_clean(vec![vec![Piece::raw(how)], help], t, cols);
+        }
+        if self.editor.is_some() || self.options.is_some() {
+            return context_clean(vec![help], t, cols);
+        }
+        let cut = match self.selected() {
+            Row::Field(f) | Row::Sub(f) => {
+                let cells = if ctx.wide() { 78 } else { cols as usize };
+                // The row area: the box border and padding off each side,
+                // plus the cursor cell.
+                self.value_cut(f, ctx, cells.saturating_sub(2))
+            }
+            _ => None,
+        };
+        let mut parts = Vec::new();
+        if let Some(full) = cut {
+            // Already cleaned (value_text).
+            parts.push(vec![
+                Piece::raw("Value "),
+                Piece::raw(clean_line(&full, t.ascii)),
+            ]);
+        }
+        parts.push(help);
+        context_clean(parts, t, cols)
+    }
+
+    fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
+        self.setting_help(ctx).into_iter().collect()
+    }
+}
+
+impl FormScreen {
+    fn key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
         self.sync_wide(ctx.wide());
         if let Some(list) = &mut self.options {
             match key {
@@ -1200,6 +1569,8 @@ impl Screen for FormScreen {
                 }
                 self.draft.values.clear();
                 self.pending = None;
+                // The recipe's own values are gone with the others.
+                self.unlink_recipe();
                 // deepsec-tui's provider pin is a default too: it comes back.
                 self.draft.pin = ProviderPin::No;
                 self.draft.sync_provider_pin(self.config_route);
@@ -1214,259 +1585,6 @@ impl Screen for FormScreen {
             KeyId::Back => Action::PopWith(Box::new(FlowBack(self.draft.clone()))),
             _ => Action::None,
         }
-    }
-
-    fn on_text(&mut self, ev: &KeyEvent, _ctx: &Ctx) -> Action {
-        let Some(ed) = self.editor.as_mut() else {
-            return Action::None;
-        };
-        let repeatable = matches!(ed.field.kind, Kind::Repeatable(_));
-        if repeatable && ev.code == KeyCode::Backspace && ed.input.text().is_empty() {
-            if let Some(last) = ed.lines.pop() {
-                ed.input.set(&last);
-            }
-            return Action::None;
-        }
-        match ed.input.handle(ev) {
-            InputEvent::Cancel => self.editor = None,
-            InputEvent::Submit if repeatable && !ed.input.text().is_empty() => {
-                ed.lines.push(ed.input.text().to_string());
-                ed.input.set("");
-            }
-            InputEvent::Submit => {
-                let ed = self.editor.take().expect("editing");
-                let value = if repeatable {
-                    ed.lines.join("\n")
-                } else {
-                    ed.input.text().to_string()
-                };
-                // An empty value means the deepsec default: the key is removed.
-                // A group option keeps waiting for its value (DESIGN.md §9).
-                if self.group_of(ed.field.id).is_some() {
-                    self.pending = value.is_empty().then_some(ed.field.id);
-                }
-                self.set(ed.field, (!value.is_empty()).then_some(value));
-            }
-            InputEvent::Edited | InputEvent::Ignored => {}
-        }
-        Action::None
-    }
-
-    fn on_quit(&mut self, _ev: &KeyEvent, ctx: &Ctx) -> Action {
-        if self.options.is_some() {
-            return Action::None;
-        }
-        // DESIGN.md §5: q with changed settings asks first.
-        let n = self.unsaved();
-        if n > 0 && ctx.script.is_none() {
-            return Action::Push(Box::new(DiscardDialog::new(n)));
-        }
-        Action::Quit(crate::app::QUIT_CODE)
-    }
-
-    fn on_return(&mut self, value: Box<dyn Any>, ctx: &Ctx) -> Action {
-        let value = match value.downcast::<FlowBack>() {
-            Ok(back) => {
-                // Back from the review: keep what was confirmed there, and
-                // put the cursor on the first error (DESIGN.md §8.11).
-                self.draft = back.0;
-                self.pending = None;
-                self.select_first_error();
-                return Action::None;
-            }
-            Err(v) => v,
-        };
-        let Ok(settings) = value.downcast::<Settings>() else {
-            return Action::None;
-        };
-        let current_model = self.draft.model_slug().unwrap_or_else(|| "none".into());
-        let current_level = self
-            .draft
-            .thinking
-            .map_or("deepsec default (xhigh)", |l| l.as_str())
-            .to_string();
-        match self.apply_settings(&settings, ctx) {
-            Err(e) => Action::err(e),
-            Ok(r)
-                if r.dropped.is_empty()
-                    && r.bad_thinking.is_none()
-                    && r.missing_model.is_none() =>
-            {
-                Action::ok("Loaded the saved settings.")
-            }
-            Ok(r) => {
-                // DESIGN.md §8.11 stale preset: one sentence per problem.
-                let t = &ctx.theme;
-                let mut parts = Vec::new();
-                if let Some(m) = &r.missing_model {
-                    parts.push(format!(
-                        "{} Model {} is no longer in your Pi config; kept {}.",
-                        t.g.warn,
-                        shown(m, t),
-                        shown(&current_model, t)
-                    ));
-                }
-                if let Some(l) = &r.bad_thinking {
-                    parts.push(format!(
-                        "{} Thinking {} is not offered by {}; kept {current_level}.",
-                        t.g.warn,
-                        shown(l, t),
-                        shown(&self.draft.model_slug().unwrap_or_default(), t)
-                    ));
-                }
-                if !r.dropped.is_empty() {
-                    let n = r.dropped.len();
-                    let ids: Vec<String> = r.dropped.iter().map(|d| shown(d, t)).collect();
-                    parts.push(format!(
-                        "{} {n} saved setting{} no longer exist{} and {} skipped: {}.",
-                        t.g.warn,
-                        if n == 1 { "" } else { "s" },
-                        if n == 1 { "s" } else { "" },
-                        if n == 1 { "was" } else { "were" },
-                        ids.join(", ")
-                    ));
-                }
-                Action::NotePaged(Note {
-                    kind: NoteKind::Plain,
-                    text: parts.join(" "),
-                })
-            }
-        }
-    }
-
-    fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
-        let t = &ctx.theme;
-        let wide = ctx.wide();
-        self.sync_wide(wide);
-        let form_area = if wide {
-            Rect {
-                width: 78.min(area.width),
-                ..area
-            }
-        } else {
-            area
-        };
-        // The header names the screen ('Settings for <cmd>'), so the box
-        // has no title of its own.
-        let block = pane(t, "", None, true);
-        let inner = block.inner(form_area);
-        let rows_full = row_area(inner);
-        let w = inner.width as usize;
-        let cells = rows_full.width as usize;
-        let (lines, cursor_pos) = self.lines(ctx, cells);
-        // The recap row and a blank row, for commands with a model.
-        let recap = self.recap(ctx, w);
-        let head = if recap.width() > 0 { 2 } else { 0 };
-        let list_h = (inner.height as usize).saturating_sub(head);
-        self.page = list_h.max(1);
-        let cur_line = lines
-            .iter()
-            .position(|(i, _)| *i == Some(self.cursor))
-            .unwrap_or(0);
-        // The focused row and its error lines stay on screen.
-        let err_after = lines[cur_line + 1..]
-            .iter()
-            .take_while(|(i, _)| i.is_none())
-            .count()
-            .min(list_h.saturating_sub(1));
-        let mut off = scroll_offset(cur_line, lines.len(), list_h);
-        if cur_line + err_after >= off + list_h {
-            off = cur_line + err_after + 1 - list_h;
-        }
-        let below = lines.len().saturating_sub(off + list_h);
-        f.render_widget(pane_marks(block, t, true, off, below), form_area);
-        if head > 0 {
-            draw_lines(
-                f,
-                Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height)),
-                vec![recap],
-            );
-        }
-        let list_rect = Rect::new(
-            rows_full.x,
-            inner.y + head as u16,
-            rows_full.width,
-            list_h as u16,
-        );
-        let mut sel_y = None;
-        let shown_lines: Vec<Line> = lines
-            .into_iter()
-            .enumerate()
-            .skip(off)
-            .take(list_h)
-            .map(|(k, (_, l))| {
-                if k == cur_line {
-                    sel_y = Some(list_rect.y + (k - off) as u16);
-                }
-                l
-            })
-            .collect();
-        draw_lines(f, list_rect, shown_lines);
-        if let Some((line, x)) = cursor_pos
-            && line >= off
-            && line < off + list_h
-        {
-            f.set_cursor_position(Position::new(
-                list_rect.x + x as u16,
-                list_rect.y + (line - off) as u16,
-            ));
-        }
-        if wide {
-            let r = Rect::new(
-                form_area.right(),
-                area.y,
-                area.width - form_area.width,
-                area.height,
-            );
-            let b = pane(t, "Command line", None, false);
-            let bi = b.inner(r);
-            f.render_widget(b, r);
-            let lines = self.command_box(ctx, bi.width as usize);
-            draw_lines(f, bi, lines.into_iter().take(bi.height as usize).collect());
-        }
-        self.draw_options(f, list_rect, sel_y, ctx);
-    }
-
-    /// DESIGN.md §8.4: the help of the selected row (up to 3 rows; the
-    /// whole text is under ?), after the full value when the row cuts it.
-    /// The keys are on the hint line, so the context line does not repeat
-    /// them.
-    fn context(&self, ctx: &Ctx) -> Line<'static> {
-        let t = &ctx.theme;
-        let cols = ctx.size.0;
-        let help = vec![Piece::raw(self.row_help())];
-        if let Some(e) = &self.editor
-            && matches!(e.field.kind, Kind::Repeatable(_))
-        {
-            let how = "Type one line; enter adds it, enter on an empty line saves them all.";
-            return context_clean(vec![vec![Piece::raw(how)], help], t, cols);
-        }
-        if self.editor.is_some() || self.options.is_some() {
-            return context_clean(vec![help], t, cols);
-        }
-        let cut = match self.selected() {
-            Row::Field(f) | Row::Sub(f) => {
-                let cells = if ctx.wide() { 78 } else { cols as usize };
-                // The row area: the box border and padding off each side,
-                // plus the cursor cell.
-                self.value_cut(f, ctx, cells.saturating_sub(2))
-            }
-            _ => None,
-        };
-        let mut parts = Vec::new();
-        if let Some(full) = cut {
-            // Already cleaned (value_text).
-            parts.push(vec![
-                Piece::raw("Value "),
-                Piece::raw(clean_line(&full, t.ascii)),
-            ]);
-        }
-        parts.push(help);
-        context_clean(parts, t, cols)
-    }
-
-    fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
-        self.setting_help(ctx).into_iter().collect()
     }
 }
 

@@ -88,7 +88,8 @@ pub enum Action {
     /// Leave the app with this exit code.
     Quit(i32),
     /// Start the deepsec command of this draft (or print it in script mode).
-    Launch(Draft),
+    /// Boxed: a draft is large, and every other action is small.
+    Launch(Box<Draft>),
     /// Show a message on the context line until the next key.
     Note(Note),
     /// A message that has no other place to show its whole text (DESIGN.md

@@ -1,68 +1,257 @@
-//! Recipes (stub): everyday situations that open the right command with
-//! its settings filled in. This file is a working placeholder; the next
-//! agent builds the screen behind the same two entry points.
+//! Recipes: everyday situations, each opening the right command with its
+//! settings filled in (DESIGN.md §8, plan revision 6).
 //!
 //! # Contract
 //!
-//! - `RecipesScreen::new(&Ctx) -> RecipesScreen`: the list of recipes
-//!   (`crate::deepsec::recipes()`), pushed from Home's `recipes` row.
-//! - `open_recipe(id: &str, g: &Guidance, ctx: &Ctx) -> Action`: called when
-//!   the user activates a next step or reminder whose answer is
-//!   `advice::Answer::Recipe(id)` (Enter on the hints list, `w` on Home).
-//!   It returns the action that opens that recipe's command flow with the
-//!   settings filled in (`deepsec::settings_for`), or a note that says why
-//!   it cannot (an unknown id, a missing input). Never a launch: the user
-//!   still passes the review step.
-//! - The ids come from `crate::advice` (`RECIPE_*`), which are the ids of
-//!   the recipe table (`deepsec::recipe_ids`); every one is in the table.
-//!   `rerun-direct` has no settings of its own: open the change check that
-//!   `advice::rerun_of` names for the stopped run.
-//! - File sets: for a recipe with a file list (`Recipe::file_list`), take
-//!   `g.files.get(list.set)` and pass `SetList::to_check` (relative to
-//!   `g.root`, raw bytes; see `app::guidance`). Refuse when the set is
-//!   `None`, empty, or not `complete()`; report names that are not UTF-8 or
-//!   have leading or trailing spaces (deepsec drops them silently). The count
-//!   the reminder showed is `to_check.len()`, so the list must not be
-//!   filtered further without saying so.
-//! - `g.project` and `g.root` name the project and code folder the facts were
-//!   read for; when they differ from `ctx.project`, read again rather than
-//!   pass a stale list.
+//! - `RecipesScreen::new(&Ctx)`: the recipes meant for the list
+//!   (`Recipe::listed`; the re-run recipes are reached from the advice only),
+//!   each with its name, the bare cost mark, its one line and, at the right,
+//!   the fact it needs (how many files a change check would pass, the wave of
+//!   a new pass) or why it cannot run now. `/` filters. The context line holds
+//!   the full description and the reason. Enter opens.
+//! - `open_recipe(id, &Guidance, &Ctx) -> Action`: used by this screen and by
+//!   Home's next step and hints list. It builds the settings with
+//!   `deepsec::settings_for`, loads them the way a preset is loaded
+//!   (`FormScreen::apply_settings`), sets the recipe's context values and
+//!   `Draft::recipe` / `Draft::recipe_files`, and opens the normal flow
+//!   (model and thinking where the command needs them, then the settings
+//!   form, then the review). Nothing runs without the review. A recipe that
+//!   cannot run now gives a warning note that says why and what to do. The
+//!   re-run ids map through `advice::rerun_of`.
+//! - A recipe with a file set never puts `files-from` in the draft: the
+//!   launch lists the set again, compares it with `Draft::recipe_files` (the
+//!   `SetList::to_check` the user saw, raw bytes, names deepsec cannot read
+//!   not taken out), writes the list file and fills the field.
+//! - A draft with `recipe` set is not recorded as last-used settings, and
+//!   the form's preset save drops the recipe's own values.
 
-use crossterm::event::KeyEvent;
+mod facts;
+mod open;
+#[cfg(test)]
+mod tests;
+
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use crate::app::ctx::Ctx;
-use crate::app::guidance::Guidance;
-use crate::app::keys::KeyId;
-use crate::app::screen::{Action, Screen};
-use crate::ui::clean::clean_line;
-use crate::ui::text::wrap;
-use crate::ui::widgets::draw_lines;
+pub use facts::{DiskFacts, failed_set};
+pub use open::{Blocked, check_base, check_files};
 
-/// The recipes list (stub: one line saying what will be there).
+use super::models::smart_match;
+use crate::app::ctx::Ctx;
+use crate::app::guidance::{self, Guidance, Request, Update};
+use crate::app::keys::{KeyId, apply_nav, nav};
+use crate::app::screen::{Action, Msg, Screen};
+use crate::deepsec::{self, Input, Recipe};
+use crate::ui::clean::clean_line;
+use crate::ui::text::{Fit, fit, pad, width};
+use crate::ui::widgets::{
+    Piece, context_clean, draw_empty, draw_lines, filter_context, list_row_clean, pane, pane_marks,
+    row_area, scroll_offset,
+};
+
+/// The most cells the fact column takes.
+const FACT_W: usize = 22;
+
+/// Opens a recipe by id with the facts of the guidance (Home's next step
+/// and hints list). See the module docs.
+pub fn open_recipe(id: &str, g: &Guidance, ctx: &Ctx) -> Action {
+    open::open_with(id, Some(g), None, ctx)
+}
+
+/// The facts of one recipe at the right of its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fact {
+    None,
+    Ready(String),
+    Blocked(Blocked),
+}
+
+/// Background results of this screen, with the generation they answer.
+struct DiskMsg(u64, DiskFacts);
+
 pub struct RecipesScreen {
-    /// The recipe id an activation asked for.
-    asked: Option<String>,
+    rows: Vec<&'static Recipe>,
+    /// Index into rows.
+    cursor: usize,
+    filter: String,
+    typing: bool,
+    page: usize,
+    generation: u64,
+    guidance: Option<Guidance>,
+    disk: Option<DiskFacts>,
 }
 
 impl RecipesScreen {
     pub fn new(_ctx: &Ctx) -> RecipesScreen {
-        RecipesScreen { asked: None }
+        RecipesScreen {
+            rows: deepsec::recipes().iter().filter(|r| r.listed).collect(),
+            cursor: 0,
+            filter: String::new(),
+            typing: false,
+            page: 10,
+            generation: 0,
+            guidance: None,
+            disk: None,
+        }
     }
 
-    /// The id of the recipe this screen was opened for, if any.
-    pub fn asked(&self) -> Option<&str> {
-        self.asked.as_deref()
+    /// Read the facts again: the guidance and the workspace facts.
+    fn refresh(&mut self, ctx: &Ctx) -> Action {
+        self.generation += 1;
+        let generation = self.generation;
+        let mut out = vec![guidance::job(Request::new(ctx, generation))];
+        if let (Some(ws), Some(p)) = (ctx.workspace.clone(), ctx.project.clone()) {
+            out.push(Action::spawn(move |r| {
+                r.send(DiskMsg(generation, facts::read(&ws, &p)));
+            }));
+        }
+        Action::Batch(out)
+    }
+
+    fn matches(&self, r: &Recipe) -> bool {
+        self.filter.is_empty()
+            || smart_match(r.name, &self.filter)
+            || smart_match(r.when, &self.filter)
+    }
+
+    /// Indices of the rows the filter keeps.
+    fn visible(&self) -> Vec<usize> {
+        (0..self.rows.len())
+            .filter(|&i| self.matches(self.rows[i]))
+            .collect()
+    }
+
+    /// The recipe under the cursor, when the filter shows it.
+    pub fn selected(&self) -> Option<&'static Recipe> {
+        self.visible()
+            .contains(&self.cursor)
+            .then(|| self.rows[self.cursor])
+    }
+
+    fn snap_cursor(&mut self) {
+        let vis = self.visible();
+        if !vis.contains(&self.cursor)
+            && let Some(&first) = vis.first()
+        {
+            self.cursor = first;
+        }
+    }
+
+    fn move_cursor(&mut self, ev: &KeyEvent) {
+        let vis = self.visible();
+        let Some(n) = nav(ev) else { return };
+        let pos = vis.iter().position(|&i| i == self.cursor).unwrap_or(0);
+        // Each recipe takes two rows.
+        let page = (self.page / 2).max(1);
+        if let Some(&i) = vis.get(apply_nav(pos, vis.len(), page, n)) {
+            self.cursor = i;
+        }
+    }
+
+    fn fact(&self, r: &Recipe, ctx: &Ctx) -> Fact {
+        if let Err(b) = check_base(r, ctx) {
+            return Fact::Blocked(b);
+        }
+        if r.file_list.is_some() {
+            return match check_files(r, self.guidance.as_ref(), self.disk.as_ref(), ctx) {
+                Ok(Some(s)) => Fact::Ready(files(s.to_check.len())),
+                Ok(None) => Fact::None,
+                Err(b) => Fact::Blocked(b),
+            };
+        }
+        if r.inputs.contains(&Input::Wave) {
+            return match self.disk.as_ref().map(|d| &d.wave) {
+                None => Fact::Ready("reading".into()),
+                Some(Ok(n)) => Fact::Ready(format!("pass {n}")),
+                Some(Err(e)) => Fact::Blocked(Blocked {
+                    short: "cannot read".into(),
+                    long: format!("The wave number of a new pass cannot be read: {e}"),
+                }),
+            };
+        }
+        Fact::None
+    }
+
+    /// The names of the files a recipe would pass, for the context line.
+    fn file_names(&self, r: &Recipe, ctx: &Ctx) -> Option<String> {
+        let s = check_files(r, self.guidance.as_ref(), self.disk.as_ref(), ctx).ok()??;
+        let names: Vec<String> = s
+            .to_check
+            .iter()
+            .take(5)
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let more = s.to_check.len().saturating_sub(names.len());
+        let mut text = format!("Files: {}", names.join(", "));
+        if more > 0 {
+            text.push_str(&format!(" and {more} more"));
+        }
+        Some(text)
+    }
+
+    fn lines(&self, ctx: &Ctx, cells: usize) -> (Vec<Line<'static>>, usize) {
+        let t = &ctx.theme;
+        let a = t.ascii;
+        let mut out = Vec::new();
+        let mut cur = 0;
+        // b+1 cursor, b+2 mark, b+4 text; one cell of right padding.
+        let text_w = cells.saturating_sub(3 + 1);
+        for i in self.visible() {
+            let r = self.rows[i];
+            let sel = i == self.cursor;
+            if sel {
+                cur = out.len();
+            }
+            let (fact, style) = match self.fact(r, ctx) {
+                Fact::None => (String::new(), t.text()),
+                Fact::Ready(s) => (s, t.text()),
+                Fact::Blocked(b) => (b.short, t.warn()),
+            };
+            let fact = fit(&clean_line(&fact, a), FACT_W.min(text_w / 3), Fit::End, t);
+            let gap = if fact.is_empty() { 0 } else { 2 };
+            let name_w = text_w.saturating_sub(width(&fact) + gap);
+            let name = pad(&fit(r.name, name_w, Fit::End, t), name_w + gap, t);
+            let mark = r
+                .costs_money()
+                .then(|| Piece::new(clean_line(t.g.cost, a), t.cost()));
+            out.push(list_row_clean(
+                t,
+                sel,
+                true,
+                mark,
+                vec![
+                    Piece::new(clean_line(&name, a), t.strong()),
+                    Piece::new(clean_line(&fact, a), style),
+                ],
+                cells,
+            ));
+            let when = fit(r.when, text_w.saturating_sub(2), Fit::End, t);
+            let mut second = list_row_clean(
+                t,
+                sel,
+                true,
+                None,
+                vec![Piece::raw(clean_line(&format!("  {when}"), a))],
+                cells,
+            );
+            // One cursor per recipe: on its first row.
+            if let Some(c) = second.spans.first_mut() {
+                c.content = " ".into();
+            }
+            out.push(second);
+        }
+        (out, cur)
     }
 }
 
-/// Opens a recipe by id (stub: the recipes screen, naming the recipe).
-pub fn open_recipe(id: &str, _g: &Guidance, ctx: &Ctx) -> Action {
-    let mut s = RecipesScreen::new(ctx);
-    s.asked = Some(id.to_string());
-    Action::Push(Box::new(s))
+fn files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
 }
 
 impl Screen for RecipesScreen {
@@ -71,35 +260,164 @@ impl Screen for RecipesScreen {
     }
 
     fn keys(&self) -> Vec<KeyId> {
-        vec![KeyId::Back]
+        if self.typing {
+            return vec![KeyId::Keep, KeyId::Clear, KeyId::F1Help];
+        }
+        vec![
+            KeyId::Move,
+            KeyId::Open,
+            KeyId::Back,
+            KeyId::Filter,
+            KeyId::Quit,
+        ]
     }
 
-    fn on_key(&mut self, key: KeyId, _ev: &KeyEvent, _ctx: &Ctx) -> Action {
+    fn typing(&self) -> bool {
+        self.typing
+    }
+
+    fn on_enter(&mut self, ctx: &Ctx) -> Action {
+        self.refresh(ctx)
+    }
+
+    fn on_resume(&mut self, ctx: &Ctx) -> Action {
+        self.refresh(ctx)
+    }
+
+    fn on_message(&mut self, msg: Msg, _ctx: &Ctx) -> Action {
+        let msg = match msg.downcast::<Update>() {
+            Ok(u) => {
+                if u.generation == self.generation {
+                    self.guidance = Some(u.guidance);
+                }
+                return Action::None;
+            }
+            Err(m) => m,
+        };
+        if let Ok(d) = msg.downcast::<DiskMsg>()
+            && d.0 == self.generation
+        {
+            self.disk = Some(d.1);
+        }
+        Action::None
+    }
+
+    fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
         match key {
+            KeyId::Move => {
+                self.move_cursor(ev);
+                Action::None
+            }
+            KeyId::Open => match self.selected() {
+                // The filter never opens a hidden row.
+                Some(r) => open::open_with(r.id, self.guidance.as_ref(), self.disk.as_ref(), ctx),
+                None => Action::None,
+            },
+            KeyId::Filter => {
+                self.typing = true;
+                Action::None
+            }
+            KeyId::Back if !self.filter.is_empty() => {
+                self.filter.clear();
+                Action::None
+            }
             KeyId::Back => Action::Pop,
             _ => Action::None,
         }
     }
 
+    fn on_text(&mut self, ev: &KeyEvent, _ctx: &Ctx) -> Action {
+        match ev.code {
+            KeyCode::Esc => {
+                self.filter.clear();
+                self.typing = false;
+            }
+            KeyCode::Enter => self.typing = false,
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.snap_cursor();
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
+                self.move_cursor(ev)
+            }
+            KeyCode::Char(c) => {
+                self.filter.push(c);
+                self.snap_cursor();
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
-        let name = self.asked.as_deref().map(|id| {
-            crate::deepsec::recipe(id)
-                .map(|r| r.name.to_string())
-                .unwrap_or_else(|| id.to_string())
-        });
-        let text = match name {
-            Some(n) => format!(
-                "Recipes will be here. This will open the recipe '{n}' with its settings filled in."
-            ),
-            None => "Recipes will be here: everyday checks that open a command with its settings filled in.".to_string(),
+        let t = &ctx.theme;
+        let total = self.rows.len();
+        let vis = self.visible().len();
+        let right = if self.filter.is_empty() {
+            format!("{total} recipes")
+        } else {
+            format!("{vis} of {total} match")
         };
-        let text = clean_line(&text, ctx.theme.ascii).into_string();
-        let cells = (area.width as usize).saturating_sub(3).max(10);
-        let lines = wrap(&text, cells, 0)
-            .into_iter()
-            .take(area.height as usize)
-            .map(|l| Line::raw(format!(" {l}")))
-            .collect();
-        draw_lines(f, area, lines);
+        let block = pane(t, "", Some(clean_line(&right, t.ascii)), true);
+        let inner = block.inner(area);
+        let h = inner.height as usize;
+        self.page = h.max(1);
+        if vis == 0 {
+            f.render_widget(block, area);
+            let text = format!(
+                "No recipes match \"{}\".",
+                clean_line(&self.filter, t.ascii)
+            );
+            draw_empty(
+                f,
+                inner,
+                vec![
+                    Line::raw(fit(&text, inner.width as usize, Fit::Mid, t)),
+                    Line::raw("esc clears the filter."),
+                ],
+            );
+            return;
+        }
+        let rows = row_area(inner);
+        let (lines, cur) = self.lines(ctx, rows.width as usize);
+        // The two rows of the selected recipe stay in view.
+        let mut off = scroll_offset(cur, lines.len(), h);
+        if h >= 2 && cur + 1 >= off + h {
+            off = cur + 2 - h;
+        }
+        let below = lines.len().saturating_sub(off + h);
+        f.render_widget(pane_marks(block, t, true, off, below), area);
+        draw_lines(f, rows, lines.into_iter().skip(off).take(h).collect());
+    }
+
+    fn context(&self, ctx: &Ctx) -> Line<'static> {
+        let t = &ctx.theme;
+        let a = t.ascii;
+        if self.typing || !self.filter.is_empty() {
+            let vis = self.visible().len();
+            return filter_context(t, &self.filter, vis, self.rows.len(), "recipes");
+        }
+        let Some(r) = self.selected() else {
+            return Line::default();
+        };
+        let mut parts = vec![vec![Piece::raw(clean_line(r.when, a))]];
+        match self.fact(r, ctx) {
+            Fact::Blocked(b) => parts.push(vec![
+                Piece::new(clean_line(t.g.warn, a), t.warn()),
+                Piece::raw(clean_line(&format!(" {}", b.long), a)),
+            ]),
+            Fact::Ready(_) | Fact::None => {
+                if let Some(names) = self.file_names(r, ctx) {
+                    parts.push(vec![Piece::raw(clean_line(&names, a))]);
+                }
+            }
+        }
+        if r.costs_money() {
+            parts.push(vec![
+                Piece::new(clean_line(t.g.cost, a), t.cost()),
+                Piece::raw(" Uses AI and costs money."),
+            ]);
+        }
+        context_clean(parts, t, ctx.size.0)
     }
 }

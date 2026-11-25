@@ -44,6 +44,18 @@ pub const AI_PROVIDER: &str = "ai-provider";
 /// How the form and the Review mark the provider pin.
 pub const PINNED: &str = "set by deepsec-tui";
 
+/// The recipe a draft was opened from (screens::recipes::open_recipe).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeRef {
+    /// The recipe id (deepsec::recipe_ids); for a stopped change check
+    /// whose files deepsec lists itself, `rerun-direct`.
+    pub id: String,
+    /// The file set the launch lists again and writes to the list file
+    /// (`files-from`), when the recipe passes one. The draft never holds
+    /// `files-from` itself: the launch fills it.
+    pub file_set: Option<deepsec::FileSet>,
+}
+
 /// Command, model step and form values. The form map follows the shared
 /// contract: field id -> raw text; a missing key means deepsec default.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +70,14 @@ pub struct Draft {
     /// the draft the Review launches; the launch reads them again and
     /// refuses a difference (review F3).
     pub git: Option<crate::app::git_scope::Confirmed>,
+    /// Set when a recipe opened this draft. Such a launch is not recorded
+    /// as last-used settings, and the recipe's own values never reach the
+    /// presets file.
+    pub recipe: Option<RecipeRef>,
+    /// The files the user saw when the recipe opened (`SetList::to_check`,
+    /// raw bytes, relative to the code folder), for a recipe with a file
+    /// set; the launch compares the list it makes again with these.
+    pub recipe_files: Option<Vec<Vec<u8>>>,
 }
 
 impl Draft {
@@ -69,6 +89,8 @@ impl Draft {
             values: Values::new(),
             pin: ProviderPin::No,
             git: None,
+            recipe: None,
+            recipe_files: None,
         }
     }
 

@@ -433,7 +433,7 @@ impl App {
                 self.ctx.pi = pi;
                 Outcome::Continue
             }
-            Action::Launch(draft) => self.launch(draft),
+            Action::Launch(draft) => self.launch(*draft),
             Action::StartFailed(reason) => {
                 self.start_failed(from, &reason);
                 Outcome::Continue
