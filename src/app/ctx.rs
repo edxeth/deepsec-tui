@@ -131,7 +131,7 @@ impl Ctx {
             Some(d) => Ok(d.clone()),
             None => cache_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
                 .ok_or_else(|| {
-                    "neither XDG_CACHE_HOME (an absolute folder) nor HOME is set, so deepsec-tui has no cache folder".to_string()
+                    "XDG_CACHE_HOME is not an absolute folder and HOME is not an absolute folder (unset or relative), so deepsec-tui has no cache folder".to_string()
                 }),
         }
     }
@@ -295,9 +295,31 @@ pub fn cache_dir_from(xdg_cache_home: Option<OsString>, home: Option<OsString>) 
         .filter(|p| p.is_absolute());
     let base = match xdg {
         Some(p) => p,
-        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache"),
+        // A relative HOME would put the cache in the current folder
+        // (review F4): no cache folder then.
+        None => Some(PathBuf::from(home?))
+            .filter(|h| h.is_absolute())?
+            .join(".cache"),
     };
     Some(base.join("deepsec-tui"))
+}
+
+#[cfg(test)]
+mod cache_dir_tests {
+    use super::*;
+
+    // Review F4: a relative HOME or XDG_CACHE_HOME never places the cache
+    // (list files, comments) in the current folder.
+    #[test]
+    fn a_relative_home_gives_no_cache_dir() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(cache_dir_from(None, os("rel")), None);
+        assert_eq!(cache_dir_from(os("x"), os(".")), None);
+        assert_eq!(
+            cache_dir_from(os("x"), os("/h")),
+            Some(PathBuf::from("/h/.cache/deepsec-tui"))
+        );
+    }
 }
 
 /// A fresh cache folder name under the system temp dir for one test

@@ -127,7 +127,7 @@ impl Default for StoreFile {
 /// Errors from the preset store. Each names the file or the entry it is about.
 #[derive(Debug)]
 pub enum PresetError {
-    /// Neither `XDG_CONFIG_HOME` (absolute) nor `HOME` is set.
+    /// Neither `XDG_CONFIG_HOME` nor `HOME` is an absolute folder.
     NoConfigDir,
     /// An I/O operation failed.
     Io {
@@ -157,7 +157,7 @@ impl fmt::Display for PresetError {
         match self {
             PresetError::NoConfigDir => write!(
                 f,
-                "cannot locate the presets directory: neither XDG_CONFIG_HOME (absolute) nor HOME is set"
+                "cannot locate the presets directory: XDG_CONFIG_HOME is not an absolute folder and HOME is not an absolute folder (unset or relative)"
             ),
             PresetError::Io { op, path, source } => {
                 write!(f, "{op} {}: {source}", path.display())
@@ -220,7 +220,8 @@ pub fn default_dir() -> Result<PathBuf, PresetError> {
 }
 
 /// `$XDG_CONFIG_HOME/deepsec-tui` when it is set to an absolute path (the XDG spec says
-/// to ignore a relative one), else `$HOME/.config/deepsec-tui`.
+/// to ignore a relative one), else `$HOME/.config/deepsec-tui` when HOME is
+/// absolute; None otherwise (never a folder relative to the current one).
 pub fn config_dir_from(
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
@@ -230,7 +231,11 @@ pub fn config_dir_from(
         .filter(|p| p.is_absolute());
     let base = match xdg {
         Some(p) => p,
-        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".config"),
+        // A relative HOME would put the files in the current folder
+        // (review F4): no config folder then.
+        None => Some(PathBuf::from(home?))
+            .filter(|h| h.is_absolute())?
+            .join(".config"),
     };
     Some(base.join("deepsec-tui"))
 }
@@ -962,6 +967,22 @@ mod tests {
             Some(PathBuf::from("/h/.config/deepsec-tui"))
         );
         assert_eq!(config_dir_from(None, None), None);
+    }
+
+    // Review F4: a relative HOME (or XDG_CONFIG_HOME) never places the
+    // presets or the trust store in the current folder; there is no config
+    // folder, and the message says HOME must be absolute.
+    #[test]
+    fn a_relative_home_gives_no_config_dir() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(config_dir_from(None, os("rel")), None);
+        assert_eq!(config_dir_from(os("x"), os(".")), None);
+        assert_eq!(config_dir_from(os("rel"), os("../h")), None);
+        assert!(
+            PresetError::NoConfigDir
+                .to_string()
+                .contains("HOME is not an absolute folder")
+        );
     }
 
     /// Text that includes control characters, newlines, quotes, unicode and the empty string.

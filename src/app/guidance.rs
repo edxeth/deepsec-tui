@@ -340,7 +340,26 @@ fn read_git(
         Ok(r) => r,
         Err(e) => return none_listed(e.to_string()),
     };
-    let f = reader.read(root);
+    // The grant as saved, looked up now: the reader compares what git
+    // reports with it, not with a fresh look at the folder (review F3).
+    let grant = match &req.trust_dir {
+        Ok(dir) => match TrustStore::new(dir).check(root) {
+            Ok(TrustState::Trusted(entry)) => entry,
+            Ok(TrustState::NotTrusted) => {
+                return none_listed("git hints are off for this project".into());
+            }
+            Ok(TrustState::RepositoryChanged { .. }) => {
+                return none_listed(
+                    "the repository in the code folder changed since you trusted it".into(),
+                );
+            }
+            Err(e) => {
+                return none_listed(format!("the list of trusted folders cannot be used ({e})"));
+            }
+        },
+        Err(e) => return none_listed(format!("the list of trusted folders cannot be used ({e})")),
+    };
+    let f = reader.read_granted(&grant);
     if let Err(e) = &f.repo {
         return none_listed(not_available(e));
     }
@@ -465,7 +484,21 @@ fn read_git(
         )
     };
     let mut sets = FileSets::default();
-    let staged;
+    // Each set from its own facts: the staged set needs only the staged
+    // probe, so a failed unstaged or untracked probe does not drop it
+    // (review F10).
+    let staged = match &f.staged {
+        Ok(st) => {
+            let (staged_list, staged_set) = build(st.files.clone(), st.more, st.deleted);
+            sets.staged = Some(staged_list);
+            Fact::Known(staged_set)
+        }
+        Err(e) => {
+            let why = not_available(e);
+            sets.unlisted(&[Set::Staged], &why);
+            Fact::Unknown(why)
+        }
+    };
     let uncommitted = match (&f.staged, &f.unstaged, &f.untracked) {
         (Ok(st), Ok(un), Ok(new)) => {
             let union: BTreeSet<PathBuf> = st
@@ -481,9 +514,6 @@ fn read_git(
                 st.deleted + un.deleted,
             );
             sets.uncommitted = Some(list);
-            let (staged_list, staged_set) = build(st.files.clone(), st.more, st.deleted);
-            sets.staged = Some(staged_list);
-            staged = Fact::Known(staged_set);
             Fact::Known(Uncommitted {
                 staged: st.total(),
                 unstaged: un.total(),
@@ -493,8 +523,7 @@ fn read_git(
         }
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             let why = not_available(e);
-            sets.unlisted(&[Set::Uncommitted, Set::Staged], &why);
-            staged = Fact::Unknown(why.clone());
+            sets.unlisted(&[Set::Uncommitted], &why);
             Fact::Unknown(why)
         }
     };
@@ -502,6 +531,7 @@ fn read_git(
         sets.unlisted(&[Set::Unpushed], &not_available(e));
     }
     let upstream = match &f.upstream {
+        Err(NotAvailable::NoRemote) => Upstream::NoRemote,
         Err(NotAvailable::NoUpstream) => Upstream::NoUpstream,
         Err(e) => Upstream::Unknown(not_available(e)),
         Ok(t) => match (&t.counts, &f.ahead_of_upstream) {
@@ -531,7 +561,9 @@ fn read_git(
         sets.unlisted(&[Set::Branch], &not_available(e));
     }
     let branch = match &f.default_branch {
-        Err(NotAvailable::NoOrigin | NotAvailable::NoOriginHead) => BranchVsDefault::NoDefault,
+        Err(NotAvailable::NoOrigin | NotAvailable::NoOriginHead | NotAvailable::NoRemote) => {
+            BranchVsDefault::NoDefault
+        }
         Err(e) => BranchVsDefault::Unknown(not_available(e)),
         Ok(t) if on_default(t) => {
             sets.unlisted(
@@ -618,9 +650,11 @@ pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, S
     let (git, sets) = read_git(req, ws, id, root, None);
     match sets.get(set) {
         Some(s) => Ok(s.clone()),
-        None => Err(match git {
-            Fact::Unknown(e) => format!("git could not list these files ({e})"),
-            Fact::Known(_) => "git could not list these files".to_string(),
+        // The reason recorded for this set, else the reading's.
+        None => Err(match (sets.why_unlisted(set), git) {
+            (Some(why), _) => format!("git could not list these files ({why})"),
+            (None, Fact::Unknown(e)) => format!("git could not list these files ({e})"),
+            (None, Fact::Known(_)) => "git could not list these files".to_string(),
         }),
     }
 }

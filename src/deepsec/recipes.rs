@@ -504,12 +504,24 @@ impl Unfit {
     }
 }
 
-/// White space that JavaScript's `trim` removes, together with what Rust
-/// calls white space (the union, so no name that either trims is passed):
-/// ECMAScript WhiteSpace and LineTerminator (tab, VT, FF, space, NBSP,
-/// U+FEFF, the Zs spaces, LF, CR, U+2028, U+2029).
+/// Exactly what JavaScript's `trim` removes (ECMAScript WhiteSpace and
+/// LineTerminator: tab, LF, VT, FF, CR, space, NBSP, U+1680,
+/// U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF; the set
+/// node's trim removes, checked over every code point). Not Rust's
+/// white space: U+0085 survives `trim`, so a name with it is passed
+/// (review F11).
 fn trims(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// Whether a path (raw bytes as git gave them) can be one line of a list

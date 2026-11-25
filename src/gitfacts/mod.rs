@@ -58,17 +58,29 @@
 //!
 //! # Which repository, and when
 //!
-//! The first commands ask git for its git folder and common folder; when
-//! they are not the ones `crate::trust::repository_identity` binds for the
-//! project root (the repository the user was shown when turning hints on),
-//! nothing else is read ([NotAvailable::NotTheTrustedRepository]).
+//! [Reader::read_granted] takes the saved trust grant (`crate::trust::TrustEntry`):
+//! the project folder and the repository identity the user granted. Before
+//! git runs, the repository found on disk must be the granted one; then the
+//! first commands ask git for its work tree, git folder and common folder,
+//! and each must be the granted one (path, device, inode, creation time),
+//! else nothing else is read ([NotAvailable::NotTheTrustedRepository], naming
+//! the part that differs). A retry checks again. What remains: a folder
+//! swapped between that check and a later command of the same reading is
+//! seen only by the end-of-reading comparison below.
 //!
 //! The facts come from many commands, not one snapshot. The repository's
 //! identity and the status data of HEAD, the index, packed-refs and the
-//! branch ref are compared before and after a reading; a change reads
-//! again once, and a second change gives [NotAvailable::ChangedDuringRead]
-//! for every fact. Work tree files are read live and are not covered: a
-//! file edited during the reading may show in its old or new state.
+//! branch ref are compared before and after a reading, and at its end the
+//! refs the facts came from are read again through git (HEAD's branch and
+//! commit, the upstream's name and commit, origin's default branch and its
+//! commit), so a ref change is seen whatever the ref backend (reftable
+//! too); a ref that cannot be read again counts as a change. A change
+//! reads again once, and a second change gives
+//! [NotAvailable::ChangedDuringRead] for every fact. Work tree files are
+//! read live and are not covered: a file edited during the reading may show
+//! in its old or new state. Configuration (the filter and hook inventory)
+//! is read once at the start; a change to it during the reading is not
+//! detected.
 //!
 //! # Read-only
 //!
@@ -78,9 +90,13 @@
 //! without a write: git refreshes the time of the shared index file of a
 //! split index (`core.splitIndex`) on every read of the index
 //! (read-cache.c, freshen_shared_index), whatever the lock settings. So
-//! in a git folder with a `sharedindex.*` file the three index facts
-//! (staged, unstaged, untracked) are not read ([NotAvailable::SplitIndex]);
-//! the rest is.
+//! in a git folder with a `sharedindex.*` file every command that loads
+//! the index is left out: the three index facts (staged, unstaged,
+//! untracked) and the two history sets, whose `diff-tree` loads the index
+//! too (measured on git 2.56.1) ([NotAvailable::SplitIndex]). Measured
+//! clean on a split index: every `rev-parse`, `config`, `symbolic-ref`,
+//! `for-each-ref`, `merge-base` and `rev-list --count` of the table below,
+//! so refs, merge bases and counts are still read.
 //!
 //! # The commands, and why each is safe
 //!
@@ -100,7 +116,7 @@
 //! | `symbolic-ref -q HEAD`, `symbolic-ref -q refs/remotes/origin/HEAD` | refs | local ref read |
 //! | `rev-parse -q --verify --end-of-options <ref>^{commit}` | refs, commits | object lookup |
 //! | `for-each-ref --format=%(refname)%00%(upstream) refs/heads/<branch>` | refs, config | no signature or contents atoms |
-//! | `config -z --name-only --get-regexp ^remote\.origin\.` | config files | key names only (no URL is read) |
+//! | `config -z --name-only --get-regexp ^remote\.origin\.`, `^remote\.` | config files | key names only (no URL is read) |
 //! | `merge-base <oid> <oid>`, `rev-list --left-right --count <oid>...<oid>` | commits | commit graph only; never `log`, so no signature check (gpg) |
 //! | `diff-index --cached --raw -z --no-renames --ignore-submodules=all --relative <oid>` | index, trees | no work tree file is read; raw output, so no textconv or external diff |
 //! | `ls-files -z --stage` (unborn HEAD only) | index | index only |
@@ -163,7 +179,7 @@ mod runner;
 #[cfg(test)]
 pub(crate) mod testgit;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -201,6 +217,9 @@ pub enum NotAvailable {
     /// A ref that is configured or pointed to does not exist (an upstream
     /// that is gone, an origin/HEAD that names a missing branch).
     RefMissing { refname: OsString },
+    /// The repository has no remote at all (so no upstream and no default
+    /// branch can be known).
+    NoRemote,
     /// There is no remote named origin.
     NoOrigin,
     /// origin exists but its default branch is not known locally
@@ -215,12 +234,15 @@ pub enum NotAvailable {
     /// The index is split (`core.splitIndex`): git refreshes the time of
     /// the shared index file on every read, so reading it is not read-only.
     SplitIndex,
-    /// The git folders git reports are not the ones the trust binding
-    /// found (`crate::trust::repository_identity`), so git would read a
-    /// repository the user was not shown. Nothing else is read.
+    /// The folder, or the repository git would read there, is not the one
+    /// the user granted (the saved trust entry, `crate::trust::TrustEntry`):
+    /// `part` names what differs ("project folder", "work tree", "git
+    /// folder", "shared git folder"), `found` what is there now and
+    /// `granted` what was granted. Nothing else is read.
     NotTheTrustedRepository {
-        git_uses: PathBuf,
-        bound: Option<PathBuf>,
+        part: &'static str,
+        found: Option<PathBuf>,
+        granted: Option<PathBuf>,
     },
     /// HEAD, the index, the refs or the repository changed while the facts
     /// were read, twice in a row: the sets would mix two moments.
@@ -249,6 +271,7 @@ impl std::fmt::Display for NotAvailable {
             NotAvailable::RefMissing { refname } => {
                 write!(f, "{} does not exist", refname.to_string_lossy())
             }
+            NotAvailable::NoRemote => write!(f, "the repository has no remote"),
             NotAvailable::NoOrigin => write!(f, "there is no remote named origin"),
             NotAvailable::NoOriginHead => {
                 write!(f, "the default branch of origin is not known locally")
@@ -264,14 +287,30 @@ impl std::fmt::Display for NotAvailable {
                 f,
                 "the index is split (core.splitIndex), and git writes to the git folder when it reads a split index"
             ),
-            NotAvailable::NotTheTrustedRepository { git_uses, bound } => write!(
-                f,
-                "git uses the git folder {}, not {} that git hints were turned on for",
-                git_uses.display(),
-                bound
-                    .as_ref()
-                    .map_or_else(|| "the one".to_string(), |b| b.display().to_string())
-            ),
+            NotAvailable::NotTheTrustedRepository {
+                part,
+                found,
+                granted,
+            } => {
+                let show = |p: &Option<PathBuf>| {
+                    p.as_ref()
+                        .map_or_else(|| "none".to_string(), |p| p.display().to_string())
+                };
+                if found == granted {
+                    write!(
+                        f,
+                        "the {part} {} was replaced since git hints were turned on for it",
+                        show(found)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "the {part} is {} now, not {} that git hints were turned on for",
+                        show(found),
+                        show(granted)
+                    )
+                }
+            }
             NotAvailable::ChangedDuringRead => write!(
                 f,
                 "the repository changed while git was read (twice); try again"
@@ -441,11 +480,20 @@ impl Reader {
         Ok(Reader { git, opts })
     }
 
-    /// Read every fact about project_root. Blocks for the git commands (some
-    /// tens of milliseconds on a small repository; never longer than
-    /// [Options::total_budget] plus one command's grace); run it off the
-    /// interface thread.
-    pub fn read(&self, project_root: &Path) -> Facts {
+    /// Read every fact about the project root of a trust grant (the saved
+    /// entry, `crate::trust::TrustEntry`). The folder, and the repository
+    /// git reports there (work tree, git folder, shared git folder), must
+    /// be the granted ones; anything else is refused with what differs
+    /// ([NotAvailable::NotTheTrustedRepository]), before git runs when the
+    /// folders on disk already differ, and again on a retry. Blocks for the
+    /// git commands (some tens of milliseconds on a small repository; never
+    /// longer than [Options::total_budget] plus one command's grace); run
+    /// it off the interface thread.
+    pub fn read_granted(&self, grant: &crate::trust::TrustEntry) -> Facts {
+        self.read_at(grant.root(), grant.repo.as_ref())
+    }
+
+    fn read_at(&self, project_root: &Path, granted: Option<&crate::trust::RepoIdentity>) -> Facts {
         let deadline = Instant::now() + self.opts.total_budget;
         let root = match std::fs::canonicalize(project_root) {
             Ok(r) => r,
@@ -458,14 +506,25 @@ impl Reader {
                 );
             }
         };
+        if root != project_root {
+            return Facts::unavailable(
+                root.clone(),
+                NotAvailable::NotTheTrustedRepository {
+                    part: "project folder",
+                    found: Some(root),
+                    granted: Some(project_root.to_path_buf()),
+                },
+            );
+        }
         // The facts come from many commands. HEAD, the index, the refs and
         // the repository's identity are compared before and after; a
         // change reads again once, a second change gives no facts.
         let mut facts = None;
         for _ in 0..2 {
             let before = Stamp::now(&root);
-            let f = self.read_once(&root, deadline);
-            if Stamp::now(&root) == before {
+            let mut refs_same = true;
+            let f = self.read_once(&root, granted, deadline, &mut refs_same);
+            if refs_same && Stamp::now(&root) == before {
                 return f;
             }
             facts = Some(f);
@@ -476,8 +535,38 @@ impl Reader {
         f
     }
 
-    fn read_once(&self, root: &Path, deadline: Instant) -> Facts {
+    /// [Reader::read_granted] for a folder as it is now (the grant made
+    /// from a fresh look at it), for tests of the reading itself.
+    #[cfg(test)]
+    pub fn read(&self, project_root: &Path) -> Facts {
+        let now = std::fs::canonicalize(project_root).map(|root| {
+            let id = crate::trust::repository_identity(&root).ok().flatten();
+            (root, id)
+        });
+        match now {
+            Ok((root, id)) => self.read_at(&root, id.as_ref()),
+            Err(e) => Facts::unavailable(
+                project_root.to_path_buf(),
+                NotAvailable::RootUnreadable {
+                    detail: e.to_string(),
+                },
+            ),
+        }
+    }
+
+    fn read_once(
+        &self,
+        root: &Path,
+        granted: Option<&crate::trust::RepoIdentity>,
+        deadline: Instant,
+        refs_same: &mut bool,
+    ) -> Facts {
         let root = root.to_path_buf();
+        // The repository on disk (found without git) must be the granted
+        // one before git runs at all.
+        if let Err(why) = on_disk_as_granted(&root, granted) {
+            return Facts::unavailable(root, why);
+        }
         let mut run = Run {
             git: &self.git,
             dir: &root,
@@ -488,9 +577,9 @@ impl Reader {
             Ok(r) => r,
             Err(why) => return Facts::unavailable(root.clone(), why),
         };
-        // git must use the repository the trust binding names (the one the
-        // user was shown), not one it found some other way.
-        if let Err(why) = same_as_bound(&root, &repo) {
+        // git must use the repository the user granted, not one it found
+        // some other way.
+        if let Err(why) = same_as_granted(&root, &repo, granted) {
             let mut facts = Facts::unavailable(root.clone(), why);
             facts.repo = Ok(repo);
             return facts;
@@ -513,8 +602,12 @@ impl Reader {
         let default_branch = run.default_branch(&head, repo.shallow);
         // A split index is refreshed (its shared file's time) by every
         // command that reads the index: those facts are not read at all.
-        let (staged, unstaged, untracked) = if has_split_index(&repo.git_dir) {
-            let no = || Err(NotAvailable::SplitIndex);
+        // diff-tree loads the index too (measured on git 2.56.1: the shared
+        // index's time changes), so the two history sets go with them; the
+        // refs, merge bases and counts need no index and are read.
+        let split = has_split_index(&repo.git_dir);
+        let no = || Err(NotAvailable::SplitIndex);
+        let (staged, unstaged, untracked) = if split {
             (no(), no(), no())
         } else {
             (
@@ -523,8 +616,17 @@ impl Reader {
                 run.untracked(max),
             )
         };
-        let ahead_of_upstream = run.history_set(&upstream, head_oid.as_deref(), max);
-        let since_default_base = run.history_set(&default_branch, head_oid.as_deref(), max);
+        let (ahead_of_upstream, since_default_base) = if split {
+            (no(), no())
+        } else {
+            (
+                run.history_set(&upstream, head_oid.as_deref(), max),
+                run.history_set(&default_branch, head_oid.as_deref(), max),
+            )
+        };
+        #[cfg(test)]
+        tests::late_read();
+        *refs_same = run.refs_unchanged(&head, &upstream, &default_branch);
         Facts {
             root,
             repo: Ok(repo),
@@ -814,6 +916,12 @@ impl Run<'_> {
     }
 
     fn upstream(&self, head: &Fact<Head>, shallow: bool) -> Fact<Tracking> {
+        let refname = self.upstream_ref(head)?;
+        self.tracking(refname, head, shallow)
+    }
+
+    /// The full name of the current branch's upstream ref.
+    fn upstream_ref(&self, head: &Fact<Head>) -> Fact<OsString> {
         let name = match head.as_ref().map_err(Clone::clone)? {
             Head::Branch { name, .. } => name,
             Head::Detached { .. } => return Err(NotAvailable::DetachedHead),
@@ -839,12 +947,22 @@ impl Run<'_> {
             .next()
             .unwrap_or_default();
         if upstream.is_empty() {
-            return Err(NotAvailable::NoUpstream);
+            return Err(if self.has_remote()? {
+                NotAvailable::NoUpstream
+            } else {
+                NotAvailable::NoRemote
+            });
         }
-        self.tracking(parse::os_of(&upstream), head, shallow)
+        Ok(parse::os_of(&upstream))
     }
 
     fn default_branch(&self, head: &Fact<Head>, shallow: bool) -> Fact<Tracking> {
+        let refname = self.default_ref()?;
+        self.tracking(refname, head, shallow)
+    }
+
+    /// The ref origin's HEAD names (origin's default branch).
+    fn default_ref(&self) -> Fact<OsString> {
         let args = [
             OsStr::new("symbolic-ref"),
             OsStr::new("-q"),
@@ -863,10 +981,48 @@ impl Run<'_> {
             .collect();
             return Err(match self.maybe(&args)? {
                 Some(_) => NotAvailable::NoOriginHead,
-                None => NotAvailable::NoOrigin,
+                None if self.has_remote()? => NotAvailable::NoOrigin,
+                None => NotAvailable::NoRemote,
             });
         };
-        self.tracking(parse::os_of(parse::one_line(&target)), head, shallow)
+        Ok(parse::os_of(parse::one_line(&target)))
+    }
+
+    /// Whether the refs the facts came from are, read again through git now
+    /// (whatever the ref backend, reftable too), as the facts say: HEAD's
+    /// branch and commit, the upstream's name and commit, origin's default
+    /// branch and its commit (review F7, GLM F10). A ref that cannot be
+    /// read again counts as changed: the facts may be stale.
+    fn refs_unchanged(
+        &self,
+        head: &Fact<Head>,
+        upstream: &Fact<Tracking>,
+        default: &Fact<Tracking>,
+    ) -> bool {
+        if self.head() != *head {
+            return false;
+        }
+        let same = |was: &Fact<Tracking>, now: Fact<OsString>| match (was, now) {
+            (Ok(t), Ok(n)) => {
+                t.refname == n && self.verify(n.as_bytes()).ok() == Some(Some(t.oid.clone()))
+            }
+            (Err(NotAvailable::RefMissing { refname }), Ok(n)) => {
+                *refname == n && self.verify(n.as_bytes()).ok() == Some(None)
+            }
+            (Err(a), Err(b)) => *a == b,
+            _ => false,
+        };
+        same(upstream, self.upstream_ref(head)) && same(default, self.default_ref())
+    }
+
+    /// Whether any remote is configured (a \`remote.<name>.*\` key in any
+    /// scope; key names only, no URL is read).
+    fn has_remote(&self) -> Result<bool, GitError> {
+        let args: Vec<&OsStr> = ["config", "-z", "--name-only", "--get-regexp", r"^remote\."]
+            .iter()
+            .map(OsStr::new)
+            .collect();
+        Ok(self.maybe(&args)?.is_some())
     }
 
     fn diff(&self, args: &[&str], max: usize) -> Result<(Vec<RawEntry>, FileSet), GitError> {
@@ -967,6 +1123,14 @@ impl Run<'_> {
     }
 
     fn untracked(&self, max: usize) -> Fact<FileSet> {
+        #[cfg(test)]
+        if tests::untracked_fails() {
+            return Err(GitError::OutputTooLarge {
+                args: "ls-files -z --others --exclude-standard".into(),
+                limit: 0,
+            }
+            .into());
+        }
         let out = self.ok(&["ls-files", "-z", "--others", "--exclude-standard"])?;
         let mut c = Collect::new(max);
         for p in parse::nul_items(&out) {
@@ -1004,22 +1168,92 @@ impl Run<'_> {
     }
 }
 
-/// The git folder and common folder git reports, compared with the ones
-/// the trust binding finds for root.
-fn same_as_bound(root: &Path, repo: &Repo) -> Result<(), NotAvailable> {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let git_uses = canon(&repo.git_dir);
-    let common = canon(&repo.common_dir);
-    let bound = crate::trust::repository_identity(root).ok().flatten();
-    match &bound {
-        Some(id) if Path::new(&id.git_dir) == git_uses && Path::new(id.common_dir()) == common => {
-            Ok(())
+/// The repository found on disk for root (`crate::trust::repository_identity`,
+/// no git) compared with the granted one, part by part.
+fn on_disk_as_granted(
+    root: &Path,
+    granted: Option<&crate::trust::RepoIdentity>,
+) -> Result<(), NotAvailable> {
+    let now =
+        crate::trust::repository_identity(root).map_err(|e| NotAvailable::RootUnreadable {
+            detail: e.to_string(),
+        })?;
+    compare_identity(now.as_ref(), granted)
+}
+
+/// Which part of two repository identities differs: the git folder (path,
+/// device, inode, creation time) first, then the shared git folder.
+fn compare_identity(
+    now: Option<&crate::trust::RepoIdentity>,
+    granted: Option<&crate::trust::RepoIdentity>,
+) -> Result<(), NotAvailable> {
+    let path = |id: Option<&crate::trust::RepoIdentity>| id.map(|i| PathBuf::from(&i.git_dir));
+    let common =
+        |id: Option<&crate::trust::RepoIdentity>| id.map(|i| PathBuf::from(i.common_dir()));
+    let folder = |id: &crate::trust::RepoIdentity| (id.git_dir.clone(), id.dev, id.ino, id.born);
+    let shared =
+        |id: &crate::trust::RepoIdentity| id.common.as_deref().map_or_else(|| folder(id), folder);
+    match (now, granted) {
+        (Some(n), Some(g)) if folder(n) != folder(g) => {
+            Err(NotAvailable::NotTheTrustedRepository {
+                part: "git folder",
+                found: path(now),
+                granted: path(granted),
+            })
         }
+        (Some(n), Some(g)) if shared(n) != shared(g) => {
+            Err(NotAvailable::NotTheTrustedRepository {
+                part: "shared git folder",
+                found: common(now),
+                granted: common(granted),
+            })
+        }
+        (Some(_), Some(_)) | (None, None) => Ok(()),
         _ => Err(NotAvailable::NotTheTrustedRepository {
-            git_uses,
-            bound: bound.map(|id| PathBuf::from(id.git_dir)),
+            part: "git folder",
+            found: path(now),
+            granted: path(granted),
         }),
     }
+}
+
+/// What git reports (the work tree top with the prefix, the git folder and
+/// the shared git folder) compared with the grant: the work tree must hold
+/// root at the granted place, and both folders must be the granted ones
+/// (path, device, inode, creation time).
+fn same_as_granted(
+    root: &Path,
+    repo: &Repo,
+    granted: Option<&crate::trust::RepoIdentity>,
+) -> Result<(), NotAvailable> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let here = canon(&repo.top.join(&repo.prefix));
+    if here != root {
+        return Err(NotAvailable::NotTheTrustedRepository {
+            part: "work tree",
+            found: Some(here),
+            granted: Some(root.to_path_buf()),
+        });
+    }
+    let unreadable = |part: &'static str, p: &Path| NotAvailable::NotTheTrustedRepository {
+        part,
+        found: Some(p.to_path_buf()),
+        granted: granted.map(|g| {
+            PathBuf::from(if part == "git folder" {
+                g.git_dir.as_str()
+            } else {
+                g.common_dir()
+            })
+        }),
+    };
+    let mut git = crate::trust::folder_identity(&repo.git_dir)
+        .map_err(|_| unreadable("git folder", &repo.git_dir))?;
+    let common = crate::trust::folder_identity(&repo.common_dir)
+        .map_err(|_| unreadable("shared git folder", &repo.common_dir))?;
+    if common.git_dir != git.git_dir {
+        git.common = Some(Box::new(common));
+    }
+    compare_identity(Some(&git), granted)
 }
 
 /// What a change during a reading shows in: the repository's identity and

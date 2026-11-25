@@ -227,6 +227,7 @@ mod tests {
             git: None,
             recipe: None,
             recipe_files: None,
+            files_checked: None,
         }
     }
 

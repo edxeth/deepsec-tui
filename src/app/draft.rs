@@ -168,6 +168,11 @@ pub struct Draft {
     /// file set; the launch compares the list it makes again with
     /// `names`.
     pub recipe_files: Option<RecipeFiles>,
+    /// A file-set recipe: the files listed again in the background when
+    /// Run was pressed (\`crate::app::launch::list::check_job\`), set only
+    /// on the draft the Review launches; the launch writes the list from
+    /// it and never lists on the interface thread (review F8).
+    pub files_checked: Option<Box<crate::app::launch::list::FilesChecked>>,
 }
 
 impl Draft {
@@ -192,6 +197,7 @@ impl Draft {
             git: None,
             recipe: None,
             recipe_files: None,
+            files_checked: None,
         }
     }
 

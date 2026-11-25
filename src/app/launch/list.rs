@@ -18,18 +18,31 @@
 //! project too (74070-74079), so it can never pick another one (a config
 //! `root` that differs from project.json's rootPath, review F2).
 //!
+//! The set is listed once, off the interface thread, when Run is pressed
+//! on the Review ([check_job]); the result travels with the draft it
+//! launches (`Draft::files_checked`). The launch never lists on the
+//! interface thread: without that result, or with one older than
+//! [CHECK_FRESH], it refuses and says to press Run again; a result that
+//! reaches the Review too old is asked for again in the background.
+//!
 //! Before the write, every name is checked once more against that folder
 //! ([eligible], a last line of defence behind the recipes' own filter):
 //! plain relative parts only, no symbolic link on the way, a regular file
-//! at the end. A name that fails is left out, counted ([ListFile::left_out])
-//! and the count shown; nothing eligible left refuses the launch.
+//! at the end within the content check's size limit, type and size taken
+//! from the opened file. A name that fails is left out, counted
+//! ([ListFile::left_out]) and the count shown; nothing eligible left
+//! refuses the launch. deepsec opens the names again itself after the
+//! hand-over (following links); only deepsec can hold them from then on.
 //!
 //! The file: created exclusively (never over an existing name), mode 0600,
 //! never through a symbolic link, in `<cache>/lists` (0700, this user's,
 //! not a link) inside a cache folder that must be absolute, this user's and
-//! not writable by others. It holds an `flock` while its owner lives; the
-//! startup sweep ([sweep_lists]) removes only a list whose writer process
-//! is gone and whose lock nobody holds.
+//! not writable by others (a link to such a folder is resolved once and
+//! used as that folder). It holds an `flock` while its owner lives; the
+//! startup sweep ([sweep_lists]) checks the folders the same way and
+//! removes only a list whose writer process is gone and whose lock nobody
+//! holds. A pull-request comment asked for without a path gets a name new
+//! for each run ([comment_path]); a file already there is never removed.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -154,10 +167,17 @@ pub fn with_recipe_list(draft: &Draft, ctx: &Ctx) -> Draft {
     d
 }
 
-/// The pull-request comment of a project in the cache folder:
-/// `<cache>/pr-comment-<project>.md`, the project id with every character
-/// other than A-Z, a-z, 0-9, '.', '_' and '-' made '-'.
+/// A fresh pull-request comment path of a project in the cache folder:
+/// `<cache>/pr-comment-<project>.<pid>.<time>.<seq>.md`, the project id
+/// with every character other than A-Z, a-z, 0-9, '.', '_' and '-' made
+/// '-'. The process id, the time in nanoseconds and a counter make it
+/// unique per run, so two projects whose ids clean to the same text, or
+/// two runs of one project, never share a file (review F9).
 pub fn comment_path(cache: &Path, project: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let safe: String = project
         .chars()
         .map(|c| {
@@ -168,16 +188,34 @@ pub fn comment_path(cache: &Path, project: &str) -> PathBuf {
             }
         })
         .collect();
-    cache.join(format!("pr-comment-{safe}.md"))
+    cache.join(format!(
+        "pr-comment-{safe}.{}.{stamp}.{}.md",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ))
+}
+
+/// Whether name is one [comment_path] makes.
+fn is_comment_name(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("pr-comment-")
+        .and_then(|n| n.strip_suffix(".md"))
+    else {
+        return false;
+    };
+    let mut parts = stem.rsplitn(4, '.');
+    let digits =
+        |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    digits(parts.next()) && digits(parts.next()) && digits(parts.next()) && parts.next().is_some()
 }
 
 /// Before a recipe run that writes the pull-request comment into the cache
-/// folder: remove the comment an earlier run left there. deepsec writes the
-/// file only when the run found something (cli.mjs 79353-79364) and never
-/// removes an old one, so a stale comment would read as this run's. Only
-/// the name the tool chose itself ([comment_path] of the draft's project)
-/// is removed, and only a regular file of this user; any other path (the
-/// user's own, in the cache folder or not) is left alone.
+/// folder under a generated name ([comment_path], new for each run):
+/// nothing may be there yet. deepsec writes the file only when the run
+/// found something (cli.mjs 79353-79364), so a file already there would
+/// read as this run's; it is never removed (it is not the tool's to
+/// remove, review F9): the launch is refused. Any other path (the user's
+/// own, in the cache folder or not) is left alone and not checked.
 pub fn clear_old_comment(draft: &Draft, ctx: &Ctx) -> Result<(), LaunchError> {
     if draft.recipe.is_none() {
         return Ok(());
@@ -189,23 +227,29 @@ pub fn clear_old_comment(draft: &Draft, ctx: &Ctx) -> Result<(), LaunchError> {
     let Ok(cache) = ctx.cache_dir() else {
         return Ok(());
     };
-    let project = super::project_of(draft, ctx);
-    if p != comment_path(&cache, project.as_deref().unwrap_or("project")) {
+    let generated = p.parent() == Some(cache.as_path())
+        && p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_comment_name);
+    if !generated {
         return Ok(());
     }
-    // SAFETY: geteuid has no failure mode.
-    let me = unsafe { libc::geteuid() };
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.file_type().is_file() && m.uid() == me => {}
-        _ => return Ok(()),
-    }
-    match std::fs::remove_file(p) {
-        Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(LaunchError::ListRefused(
+            clean_line(
+                &format!(
+                    "The pull-request comment file {} already exists, so this run's comment could not be told from it; it was left as it is. Open the Review again for a new name. Nothing was started.",
+                    p.display()
+                ),
+                ctx.theme.ascii,
+            )
+            .into_string(),
+        )),
         Err(e) => Err(LaunchError::ListRefused(
             clean_line(
                 &format!(
-                    "The old pull-request comment {} could not be removed ({e}). Nothing was started.",
+                    "The pull-request comment file {} cannot be checked ({e}). Nothing was started.",
                     p.display()
                 ),
                 ctx.theme.ascii,
@@ -280,8 +324,10 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
         ));
     }
     // The set now, for the project and the folder the list is written
-    // against: from the Review's background check when it made one for
-    // this list moments ago (no git on the interface thread), else here.
+    // against: the Review's background check carried with the draft
+    // (no git on the interface thread, review F8). Without one, or with
+    // one too old or made for another list or folder, nothing is listed
+    // here: the user presses Run again, which checks in the background.
     let root = match list_root(draft, ctx) {
         Ok(r) => r,
         Err(e) => {
@@ -291,9 +337,23 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
             ));
         }
     };
-    let now = match take_checked(&path, &root) {
-        Some(r) => r,
-        None => fresh_set(draft, ctx, &root, set),
+    let now = match draft.files_checked.as_deref() {
+        Some(c) if c.path == path && c.root == root && c.at.elapsed() < CHECK_FRESH => {
+            c.set.clone()
+        }
+        Some(c) if c.path == path && c.root == root => {
+            return refuse(format!(
+                "The files of {} were checked {} s before this start, too long ago to pass on; press Run again to check them again. Nothing was started.",
+                words(set),
+                c.at.elapsed().as_secs()
+            ));
+        }
+        _ => {
+            return refuse(format!(
+                "The files of {} were not checked just before this start; press Run again to check them. Nothing was started.",
+                words(set)
+            ));
+        }
     };
     let now = match now {
         Ok(s) => s,
@@ -340,9 +400,10 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
     let (names, left_out) = eligible(&root, &fresh);
     if names.is_empty() {
         return refuse(format!(
-            "None of the {} files of {} is a plain file inside the code folder now (a link, a folder or gone). Nothing was started.",
+            "None of the {} files of {} is a plain file inside the code folder now (a link, a folder, gone or larger than {} bytes). Nothing was started.",
             fresh.len(),
-            words(set)
+            words(set),
+            crate::workspace::DEFAULT_MAX_FILE_BYTES
         ));
     }
     write_list(&dir, &path, &names)
@@ -365,8 +426,9 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
 }
 
 /// The set of a draft now, read against root. Blocking (trust, git, the
-/// content check): the Review runs it in a background job
-/// ([check_job]); [prepare_list] only when no such check was made.
+/// content check): only in the Review's background job ([check_job]);
+/// tests call it directly.
+#[cfg(test)]
 fn fresh_set(
     draft: &Draft,
     ctx: &Ctx,
@@ -382,29 +444,36 @@ fn request(draft: &Draft, ctx: &Ctx, root: &Path) -> guidance::Request {
     guidance::Request::for_project(ctx, 0, project, Some(root.to_path_buf()))
 }
 
-/// How long a background check stays good for the launch that follows it.
-const CHECK_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a background check stays good for the launch that follows it
+/// (a check that waited longer, as across a suspend, is made again).
+pub const CHECK_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
 
-struct Checked {
-    path: PathBuf,
-    root: PathBuf,
-    at: std::time::Instant,
-    set: Result<guidance::SetList, String>,
-}
-
-/// Sets checked in the background, by list path; taken once by the launch.
-static CHECKED: std::sync::Mutex<Vec<Checked>> = std::sync::Mutex::new(Vec::new());
-
-/// The message of a finished [check_job].
+/// The result of a finished [check_job]: the message the Review gets, and
+/// what the draft it launches carries to [prepare_list]
+/// (\`Draft::files_checked\`). Owned by that one draft: no shared state.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FilesChecked {
     /// The list path the check was made for.
     pub path: PathBuf,
+    /// The folder the set was read against (empty when none resolved).
+    pub root: PathBuf,
+    /// When the check ended.
+    pub at: std::time::Instant,
+    /// The set, or why it could not be read.
+    pub set: Result<guidance::SetList, String>,
+}
+
+impl FilesChecked {
+    /// Whether it is too old to launch with ([CHECK_FRESH]).
+    pub fn stale(&self) -> bool {
+        self.at.elapsed() >= CHECK_FRESH
+    }
 }
 
 /// The background check of a file-set draft before its launch:
-/// trust, git and the content check run off the interface thread; the
-/// result waits for the launch under the draft's list path, and the job
-/// answers [FilesChecked]. None for a draft without a file set or list.
+/// trust, git and the content check run off the interface thread; the job
+/// answers [FilesChecked], which the Review puts on the draft it launches.
+/// None for a draft without a file set or list.
 pub fn check_job(
     draft: &Draft,
     ctx: &Ctx,
@@ -416,42 +485,39 @@ pub fn check_job(
         (r, req)
     });
     Some(move || {
-        let (root, result) = match prepared {
+        let (root, set) = match prepared {
             Ok((root, req)) => {
                 let r = guidance::set_now(&req, set);
                 (root, r)
             }
             Err(e) => (PathBuf::new(), Err(e)),
         };
-        let mut all = CHECKED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        all.retain(|c| c.path != path && c.at.elapsed() < CHECK_FRESH);
-        all.push(Checked {
-            path: path.clone(),
+        FilesChecked {
+            path,
             root,
             at: std::time::Instant::now(),
-            set: result,
-        });
-        FilesChecked { path }
+            set,
+        }
     })
 }
 
-/// The background result for this list path and root, when fresh.
-fn take_checked(path: &Path, root: &Path) -> Option<Result<guidance::SetList, String>> {
-    let mut all = CHECKED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let i = all.iter().position(|c| c.path == path)?;
-    let c = all.remove(i);
-    (c.root == root && c.at.elapsed() < CHECK_FRESH).then_some(c.set)
+/// The draft as the Review launches it, with its files checked now on
+/// this thread (tests, which stand in for the Review's background job).
+#[cfg(test)]
+pub fn checked_now(draft: &Draft, ctx: &Ctx) -> Draft {
+    let mut d = with_recipe_list(draft, ctx);
+    if let Some(job) = check_job(&d, ctx) {
+        d.files_checked = Some(Box::new(job()));
+    }
+    d
 }
 
 /// The names that are, now, plain files inside root reached without a
 /// symbolic link: every part a plain name (no `..`, no `.`, not absolute,
 /// not empty), each folder opened with O_NOFOLLOW from the one before, the
-/// last a regular file (opened non-blocking, never read). Returns them in
-/// order and how many were left out.
+/// last a regular file of at most [crate::workspace::DEFAULT_MAX_FILE_BYTES]
+/// (opened non-blocking, never read; type and size from the open file).
+/// Returns them in order and how many were left out.
 pub fn eligible(root: &Path, names: &[Vec<u8>]) -> (Vec<Vec<u8>>, usize) {
     let mut out = Vec::new();
     let mut left_out = 0;
@@ -498,8 +564,12 @@ fn plain_file_under(root: &Path, name: &[u8]) -> bool {
         // nobody else.
         fd = unsafe { OwnedFd::from_raw_fd(next) };
     }
+    // Judged on the open file, not by name: a regular file within the
+    // size limit of the content check (review F1).
     let f = std::fs::File::from(fd);
-    f.metadata().is_ok_and(|m| m.file_type().is_file())
+    f.metadata().is_ok_and(|m| {
+        m.file_type().is_file() && m.len() <= crate::workspace::DEFAULT_MAX_FILE_BYTES
+    })
 }
 
 /// A folder this user owns that nobody else can write to and that is not
@@ -522,31 +592,50 @@ fn owned_private(dir: &Path, m: &std::fs::Metadata) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The lists folder: created 0700 (and its parents), never a symlink, owned
-/// by this user, no access for others; its parent (the tool's cache
-/// folder) must be absolute, this user's, not a link and not writable by
-/// others, so the folder cannot be swapped under the tool. The folders
-/// above the cache folder are not checked.
-fn lists_dir(dir: &Path) -> std::io::Result<()> {
-    if !dir.is_absolute() {
+/// The lists folder (\`<cache>/lists\`), checked the same way for the write
+/// (create: the cache folder and the lists folder are made, 0700, when
+/// missing) and for the startup sweep (nothing is made; Ok(None) when
+/// either is missing). The cache folder must be an absolute path; it is
+/// resolved once (a link to this user's own folder, as home-manager or
+/// stow make, is used as that folder) and the resolved folder must be this
+/// user's and not writable by others, checked before the lists folder is
+/// made in it. The lists folder must be a folder of this user, not a link,
+/// not writable by others (the write also takes away any access of others).
+/// Returns the resolved lists folder. The folders above the cache folder
+/// are not checked.
+fn checked_lists_dir(lists: &Path, create: bool) -> std::io::Result<Option<PathBuf>> {
+    let Some(cache) = lists.parent().filter(|c| c.is_absolute()) else {
         return Err(std::io::Error::other(format!(
-            "the cache folder {} is not an absolute path",
-            dir.display()
+            "the cache folder of {} is not an absolute path",
+            lists.display()
         )));
+    };
+    if create {
+        crate::privfile::create_private_dir(cache)?;
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    if let Some(cache) = dir.parent() {
-        owned_private(cache, &std::fs::symlink_metadata(cache)?)?;
+    let cache = match std::fs::canonicalize(cache) {
+        Ok(c) => c,
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    owned_private(&cache, &std::fs::metadata(&cache)?)?;
+    let dir = cache.join(lists.file_name().unwrap_or_else(|| LISTS.as_ref()));
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
     }
-    let m = std::fs::symlink_metadata(dir)?;
-    owned_private(dir, &m)?;
-    if m.mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let m = match std::fs::symlink_metadata(&dir) {
+        Ok(m) => m,
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    owned_private(&dir, &m)?;
+    if create && m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    Ok(())
+    Ok(Some(dir))
 }
 
 /// An exclusive flock on f without waiting; false when another open file
@@ -569,13 +658,17 @@ fn try_lock(f: &std::fs::File) -> bool {
 /// and skips the empty last piece). Created exclusively, 0600, never
 /// through a symlink, and locked while the guard lives.
 fn write_list(dir: &Path, path: &Path, names: &[Vec<u8>]) -> std::io::Result<ListFile> {
-    lists_dir(dir)?;
+    let resolved = checked_lists_dir(dir, true)?.expect("made when missing");
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the list file has no name"))?;
+    // Opened in the checked folder, not through the path's own folders.
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
+        .open(resolved.join(name))?;
     let lock = f.try_clone()?;
     let guard = ListFile {
         path: path.to_path_buf(),
@@ -615,13 +708,11 @@ fn process_exists(pid: u32) -> bool {
 /// process counts as alive, review F9) and nobody holds the file's lock.
 /// Returns how many were removed.
 pub fn sweep_lists(cache: &Path) -> usize {
-    let dir = cache.join(LISTS);
-    let Ok(m) = std::fs::symlink_metadata(&dir) else {
+    // The checks of the write ([checked_lists_dir]), without making
+    // anything.
+    let Ok(Some(dir)) = checked_lists_dir(&cache.join(LISTS), false) else {
         return 0;
     };
-    if owned_private(&dir, &m).is_err() {
-        return 0;
-    }
     // SAFETY: geteuid has no failure mode.
     let me = unsafe { libc::geteuid() };
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -763,7 +854,7 @@ mod tests {
             set.left_out
         );
         d.recipe_files = Some(crate::app::draft::RecipeFiles::of(&set));
-        let (plan, _) = crate::app::launch::prepare(&d, &ctx).unwrap();
+        let (plan, _) = crate::app::launch::prepare(&checked_now(&d, &ctx), &ctx).unwrap();
         let list = plan.list.as_ref().unwrap();
         assert_eq!(std::fs::read(&list.path).unwrap(), b"a.js\nc.js\n");
         assert_eq!(list.left_out, 0);
@@ -794,7 +885,7 @@ mod tests {
             &ctx,
         );
         // The fresh listing, made while link.js was a plain file.
-        check_job(&d, &ctx).unwrap()();
+        let d = checked_now(&d, &ctx);
         make_link(&fx, "link.js");
         let (plan, _) = crate::app::launch::prepare(&d, &ctx).unwrap();
         let list = plan.list.as_ref().unwrap();
@@ -817,7 +908,7 @@ mod tests {
         app.wait_jobs();
         std::fs::remove_file(fx.repo.join("link.js")).unwrap();
         std::fs::write(fx.repo.join("link.js"), "l\n").unwrap();
-        check_job(&d, &app.ctx).unwrap()();
+        let d = checked_now(&d, &app.ctx);
         make_link(&fx, "link.js");
         app.launch(d);
         let note = app.note().map(|n| n.text.clone()).unwrap_or_default();
@@ -825,6 +916,93 @@ mod tests {
             note.contains("Left out of the list: 1 file (0 as the review showed, 1 no longer"),
             "{note}"
         );
+    }
+
+    // Review F1: a file that grew past the size limit after the listing
+    // (here after the Review's background check) is left out at the write
+    // and counted, judged on the open file; with nothing else left the
+    // launch is refused.
+    #[test]
+    fn a_file_that_grew_past_the_limit_before_the_write_is_left_out() {
+        if crate::gitfacts::testgit::git_or_skip(
+            "a_file_that_grew_past_the_limit_before_the_write_is_left_out",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let grow = |p: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_len(crate::workspace::DEFAULT_MAX_FILE_BYTES + 1)
+                .unwrap();
+        };
+        let (fx, ctx) = fixture();
+        change(&fx.repo);
+        let d = with_recipe_list(
+            &check_draft(
+                recipe_ids::CHECK_UNCOMMITTED,
+                FileSet::Uncommitted,
+                &[b"a.js", b"c.js"],
+            ),
+            &ctx,
+        );
+        let d = checked_now(&d, &ctx);
+        grow(&fx.repo.join("a.js"));
+        let (plan, _) = crate::app::launch::prepare(&d, &ctx).unwrap();
+        let list = plan.list.as_ref().unwrap();
+        assert_eq!(std::fs::read(&list.path).unwrap(), b"c.js\n");
+        assert_eq!(list.left_out, 1);
+        drop(plan);
+
+        let d = with_recipe_list(
+            &check_draft(
+                recipe_ids::CHECK_UNCOMMITTED,
+                FileSet::Uncommitted,
+                &[b"a.js", b"c.js"],
+            ),
+            &ctx,
+        );
+        std::fs::write(fx.repo.join("a.js"), "a3\n").unwrap();
+        let d = checked_now(&d, &ctx);
+        grow(&fx.repo.join("a.js"));
+        grow(&fx.repo.join("c.js"));
+        let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
+    }
+
+    // Review F10: a failed untracked probe does not drop the staged set
+    // that was read; the set that needs it (uncommitted) is refused with
+    // the probe's own reason at the launch.
+    #[test]
+    fn a_failed_untracked_probe_keeps_the_staged_set() {
+        if crate::gitfacts::testgit::git_or_skip("a_failed_untracked_probe_keeps_the_staged_set")
+            .is_none()
+        {
+            return;
+        }
+        let (fx, ctx) = fixture();
+        change(&fx.repo);
+        crate::gitfacts::tests::fail_untracked(true);
+        std::fs::write(fx.repo.join("s.js"), "s\n").unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["add", "s.js"])
+            .current_dir(&fx.repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let d = check_draft(recipe_ids::CHECK_STAGED, FileSet::Staged, &[]);
+        let root = list_root(&d, &ctx).unwrap();
+        let staged = fresh_set(&d, &ctx, &root, FileSet::Staged);
+        let all = fresh_set(&d, &ctx, &root, FileSet::Uncommitted);
+        crate::gitfacts::tests::fail_untracked(false);
+        let staged = staged.unwrap();
+        assert_eq!(staged.files, vec![PathBuf::from("s.js")]);
+        let e = all.unwrap_err();
+        assert!(e.contains("ls-files"), "{e}");
     }
 
     // A comment path the user chose, even inside the cache folder, is
@@ -849,7 +1027,7 @@ mod tests {
         );
         d.values
             .insert("comment-out".into(), mine.display().to_string());
-        let (plan, _) = crate::app::launch::prepare(&d, &ctx).unwrap();
+        let (plan, _) = crate::app::launch::prepare(&checked_now(&d, &ctx), &ctx).unwrap();
         drop(plan);
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine\n");
     }
@@ -873,7 +1051,7 @@ mod tests {
             FileSet::Uncommitted,
             &[b"a.js", b"c.js"],
         );
-        let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
+        let e = crate::app::launch::prepare(&checked_now(&d, &ctx), &ctx).unwrap_err();
         assert!(e.to_string().contains("written by other users"), "{e}");
     }
 
@@ -953,6 +1131,193 @@ mod tests {
         let lists = fx.root.join("cache").join(LISTS);
         let n = std::fs::read_dir(&lists).map_or(0, |d| d.count());
         assert_eq!(n, 0);
+    }
+
+    // Review F8 / GLM F12: the launch takes the check carried with its
+    // draft; with none, or one too old, it lists nothing on the interface
+    // thread and says to press Run again. A result that reaches the Review
+    // too old (the message waited, as across a suspend) is asked for again
+    // in the background, and the fresh one launches.
+    #[test]
+    fn a_missing_or_stale_check_is_never_made_on_the_interface_thread() {
+        if crate::gitfacts::testgit::git_or_skip(
+            "a_missing_or_stale_check_is_never_made_on_the_interface_thread",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let (fx, ctx) = fixture();
+        change(&fx.repo);
+        let d = with_recipe_list(
+            &check_draft(
+                recipe_ids::CHECK_UNCOMMITTED,
+                FileSet::Uncommitted,
+                &[b"a.js", b"c.js"],
+            ),
+            &ctx,
+        );
+        let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
+        assert!(e.to_string().contains("press Run again"), "{e}");
+        let old = std::time::Instant::now()
+            .checked_sub(CHECK_FRESH * 2)
+            .unwrap();
+        let mut stale = checked_now(&d, &ctx);
+        stale.files_checked.as_mut().unwrap().at = old;
+        let e = crate::app::launch::prepare(&stale, &ctx).unwrap_err();
+        assert!(e.to_string().contains("too long ago"), "{e}");
+        assert!(crate::app::launch::prepare(&checked_now(&d, &ctx), &ctx).is_ok());
+
+        let path = PathBuf::from(d.values.get("files-from").unwrap());
+        let mut app =
+            crate::app::App::new(ctx, Box::new(crate::app::screens::home::HomeScreen::new()));
+        app.wait_jobs();
+        let r = crate::app::screens::review::ReviewScreen::new(d, &app.ctx);
+        app.push(Box::new(r));
+        app.wait_jobs();
+        crate::app::recipe_tests::render(&mut app, 200, 50);
+        use crossterm::event::KeyCode;
+        key(&mut app, KeyCode::Right);
+        key(&mut app, KeyCode::Enter);
+        let jobs = app.running_jobs;
+        let top = app.stack.last().unwrap().id;
+        app.deliver(crate::app::Envelope::Msg(
+            top,
+            Box::new(FilesChecked {
+                path,
+                root: PathBuf::new(),
+                at: old,
+                set: Err("old".into()),
+            }),
+        ));
+        assert_eq!(
+            app.running_jobs,
+            jobs + 1,
+            "checked again in the background"
+        );
+        assert_eq!(app.titles(), vec!["Home", "Review"]);
+        app.wait_jobs();
+        assert_eq!(app.titles(), vec!["Home", "Run"], "{:?}", app.note());
+        app.wait_jobs();
+        let log = std::fs::read_to_string(fx.root.join("bin/log")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+    }
+
+    // Review F9: generated comment names never collide between projects
+    // (two ids that clean to the same text) or runs, and a file that
+    // exists at such a name is never removed: the launch is refused.
+    #[test]
+    fn generated_comment_names_are_unique_and_never_removed() {
+        let cache = Path::new("/c");
+        let (a, b) = (comment_path(cache, "a/b"), comment_path(cache, "a-b"));
+        assert_ne!(a, b);
+        assert_ne!(a, comment_path(cache, "a/b"));
+        assert_eq!(a.parent(), Some(cache));
+        if crate::gitfacts::testgit::git_or_skip(
+            "generated_comment_names_are_unique_and_never_removed",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let (fx, ctx) = fixture();
+        change(&fx.repo);
+        let mut d = check_draft(
+            recipe_ids::CHECK_UNCOMMITTED,
+            FileSet::Uncommitted,
+            &[b"a.js", b"c.js"],
+        );
+        d.values.insert("comment-out".into(), String::new());
+        let d = checked_now(&d, &ctx);
+        let p = PathBuf::from(d.values.get("comment-out").unwrap());
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "someone's\n").unwrap();
+        let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
+        assert!(e.to_string().contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "someone's\n");
+    }
+
+    // Review F9 and GLM F8: the startup sweep checks the cache folder as
+    // the write does (absolute; resolved once, so a link to this user's
+    // own folder works for both; the folder this user's and not writable
+    // by others; the lists folder not a link), and touches nothing
+    // otherwise.
+    #[test]
+    fn the_sweep_and_the_write_check_the_cache_folder_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let dead = {
+            let mut c = std::process::Command::new("true").spawn().unwrap();
+            let id = c.id();
+            c.wait().unwrap();
+            id
+        };
+        let real = base.join("real-cache");
+        let lists = real.join(LISTS);
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let left = |n: u128| {
+            let p = lists.join(list_file_name("check-staged", dead, n, 0));
+            std::fs::write(&p, "a.js\n").unwrap();
+            p
+        };
+        // A link to this user's own folder: the write and the sweep work.
+        let link = base.join("cache-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mine = link
+            .join(LISTS)
+            .join(list_file_name("check-staged", std::process::id(), 9, 0));
+        let guard = write_list(&link.join(LISTS), &mine, &[b"a.js".to_vec()]).unwrap();
+        let p = left(1);
+        assert_eq!(sweep_lists(&link), 1);
+        assert!(!p.exists() && mine.exists());
+        drop(guard);
+        // Relative: nothing is touched.
+        let p = left(2);
+        assert_eq!(sweep_lists(Path::new("real-cache")), 0);
+        // A cache folder others can write: nothing is touched.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(sweep_lists(&link), 0);
+        assert_eq!(sweep_lists(&real), 0);
+        assert!(p.exists());
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A lists folder that is a link: nothing is touched.
+        let other = base.join("other-lists");
+        std::fs::rename(&lists, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &lists).unwrap();
+        assert_eq!(sweep_lists(&real), 0);
+        assert!(other.join(p.file_name().unwrap()).exists());
+    }
+
+    // Review F11: a name is left out for its edges only when deepsec's
+    // `line.trim()` would change it: exactly the ECMAScript WhiteSpace and
+    // LineTerminator characters (the set node's trim removes, checked
+    // over every code point). U+0085, U+180E and U+200B stay; U+FEFF goes.
+    #[test]
+    fn edge_characters_follow_javascript_trim() {
+        const JS_TRIM: [u32; 25] = [
+            0x9, 0xa, 0xb, 0xc, 0xd, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+            0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+            0xfeff,
+        ];
+        for c in (0..=0x10ffffu32).filter_map(char::from_u32) {
+            for name in [format!("{c}a.js"), format!("a.js{c}")] {
+                let unfit = crate::deepsec::list_line_unfit(name.as_bytes());
+                let trimmed = JS_TRIM.contains(&(c as u32));
+                let expected = if c == '\n' {
+                    Some(crate::deepsec::Unfit::LineBreak)
+                } else if trimmed {
+                    Some(crate::deepsec::Unfit::EdgeSpace)
+                } else if c == '\\' {
+                    Some(crate::deepsec::Unfit::Backslash)
+                } else {
+                    None
+                };
+                assert_eq!(unfit, expected, "U+{:04X} in {name:?}", c as u32);
+            }
+        }
+        let (kept, out) = fit_names(["\u{85}a.js".as_bytes(), "a.js\u{feff}".as_bytes()]);
+        assert_eq!((kept, out), (vec!["\u{85}a.js".as_bytes().to_vec()], 1));
     }
 
     // The sweep keeps the list of a live process whatever its name, and a

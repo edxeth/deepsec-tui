@@ -1248,8 +1248,22 @@ impl Screen for ReviewScreen {
                 return match self.checking.take() {
                     Some(d)
                         if d.values.get("files-from").map(std::path::PathBuf::from)
-                            == Some(done.path) =>
+                            == Some(done.path.clone()) =>
                     {
+                        // Too old to pass on (the message waited, as
+                        // across a suspend): check again in the
+                        // background; the Review keeps saying "checking
+                        // the files" (review F8).
+                        if done.stale()
+                            && let Some(job) = launch::list::check_job(&d, ctx)
+                        {
+                            self.checking = Some(d);
+                            return Action::spawn(move |r| {
+                                r.send(job());
+                            });
+                        }
+                        let mut d = d;
+                        d.files_checked = Some(done);
                         Action::Launch(Box::new(d))
                     }
                     _ => Action::None,

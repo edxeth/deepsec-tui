@@ -16,6 +16,37 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// Makes the untracked probe of readings on this thread fail (as an
+    /// output over the cap would), for tests of what the other sets keep.
+    static FAIL_UNTRACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the untracked probe fails on this thread ([FAIL_UNTRACKED]).
+pub(crate) fn untracked_fails() -> bool {
+    FAIL_UNTRACKED.with(std::cell::Cell::get)
+}
+
+/// Set [FAIL_UNTRACKED] for this thread.
+pub(crate) fn fail_untracked(on: bool) {
+    FAIL_UNTRACKED.with(|c| c.set(on));
+}
+
+thread_local! {
+    /// Called by a reading at its end, before the refs are read again.
+    static LATE_READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The hook of [LATE_READ] (a no-op when none is set).
+pub(super) fn late_read() {
+    LATE_READ.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
+
 /// The hook of [MID_READ] (a no-op when none is set).
 pub(super) fn mid_read() {
     MID_READ.with(|h| {
@@ -330,10 +361,17 @@ fn no_upstream_no_remote_no_origin_head() {
     fx.commit_all(&r, "base");
     write(&r.join("b.txt"), "b\n");
     let f = fx.reader().read(&r);
+    // Review F10: no remote at all is told apart from a branch without an
+    // upstream and from a remote that is not origin.
+    assert_eq!(f.upstream, Err(NotAvailable::NoRemote));
+    assert_eq!(f.default_branch, Err(NotAvailable::NoRemote));
+    assert_eq!(f.since_default_base, Err(NotAvailable::NoRemote));
+    assert_eq!(names(set(&f.untracked)), ["b.txt"]);
+    fx.git(&r, &["remote", "add", "fork", "/nonexistent/fork.git"]);
+    let f = fx.reader().read(&r);
     assert_eq!(f.upstream, Err(NotAvailable::NoUpstream));
     assert_eq!(f.default_branch, Err(NotAvailable::NoOrigin));
-    assert_eq!(f.since_default_base, Err(NotAvailable::NoOrigin));
-    assert_eq!(names(set(&f.untracked)), ["b.txt"]);
+    fx.git(&r, &["remote", "remove", "fork"]);
 
     fx.git(
         &r,
@@ -852,32 +890,180 @@ fn a_repository_changing_during_the_reading() {
     assert!(f.repo.is_ok());
 }
 
-// Git must read the repository the trust binding names: another
-// git folder than the bound one is refused; a linked work tree reads with
-// the main git folder as its common folder, as bound.
+fn part_of(f: &Fact<Repo>) -> Option<&'static str> {
+    match f {
+        Err(NotAvailable::NotTheTrustedRepository { part, .. }) => Some(part),
+        _ => None,
+    }
+}
+
+// Review F3: git must read the repository of the saved grant, compared
+// with what git reports (work tree, git folder, shared git folder), not
+// with a fresh look at the folder; a repository replaced after the grant,
+// or during the reading, is refused and the message names the part.
 #[test]
-fn git_reads_only_the_bound_repository() {
-    let Some(fx) = Fx::new_or_skip("git_reads_only_the_bound_repository") else {
+fn git_reads_only_the_granted_repository() {
+    let Some(fx) = Fx::new_or_skip("git_reads_only_the_granted_repository") else {
         return;
     };
     let r = fx.repo("r");
     fx.commit_all(&r, "base");
-    let repo = fx.reader().read(&r).repo.unwrap();
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&r).unwrap());
+    let f = fx.reader().read_granted(&grant);
+    let repo = f.repo.unwrap();
     assert_eq!(repo.common_dir, repo.git_dir);
+    assert_eq!(same_as_granted(&r, &repo, grant.repo.as_ref()), Ok(()));
     let other = Repo {
         git_dir: fx.base().join("elsewhere.git"),
         ..repo.clone()
     };
-    assert!(matches!(
-        same_as_bound(&r, &other),
-        Err(NotAvailable::NotTheTrustedRepository { .. })
-    ));
-    assert_eq!(same_as_bound(&r, &repo), Ok(()));
-    fx.git(&r, &["worktree", "add", "-q", "../wt"]);
-    let f = fx.reader().read(&fx.base().join("wt"));
-    let wt = f.repo.unwrap();
-    assert_eq!(wt.common_dir, r.join(".git"));
+    assert_eq!(
+        part_of(&same_as_granted(&r, &other, grant.repo.as_ref()).map(|_| repo.clone())),
+        Some("git folder")
+    );
+    let moved = Repo {
+        prefix: PathBuf::from("sub"),
+        ..repo.clone()
+    };
+    assert_eq!(
+        part_of(&same_as_granted(&r, &moved, grant.repo.as_ref()).map(|_| repo.clone())),
+        Some("work tree")
+    );
+
+    // Replaced after the grant: refused before git runs.
+    std::fs::rename(r.join(".git"), fx.base().join("old.git")).unwrap();
+    fx.git(&r, &["init", "-q"]);
+    fx.commit_all(&r, "other");
+    let f = fx.reader().read_granted(&grant);
+    assert_eq!(part_of(&f.repo), Some("git folder"), "{:?}", f.repo);
+    assert!(f.head.is_err());
+    assert!(
+        f.repo.unwrap_err().to_string().contains("was replaced"),
+        "same path, another folder"
+    );
+
+    // Replaced during the reading: the retry refuses; the facts of the
+    // replacement are never returned.
+    let s = fx.repo("s");
+    fx.commit_all(&s, "base");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&s).unwrap());
+    let (s2, base) = (s.clone(), fx.base());
+    let mut swap = Some(move || {
+        std::fs::rename(s2.join(".git"), base.join("s-old.git")).unwrap();
+        let ok = Command::new(runner::find_git(Some(&path_env())).unwrap())
+            .args(["init", "-q"])
+            .current_dir(&s2)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    });
+    MID_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            if let Some(f) = swap.take() {
+                f();
+            }
+        }))
+    });
+    let f = fx.reader().read_granted(&grant);
+    MID_READ.with(|h| *h.borrow_mut() = None);
+    assert_eq!(part_of(&f.repo), Some("git folder"), "{:?}", f.repo);
+    assert!(f.staged.is_err() && f.head.is_err());
+
+    // A linked work tree reads with the main git folder as its shared
+    // folder, as granted; another shared folder is named as such.
+    let m = fx.repo("m");
+    fx.commit_all(&m, "base");
+    fx.git(&m, &["worktree", "add", "-q", "../wt"]);
+    let wt = fx.base().join("wt");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&wt).unwrap());
+    let f = fx.reader().read_granted(&grant);
+    let wt_repo = f.repo.unwrap();
+    assert_eq!(wt_repo.common_dir, m.join(".git"));
     assert!(f.head.is_ok(), "{:?}", f.head);
+    let mut other_common = grant.repo.clone().unwrap();
+    other_common.common.as_mut().unwrap().ino += 1;
+    assert_eq!(
+        part_of(&same_as_granted(&wt, &wt_repo, Some(&other_common)).map(|_| wt_repo.clone())),
+        Some("shared git folder")
+    );
+}
+
+/// Run hook once on the next reading's [LATE_READ] point.
+fn once_late(hook: impl FnOnce() + 'static) {
+    let mut once = Some(hook);
+    LATE_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            if let Some(f) = once.take() {
+                f();
+            }
+        }))
+    });
+}
+
+// Review F7 and GLM F10: the consistency check covers what the facts come
+// from through any ref backend: HEAD moved in a reftable repository (no
+// watched file changes) and an upstream ref moved by a fetch are seen, and
+// the facts are read again, never a mix of two moments.
+#[test]
+fn ref_changes_in_any_backend_are_seen() {
+    let Some(fx) = Fx::new_or_skip("ref_changes_in_any_backend_are_seen") else {
+        return;
+    };
+    let r = fx.base().join("rt");
+    std::fs::create_dir_all(&r).unwrap();
+    fx.git(&r, &["init", "-q", "--ref-format=reftable"]);
+    write(&r.join("a.txt"), "a\n");
+    fx.commit_all(&r, "one");
+    fx.commit_all(&r, "two");
+    assert!(
+        r.join(".git/reftable").is_dir(),
+        "the fixture uses reftable"
+    );
+    let one = String::from_utf8(fx.git(&r, &["rev-parse", "HEAD~1"])).unwrap();
+    let git = runner::find_git(Some(&path_env())).unwrap();
+    let (r2, home) = (r.clone(), fx.home.clone());
+    let move_ref = move |dir: PathBuf, refname: &'static str, to: String| {
+        let ok = Command::new(&git)
+            .args(["update-ref", refname, to.trim()])
+            .current_dir(&dir)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    };
+    let mv = move_ref.clone();
+    let one2 = one.clone();
+    once_late(move || mv(r2, "refs/heads/main", one2));
+    let f = fx.reader().read(&r);
+    LATE_READ.with(|h| *h.borrow_mut() = None);
+    match &f.head {
+        Ok(Head::Branch { oid, .. }) => assert_eq!(oid, one.trim(), "the state after the change"),
+        other => panic!("{other:?}"),
+    }
+
+    let (_origin, w) = origin_and_clone(&fx);
+    write(&w.join("b.txt"), "b\n");
+    fx.commit_all(&w, "ahead");
+    let head = String::from_utf8(fx.git(&w, &["rev-parse", "HEAD"])).unwrap();
+    let w2 = w.clone();
+    once_late(move || move_ref(w2, "refs/remotes/origin/main", head));
+    let f = fx.reader().read(&w);
+    LATE_READ.with(|h| *h.borrow_mut() = None);
+    let up = f.upstream.as_ref().unwrap();
+    assert_eq!(
+        up.counts,
+        Ok(AheadBehind {
+            ahead: 0,
+            behind: 0
+        }),
+        "{up:?}"
+    );
+    assert_eq!(names(set(&f.ahead_of_upstream)), Vec::<String>::new());
 }
 
 /// Every file under dir with a hash of its bytes, its length and its
@@ -888,16 +1074,22 @@ fn snapshot_bytes(dir: &Path) -> Vec<(PathBuf, u64, u64, SystemTime)> {
         .into_iter()
         .map(|(p, len, at)| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            std::fs::read(&p).unwrap_or_default().hash(&mut h);
+            // An unreadable fixture file fails the test; an empty fallback
+            // would hide a change.
+            std::fs::read(&p)
+                .unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+                .hash(&mut h);
             (p, h.finish(), len, at)
         })
         .collect()
 }
 
 // A full reading of a repository with a split index,
-// an untracked cache and an fsmonitor setting leaves every file under .git
-// byte-identical, with the same times; the facts that need the index say
-// why they are not available, the others are read.
+// an untracked cache and an fsmonitor setting, an upstream and a default
+// branch to compare with (review F6: the history comparison opened the
+// index too), leaves every file under .git byte-identical, with the same
+// times; the facts that need the index say why they are not available,
+// the others are read.
 #[test]
 fn split_index_and_caches_leave_the_git_folder_byte_identical() {
     let Some(fx) = Fx::new_or_skip("split_index_and_caches_leave_the_git_folder_byte_identical")
@@ -905,10 +1097,13 @@ fn split_index_and_caches_leave_the_git_folder_byte_identical() {
         return;
     };
     let m = Markers::new(&fx.base());
-    let r = fx.repo("r");
+    let (_origin, r) = origin_and_clone(&fx);
     write(&r.join("a.txt"), "a\n");
     write(&r.join("b.txt"), "b\n");
     fx.commit_all(&r, "base");
+    fx.git(&r, &["push", "-q", "origin", "main"]);
+    write(&r.join("ahead.txt"), "ahead\n");
+    fx.commit_all(&r, "ahead");
     write(&r.join("a.txt"), "changed\n");
     write(&r.join("s.txt"), "staged\n");
     fx.git(&r, &["add", "s.txt"]);
@@ -942,10 +1137,29 @@ fn split_index_and_caches_leave_the_git_folder_byte_identical() {
     let changed: Vec<_> = after.iter().filter(|e| !before.contains(e)).collect();
     assert!(changed.is_empty(), "the git folder changed: {changed:?}");
     assert_eq!(after.len(), before.len(), "files appeared or went away");
-    for fact in [&f.staged, &f.unstaged, &f.untracked] {
+    for fact in [
+        &f.staged,
+        &f.unstaged,
+        &f.untracked,
+        &f.ahead_of_upstream,
+        &f.since_default_base,
+    ] {
         assert_eq!(fact.as_ref().err(), Some(&NotAvailable::SplitIndex));
     }
     assert!(matches!(f.head, Ok(Head::Branch { .. })), "{:?}", f.head);
+    // The comparisons that need no index are read: refs, merge bases and
+    // counts.
+    for t in [&f.upstream, &f.default_branch] {
+        let t = t.as_ref().unwrap();
+        assert!(t.merge_base.is_ok(), "{:?}", t.merge_base);
+        assert_eq!(
+            *t.counts.as_ref().unwrap(),
+            AheadBehind {
+                ahead: 1,
+                behind: 0
+            }
+        );
+    }
 }
 
 /// Every file under dir with its length and modification time.

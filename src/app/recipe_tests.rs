@@ -184,7 +184,7 @@ fn a_check_passes_its_exact_list_and_removes_it_after_the_run() {
         FileSet::Uncommitted,
         &[b"a.js", b"c.js"],
     );
-    let o = app.launch(d);
+    let o = app.launch(launch::list::checked_now(&d, &app.ctx));
     assert!(matches!(o, Outcome::Continue), "{o:?}");
     assert_eq!(app.titles(), vec!["Home", "Run"], "{:?}", app.note());
     app.wait_jobs();
@@ -222,7 +222,7 @@ fn a_failed_start_removes_the_list() {
         FileSet::Uncommitted,
         &[b"a.js", b"c.js"],
     );
-    app.launch(d);
+    app.launch(launch::list::checked_now(&d, &app.ctx));
     app.wait_jobs();
     app.tick();
     assert!(
@@ -245,7 +245,7 @@ fn the_plan_owns_the_list_file() {
         FileSet::Uncommitted,
         &[b"a.js", b"c.js"],
     );
-    let (plan, _) = launch::prepare(&d, &ctx).unwrap();
+    let (plan, _) = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap();
     let path = plan.list.as_ref().unwrap().path.clone();
     assert_eq!(std::fs::read(&path).unwrap(), b"a.js\nc.js\n");
     drop(plan);
@@ -298,7 +298,7 @@ fn a_set_that_changed_since_the_review_is_refused_with_counts() {
     std::fs::write(fx.repo.join("b.js"), "b2\n").unwrap();
     std::fs::write(fx.repo.join("d.js"), "d\n").unwrap();
     std::fs::remove_file(fx.repo.join("c.js")).unwrap();
-    match launch::prepare(&d, &ctx) {
+    match launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx) {
         Err(LaunchError::FilesChanged { added, gone, files }) => {
             assert_eq!((added, gone), (2, 1));
             assert_eq!(
@@ -314,7 +314,7 @@ fn a_set_that_changed_since_the_review_is_refused_with_counts() {
     app.wait_jobs();
     let before = render(&mut app, 120, 36).join("\n");
     assert!(before.contains("2 to read"), "{before}");
-    app.launch(d);
+    app.launch(launch::list::checked_now(&d, &app.ctx));
     let note = app.note().unwrap().text.clone();
     assert!(note.contains("2 files added, 1 file gone"), "{note}");
     assert_eq!(app.titles().last().unwrap(), "Review");
@@ -329,7 +329,7 @@ fn a_set_that_changed_since_the_review_is_refused_with_counts() {
 fn an_empty_incomplete_or_unreadable_set_is_refused() {
     let (fx, ctx) = fixture();
     let d = check_draft(recipe_ids::CHECK_UNCOMMITTED, FileSet::Uncommitted, &[]);
-    let e = launch::prepare(&d, &ctx).unwrap_err();
+    let e = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap_err();
     assert!(
         e.to_string()
             .contains("nothing to check in your uncommitted changes"),
@@ -338,10 +338,10 @@ fn an_empty_incomplete_or_unreadable_set_is_refused() {
     for i in 0..5001 {
         std::fs::write(fx.repo.join(format!("n{i}.js")), "x").unwrap();
     }
-    let e = launch::prepare(&d, &ctx).unwrap_err();
+    let e = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap_err();
     assert!(e.to_string().contains("git listed only part"), "{e}");
     super::guidance::set_trust(&fx.root.join("config"), &fx.repo, false).unwrap();
-    let e = launch::prepare(&d, &ctx).unwrap_err();
+    let e = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap_err();
     assert!(e.to_string().contains("git hints are off"), "{e}");
     assert!(lists_in(&ctx).is_empty());
 }
@@ -355,7 +355,7 @@ fn a_name_with_a_newline_is_left_out_and_counted() {
     std::fs::write(fx.repo.join("bad\nname.js"), "x").unwrap();
     let names: [&[u8]; 3] = [b"a.js", b"bad\nname.js", b"c.js"];
     let d = check_draft(recipe_ids::CHECK_UNCOMMITTED, FileSet::Uncommitted, &names);
-    let (plan, _) = launch::prepare(&d, &ctx).unwrap();
+    let (plan, _) = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap();
     let path = plan.list.as_ref().unwrap().path.clone();
     assert_eq!(std::fs::read(&path).unwrap(), b"a.js\nc.js\n");
     drop(plan);
@@ -628,9 +628,9 @@ fn context_line(app: &mut App) -> String {
 }
 
 // The pull-request comment asked for without a path goes to the cache
-// folder: the Review shows that path, an old comment there is removed
-// before the run, and the run view's end state names the written file or
-// says none was written. (The check-uncommitted set stands in for the
+// folder under a name new for the run (review F9: no file of another run
+// or project is shared or removed): the Review shows that path, and the
+// run view's end state names the written file or says none was written. (The check-uncommitted set stands in for the
 // branch set, which needs an origin; the comment rule does not depend on
 // the set.)
 #[test]
@@ -641,15 +641,25 @@ fn the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end() {
         if write {
             std::fs::write(fx.root.join("bin/write-comment"), "").unwrap();
         }
-        let comment = fx.root.join("cache/pr-comment-web-store.md");
-        std::fs::create_dir_all(comment.parent().unwrap()).unwrap();
-        std::fs::write(&comment, "old comment\n").unwrap();
         let mut d = check_draft(
             recipe_ids::CHECK_UNCOMMITTED,
             FileSet::Uncommitted,
             &[b"a.js", b"c.js"],
         );
         d.values.insert("comment-out".into(), String::new());
+        // The draft as the Review makes it: the comment path is chosen once.
+        let d = launch::with_recipe_list(&d, &ctx);
+        let comment = PathBuf::from(d.values.get("comment-out").unwrap());
+        assert_eq!(comment.parent(), Some(fx.root.join("cache").as_path()));
+        assert!(
+            comment
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("pr-comment-web-store."),
+            "{comment:?}"
+        );
         let mut app = home(ctx);
         let r = super::screens::review::ReviewScreen::new(d.clone(), &app.ctx);
         app.push(Box::new(r));
@@ -658,7 +668,7 @@ fn the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end() {
         assert!(s.contains("--comment-out"), "{s}");
         assert!(s.contains(&comment.display().to_string()), "{s}");
         assert!(!s.contains("fix the settings first"), "{s}");
-        app.launch(d);
+        app.launch(launch::list::checked_now(&d, &app.ctx));
         app.wait_jobs();
         assert_eq!(app.titles(), vec!["Home", "Run"], "{:?}", app.note());
         let line = context_line(&mut app);
@@ -669,7 +679,7 @@ fn the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end() {
                 "{line}"
             );
         } else {
-            assert!(!comment.exists(), "the old comment was not removed");
+            assert!(!comment.exists(), "no comment was written");
             assert!(
                 line.contains("No pull-request comment was written"),
                 "{line}"

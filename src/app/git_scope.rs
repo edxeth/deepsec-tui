@@ -164,11 +164,21 @@ fn config(dir: &Path, args: &[&str]) -> Result<Vec<String>, ()> {
     }
 }
 
+/// Why the hooks folder gave no inventory.
+enum HooksUnknown {
+    /// git could not say where the hooks are (failed, timed out, too much).
+    NoAnswer,
+    /// The folder exists but cannot be listed (or an entry cannot be read):
+    /// git can still run a hook it knows by name there.
+    Unlistable(PathBuf, std::io::Error),
+}
+
 /// Git hooks that may run when deepsec commits, rebases and pushes: every
 /// executable file in git's hooks folder (core.hooksPath when set) except
-/// the `.sample` files git installs. Sorted names. None when git cannot
-/// say where its hooks are (the caller refuses).
-fn active_hooks(data: &Path) -> Option<(PathBuf, Vec<String>)> {
+/// the `.sample` files git installs. Sorted names; none when the folder
+/// does not exist. An error when git cannot say where its hooks are or the
+/// folder cannot be listed in full (the caller refuses).
+fn active_hooks(data: &Path) -> Result<(PathBuf, Vec<String>), HooksUnknown> {
     let dir = git(data, &["rev-parse", "--git-path", "hooks"])
         .filter(|o| o.code == Some(0))
         .map(|o| {
@@ -176,18 +186,41 @@ fn active_hooks(data: &Path) -> Option<(PathBuf, Vec<String>)> {
                 .trim_end_matches(['\n', '\r'])
                 .to_string();
             data.join(p)
-        })?;
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(Result::ok)
-                .filter(|e| crate::app::ctx::is_executable(&e.path()))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !n.ends_with(".sample"))
-                .collect()
         })
-        .unwrap_or_default();
+        .ok_or(HooksUnknown::NoAnswer)?;
+    let unlistable = |e| HooksUnknown::Unlistable(dir.clone(), e);
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((dir, Vec::new())),
+        Err(e) => return Err(unlistable(e)),
+    };
+    let mut names = Vec::new();
+    for e in rd {
+        let e = e.map_err(unlistable)?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".sample") && crate::app::ctx::is_executable(&e.path()) {
+            names.push(name);
+        }
+    }
     names.sort();
-    Some((dir, names))
+    Ok((dir, names))
+}
+
+/// The `<name>`s of config keys `<section>.<name>.<var>` that match
+/// pattern (key names only, every scope), sorted, without repeats.
+fn config_names(data: &Path, pattern: &str) -> Result<Vec<String>, ()> {
+    let keys = config(data, &["--name-only", "--get-regexp", pattern])?;
+    let mut names: Vec<String> = keys
+        .iter()
+        .filter_map(|k| {
+            let (_, rest) = k.split_once('.')?;
+            let (name, _) = rest.rsplit_once('.')?;
+            Some(name.to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// The git settings of the data repository that widen or change deepsec's
@@ -207,7 +240,21 @@ fn active_hooks(data: &Path) -> Option<(PathBuf, Vec<String>)> {
 ///   their own remotes. Refused. Fix: `git config push.recurseSubmodules
 ///   no`.
 /// - hooks (core.hooksPath or .git/hooks): any program can run on commit,
-///   rebase and push. Refused. Fix: remove them or their execute bit.
+///   rebase and push. Refused. Fix: remove them or their execute bit. A
+///   hooks folder that exists but cannot be listed: refused (git runs a
+///   hook it finds by name).
+/// - configured hooks (`hook.<name>.command` with `.event`, any scope; not
+///   in the hooks folder): refused. Fix: `git config --remove-section
+///   hook.<name>`.
+/// - core.fsmonitor naming a program (not true or false): git add runs it.
+///   Refused.
+/// - remote.origin.receivepack or remote.origin.uploadpack: the program
+///   git runs for push and pull (locally for a local remote). Refused.
+/// - commit.gpgSign or push.gpgSign (git runs the signing program),
+///   core.sshCommand (run to reach origin over ssh), filter drivers with a
+///   clean or process command (git add runs them for files whose
+///   attributes name them), http.proxy and remote.origin.proxy (the push
+///   goes through them): shown.
 /// - remote.origin.push refspecs and remote.pushDefault: shown. git does not
 ///   use them here, because deepsec names the remote (origin) and the
 ///   refspec (HEAD:<branch>) on the command line.
@@ -266,14 +313,65 @@ pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, S
             "turn off pushing submodules first".into(),
         ));
     }
-    let Some((hooks_dir, hooks)) = active_hooks(data) else {
+    let configured = config_names(data, r"^hook\.").map_err(|()| unreadable("hook.*"))?;
+    if !configured.is_empty() {
+        let names: Vec<String> = configured
+            .iter()
+            .map(|h| format!("hook.{}", clean_line(h, ascii)))
+            .collect();
         return Err((
             format!(
-                "git could not say where the hooks of {shown} are (it failed, took over {} s or printed too much), so deepsec-tui cannot tell which programs a commit would run. Open this review again.",
-                GIT_TIMEOUT.as_secs()
+                "Configured git hooks for {shown} can run any program when deepsec commits and pushes: {}. Remove them (git config --remove-section hook.<name>, in the file git config --show-origin names), then open this review again.",
+                names.join(", ")
             ),
-            "git did not answer".into(),
+            "remove the configured git hooks first".into(),
         ));
+    }
+    let fsmonitor = get(&["--get", "core.fsmonitor"], "core.fsmonitor")?;
+    if let Some(v) = fsmonitor.last() {
+        let flag = matches!(
+            v.to_ascii_lowercase().as_str(),
+            "" | "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+        );
+        if !flag {
+            return Err((
+                format!(
+                    "core.fsmonitor names a program for {shown}, and git add runs it when deepsec commits. Turn it off there (git config core.fsmonitor false), then open this review again."
+                ),
+                "turn off core.fsmonitor first".into(),
+            ));
+        }
+    }
+    for key in ["remote.origin.receivepack", "remote.origin.uploadpack"] {
+        if !get(&["--get", key], key)?.is_empty() {
+            return Err((
+                format!(
+                    "{key} is set for {shown}, so git runs that program when deepsec pulls or pushes. Remove it there (git config --unset {key}), then open this review again."
+                ),
+                format!("remove {key} first"),
+            ));
+        }
+    }
+    let (hooks_dir, hooks) = match active_hooks(data) {
+        Ok(h) => h,
+        Err(HooksUnknown::NoAnswer) => {
+            return Err((
+                format!(
+                    "git could not say where the hooks of {shown} are (it failed, took over {} s or printed too much), so deepsec-tui cannot tell which programs a commit would run. Open this review again.",
+                    GIT_TIMEOUT.as_secs()
+                ),
+                "git did not answer".into(),
+            ));
+        }
+        Err(HooksUnknown::Unlistable(dir, e)) => {
+            return Err((
+                format!(
+                    "The git hooks folder {} cannot be listed ({e}), so deepsec-tui cannot tell which programs a commit would run (git still runs a hook it finds by name). Make it readable or remove it, then open this review again.",
+                    clean_line(&tilde(&dir), ascii)
+                ),
+                "make the git hooks folder readable first".into(),
+            ));
+        }
     };
     if !hooks.is_empty() {
         let names: Vec<String> = hooks
@@ -302,6 +400,44 @@ pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, S
         }
     }
     let mut notes = Vec::new();
+    for key in ["commit.gpgSign", "push.gpgSign"] {
+        let v = get(&["--get", key], key)?;
+        if v.last().is_some_and(|v| {
+            !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "" | "false" | "no" | "off" | "0"
+            )
+        }) {
+            notes.push(format!(
+                "{key} is on; git runs the signing program (gpg.program) for deepsec's {}.",
+                if key == "commit.gpgSign" {
+                    "commit"
+                } else {
+                    "push"
+                }
+            ));
+        }
+    }
+    if !get(&["--get", "core.sshCommand"], "core.sshCommand")?.is_empty() {
+        notes.push("core.sshCommand is set; git runs it to reach origin over ssh.".into());
+    }
+    let filters = config_names(data, r"^filter\..*\.(clean|process)$")
+        .map_err(|()| unreadable("filter.*"))?;
+    if !filters.is_empty() {
+        let names: Vec<String> = filters
+            .iter()
+            .map(|f| format!("filter.{}", clean_line(f, ascii)))
+            .collect();
+        notes.push(format!(
+            "Filter drivers are set ({}); git add runs them for files whose attributes name them.",
+            names.join(", ")
+        ));
+    }
+    for key in ["http.proxy", "remote.origin.proxy"] {
+        if !get(&["--get", key], key)?.is_empty() {
+            notes.push(format!("{key} is set; the push goes through that proxy."));
+        }
+    }
     if !ignored.is_empty() {
         notes.push(format!(
             "{} {} set; git ignores {} here, because deepsec names origin and HEAD:<branch>.",
@@ -332,11 +468,21 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
             button: format!("remove {} from {} first", clean_line(&key, ascii), file),
         };
     }
+    // git that could not run, timed out or printed too much is not "no
+    // repository": it refuses (review F12).
+    let no_answer = || GitRead::Refused {
+        why: format!(
+            "git did not answer in {shown} (it could not run, took over {} s or printed too much), so deepsec-tui cannot tell what the push would do. Open this review again.",
+            GIT_TIMEOUT.as_secs()
+        ),
+        button: "git did not answer".into(),
+    };
     let top = match git(data, &["rev-parse", "--show-toplevel"]) {
         Some(o) if o.code == Some(0) => String::from_utf8_lossy(&o.stdout)
             .trim_end_matches(['\n', '\r'])
             .to_string(),
-        _ => return GitRead::Missing,
+        Some(_) => return GitRead::Missing,
+        None => return no_answer(),
     };
     let top_real = std::fs::canonicalize(&top);
     let same = match (&top_real, std::fs::canonicalize(data)) {
@@ -363,7 +509,8 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
                 .filter(|u| !u.is_empty())
                 .map(str::to_string)
                 .collect(),
-            _ => return GitRead::Missing,
+            Some(_) => return GitRead::Missing,
+            None => return no_answer(),
         };
     if push_urls.is_empty() {
         return GitRead::Refused {
@@ -430,6 +577,7 @@ pub fn recheck(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn git_ok(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -551,6 +699,66 @@ mod tests {
         };
         assert_eq!(f.notes.len(), 1, "{:?}", f.notes);
         assert!(f.notes[0].contains("remote.origin.push and remote.pushDefault"));
+    }
+
+    // Review F12 (Astra): the rest of what can run a program or redirect
+    // at commit, pull and push. Refused: configured hooks (hook.<name>.*,
+    // which the hooks folder does not show), an fsmonitor program, a
+    // receive-pack or upload-pack program for origin, and a hooks folder
+    // that cannot be listed (a missing one is fine). Shown: signing (runs
+    // the gpg program), an ssh command, filter drivers, proxies.
+    #[test]
+    fn configured_hooks_and_programs_refuse_or_show() {
+        if crate::gitfacts::testgit::git_or_skip("configured_hooks_and_programs_refuse_or_show")
+            .is_none()
+        {
+            return;
+        }
+        let (_t, data) = repo();
+        git_ok(&data, &["config", "hook.audit.command", "/bin/true"]);
+        git_ok(&data, &["config", "hook.audit.event", "pre-push"]);
+        assert!(refused(&data).contains("hook.audit"));
+        git_ok(&data, &["config", "--remove-section", "hook.audit"]);
+
+        git_ok(&data, &["config", "core.fsmonitor", "/bin/true"]);
+        assert!(refused(&data).contains("core.fsmonitor"));
+        git_ok(&data, &["config", "core.fsmonitor", "false"]);
+        assert!(matches!(read(&data, &data, true), GitRead::Facts(_)));
+
+        for key in ["remote.origin.receivepack", "remote.origin.uploadpack"] {
+            git_ok(&data, &["config", key, "/bin/true"]);
+            assert!(refused(&data).contains(key), "{key}");
+            git_ok(&data, &["config", "--unset", key]);
+        }
+
+        let hooks = data.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o100)).unwrap();
+        let why = refused(&data);
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(why.contains("cannot be listed"), "{why}");
+        std::fs::remove_dir_all(&hooks).unwrap();
+        assert!(matches!(read(&data, &data, true), GitRead::Facts(_)));
+
+        git_ok(&data, &["config", "commit.gpgSign", "true"]);
+        git_ok(&data, &["config", "core.sshCommand", "ssh -i key"]);
+        git_ok(
+            &data,
+            &["config", "filter.lfs.clean", "git-lfs clean -- %f"],
+        );
+        git_ok(&data, &["config", "http.proxy", "http://proxy.invalid"]);
+        let GitRead::Facts(f) = read(&data, &data, true) else {
+            panic!("shown, not refused")
+        };
+        let all = f.notes.join("\n");
+        for key in [
+            "commit.gpgSign",
+            "core.sshCommand",
+            "filter.lfs",
+            "http.proxy",
+        ] {
+            assert!(all.contains(key), "{key}: {all}");
+        }
     }
 
     // The launch check refuses a push URL, a setting or a

@@ -8,8 +8,12 @@
 //!
 //! Storage: one JSON file, [FILE_NAME], in the tool's config directory
 //! (`$XDG_CONFIG_HOME/deepsec-tui/`, else `~/.config/deepsec-tui/`; see
-//! [default_dir]). The directory is a parameter of [TrustStore::new] so tests
-//! use a temp directory.
+//! [default_dir]; HOME and XDG_CONFIG_HOME count only when absolute). The
+//! directory is a parameter of [TrustStore::new] so tests use a temp
+//! directory; it must be absolute, and each operation resolves it once: a
+//! directory that is a symbolic link (home-manager, stow, a manual link) is
+//! used as the directory it names, and the owner and mode rules (this
+//! user's, writable by nobody else) apply to that directory and the file.
 //!
 //! Invariants (the same as the presets store, `crate::presets`):
 //! - The file carries `"version"`. Only [FORMAT_VERSION] is read. A file with a
@@ -143,6 +147,18 @@ pub struct TrustEntry {
 }
 
 impl TrustEntry {
+    /// The entry saving shown would store (tests of the git reader grant a
+    /// folder as it is now).
+    #[cfg(test)]
+    pub(crate) fn granted(shown: &Shown) -> TrustEntry {
+        TrustEntry {
+            root: shown.root.to_string_lossy().into_owned(),
+            repo: shown.repo.clone(),
+            trusted_at: 0,
+            extra: Map::new(),
+        }
+    }
+
     /// The project root as a path.
     pub fn root(&self) -> &Path {
         Path::new(&self.root)
@@ -174,7 +190,7 @@ struct StoreFile {
 /// Errors of the trust store. Each names the file or path it is about.
 #[derive(Debug)]
 pub enum TrustError {
-    /// Neither XDG_CONFIG_HOME (absolute) nor HOME is set.
+    /// Neither XDG_CONFIG_HOME nor HOME is an absolute folder.
     NoConfigDir,
     Io {
         op: &'static str,
@@ -200,7 +216,7 @@ impl fmt::Display for TrustError {
         match self {
             TrustError::NoConfigDir => write!(
                 f,
-                "cannot locate the config directory: neither XDG_CONFIG_HOME (absolute) nor HOME is set"
+                "cannot locate the config directory: XDG_CONFIG_HOME is not an absolute folder and HOME is not an absolute folder (unset or relative)"
             ),
             TrustError::Io { op, path, source } => write!(f, "{op} {}: {source}", path.display()),
             TrustError::Corrupt { path, detail } => write!(
@@ -303,11 +319,31 @@ impl TrustStore {
         self.dir.join(FILE_NAME)
     }
 
+    /// The store's folder, resolved once per operation: a folder that is a
+    /// symbolic link (home-manager, stow, a manual link) is used as the
+    /// folder it names, and the owner and mode rules apply to that folder.
+    /// A folder that does not exist yet is used as given when absolute (it
+    /// is created at the first write); a relative one is refused, so the
+    /// store never lands in the current folder.
+    fn resolved_dir(&self) -> Result<PathBuf, TrustError> {
+        if !self.dir.is_absolute() {
+            return Err(io_err("use", &self.dir)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the folder of the trusted projects must be an absolute path",
+            )));
+        }
+        match fs::canonicalize(&self.dir) {
+            Ok(d) => Ok(d),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(self.dir.clone()),
+            Err(e) => Err(io_err("resolve", &self.dir)(e)),
+        }
+    }
+
     /// Whether root is trusted, and still holds the same repository.
     pub fn check(&self, root: &Path) -> Result<TrustState, TrustError> {
         let canonical = fs::canonicalize(root).map_err(io_err("resolve", root))?;
         let key = utf8(&canonical)?;
-        let data = read_store(&self.path())?.unwrap_or_default();
+        let data = read_store(&self.resolved_dir()?.join(FILE_NAME))?.unwrap_or_default();
         let Some(entry) = data.trusted.into_iter().find(|e| e.root == key) else {
             return Ok(TrustState::NotTrusted);
         };
@@ -340,6 +376,7 @@ impl TrustStore {
         let key = utf8(&shown.root)?.to_string();
         let repo = shown.repo.clone();
         let mut changed = false;
+        let mut failed = None;
         let entry = TrustEntry {
             root: key.clone(),
             repo,
@@ -349,9 +386,18 @@ impl TrustStore {
         let new = entry.clone();
         self.mutate(|data| {
             // Checked under the lock, just before the write.
-            if resolve(&shown.given).ok().as_ref() != Some(shown) {
-                changed = true;
-                return false;
+            match resolve(&shown.given) {
+                Ok(now) if now == *shown => {}
+                Ok(_) => {
+                    changed = true;
+                    return false;
+                }
+                // Not "not the one shown": the folder could not be read
+                // again; say why (GLM F9).
+                Err(e) => {
+                    failed = Some(e);
+                    return false;
+                }
             }
             match data.trusted.iter_mut().find(|e| e.root == key) {
                 Some(e) => {
@@ -362,6 +408,9 @@ impl TrustStore {
             }
             true
         })?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         if changed {
             return Err(TrustError::NotAsShown {
                 root: shown.root.clone(),
@@ -388,7 +437,9 @@ impl TrustStore {
 
     /// Every trusted root, in the order they were first trusted.
     pub fn list(&self) -> Result<Vec<TrustEntry>, TrustError> {
-        Ok(read_store(&self.path())?.unwrap_or_default().trusted)
+        Ok(read_store(&self.resolved_dir()?.join(FILE_NAME))?
+            .unwrap_or_default()
+            .trusted)
     }
 
     /// Under the lock: read the file as it is now, apply op, and write the
@@ -397,8 +448,9 @@ impl TrustStore {
     where
         F: FnOnce(&mut StoreFile) -> bool,
     {
-        let path = self.path();
-        let _lock = DirLock::acquire(&self.dir)?;
+        let dir = self.resolved_dir()?;
+        let path = dir.join(FILE_NAME);
+        let _lock = DirLock::acquire(&dir)?;
         let mut data = read_store(&path)?.unwrap_or(StoreFile {
             version: FORMAT_VERSION,
             ..StoreFile::default()
@@ -411,7 +463,7 @@ impl TrustStore {
             detail: format!("serialize: {e}"),
         })?;
         text.push('\n');
-        write_atomic(&self.dir, &path, text.as_bytes())
+        write_atomic(&dir, &path, text.as_bytes())
     }
 }
 
@@ -573,6 +625,13 @@ fn read_gitfile(file: &Path) -> Result<PathBuf, TrustError> {
     })
 }
 
+/// The identity of one folder (canonical path, device, inode, creation
+/// time), without its common folder: what the git reader compares the
+/// folders git reports with.
+pub(crate) fn folder_identity(dir: &Path) -> Result<RepoIdentity, TrustError> {
+    dir_identity(dir)
+}
+
 fn dir_identity(git_dir: &Path) -> Result<RepoIdentity, TrustError> {
     let canonical = fs::canonicalize(git_dir).map_err(io_err("resolve", git_dir))?;
     let md = fs::metadata(&canonical).map_err(io_err("stat", &canonical))?;
@@ -654,17 +713,28 @@ fn read_store(path: &Path) -> Result<Option<StoreFile>, TrustError> {
 /// The most bytes the store file may have.
 const MAX_STORE: u64 = 4 * 1024 * 1024;
 
-/// A file or folder of this user that nobody else can write to.
+/// A file or folder of this user that nobody else can write to; the error
+/// says which rule failed.
 fn check_private(p: &Path, m: &fs::Metadata) -> Result<(), TrustError> {
     // SAFETY: geteuid has no failure mode.
     let me = unsafe { libc::geteuid() };
-    if m.uid() != me || m.mode() & 0o022 != 0 {
-        return Err(io_err("trust", p)(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "it must belong to this user and be writable by nobody else",
-        )));
-    }
-    Ok(())
+    let why = if m.uid() != me {
+        format!(
+            "it belongs to user id {}, not to this user (id {me}), so it is not used",
+            m.uid()
+        )
+    } else if m.mode() & 0o022 != 0 {
+        format!(
+            "other users can write to it (mode {:o}), so it is not used; make it writable by its owner only (chmod go-w)",
+            m.mode() & 0o7777
+        )
+    } else {
+        return Ok(());
+    };
+    Err(io_err("trust", p)(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        why,
+    )))
 }
 
 /// The store's lock (`crate::privfile::lock`), held until drop.
@@ -1182,6 +1252,63 @@ mod tests {
         fs::rename(s.path(), &real).unwrap();
         std::os::unix::fs::symlink(&real, s.path()).unwrap();
         assert!(s.check(&p).is_err());
+    }
+
+    // Review GLM F8: a config folder that is a symbolic link to this user's
+    // own private folder (home-manager, stow, a manual link) works as the
+    // folder itself does; the owner and mode rules apply to the folder the
+    // link resolves to.
+    #[test]
+    fn a_linked_config_folder_of_this_user_is_used() {
+        let fx = Fx::new();
+        let real = fx.base.join("real-config");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = fx.base.join("config-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let s = TrustStore::new(&link);
+        let p = fx.folder("p");
+        s.trust(&p).unwrap();
+        assert!(s.is_trusted(&p).unwrap());
+        assert!(real.join(FILE_NAME).is_file());
+        assert!(s.forget(&p).unwrap());
+    }
+
+    // Review GLM F8: a config folder (linked or not) that other users can
+    // write is refused, and the message says so (not "not this user's").
+    #[test]
+    fn a_config_folder_others_can_write_is_refused_with_the_reason() {
+        let fx = Fx::new();
+        let real = fx.base.join("real-config");
+        fs::create_dir(&real).unwrap();
+        let link = fx.base.join("config-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let s = TrustStore::new(&link);
+        let p = fx.folder("p");
+        s.trust(&p).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o777)).unwrap();
+        for e in [s.check(&p).unwrap_err(), s.trust(&p).unwrap_err()] {
+            let msg = e.to_string();
+            assert!(msg.contains("other users can write"), "{msg}");
+            assert!(msg.contains(real.to_str().unwrap()), "{msg}");
+        }
+    }
+
+    // GLM F9: a folder that cannot be resolved again at confirmation gives
+    // its own error (why it cannot be read), not "not the one shown".
+    #[test]
+    fn a_folder_gone_at_confirmation_says_why() {
+        let fx = Fx::new();
+        let s = fx.store();
+        let p = fx.folder("p");
+        let shown = resolve(&p).unwrap();
+        fs::remove_dir(&p).unwrap();
+        let e = s.trust_shown(&shown).unwrap_err();
+        assert!(
+            matches!(&e, TrustError::Io { op: "resolve", source, .. } if source.kind() == io::ErrorKind::NotFound),
+            "{e}"
+        );
+        assert!(s.list().unwrap().is_empty());
     }
 
     // Requirement: a held lock gives Busy within the bound, writing nothing.
