@@ -1,6 +1,7 @@
 //! deepsec-tui: a terminal interface for deepsec. Library part; the binary
 //! in main.rs only parses arguments and dispatches.
 
+pub mod advice;
 pub mod app;
 pub mod cli;
 pub mod config;

@@ -1,0 +1,891 @@
+//! The "what now" advice: a pure function from facts to the next step and
+//! reminders. No I/O; the facts are gathered elsewhere (workspace readers,
+//! the git reader, the trust setting) and passed in as plain values.
+//!
+//! Rules for the next step, first match (plan, revision point 4):
+//! 1. deepsec missing: install it.
+//! 2. no workspace: a first audit with a bound; a workspace without
+//!    projects: add one.
+//! 3. a run or setup still going: wait (no paid step while anything runs).
+//! 4. setup not complete (from setup-state.json), or no setup record and
+//!    no full scan: continue setup.
+//! 5. an interrupted process, revalidate or triage run: run the same
+//!    command again (a direct-mode run keeps its file selection).
+//! 6. files in error: review them again.
+//! 7. files waiting: review them, with the count and a limit.
+//! 8. HIGH-and-up findings never checked: re-check from HIGH.
+//! 9. else the top reminder's recipe, or "read the findings".
+//!
+//! Rule 3 comes before rule 4 here, while the plan lists "setup not
+//! complete" first: advising setup while a run or setup still goes would
+//! start a second paid run beside it (or fail with SETUP_ALREADY_RUNNING).
+//!
+//! When a fact a rule needs is unknown, that rule gives a free
+//! [STEP_CANNOT_TELL] step naming what is unknown and why, never a paid
+//! step and never "everything checked".
+//!
+//! Reminders (revision points 1 and 2) state git observations with how many
+//! files deepsec has not reviewed in their current version; they never claim
+//! coverage. Order: uncommitted, ahead of upstream, branch against the
+//! default branch (how soon the code leaves the machine). A zero count shows
+//! no reminder. Without trust for git hints there is one line that offers
+//! them and no git reminder.
+
+use crate::workspace::{
+    FileCounts, FileSummary, RunKind, RunPhase, RunRecord, RunScope, SetupPhase, SetupProgress,
+    SetupRead, SetupStop,
+};
+
+/// A value that may be unknown, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fact<T> {
+    Known(T),
+    Unknown(String),
+}
+
+/// Everything the advice looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The deepsec program was found.
+    pub deepsec_found: bool,
+    /// `None`: no workspace found from the start folder.
+    pub workspace: Option<WorkspaceFacts>,
+    /// The owner trusted this project for git hints.
+    pub git_trusted: bool,
+    /// Git facts, read only when trusted. `None`: not gathered (yet).
+    pub git: Option<Fact<GitSummary>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceFacts {
+    /// The current project; `None` when the workspace has none.
+    pub project: Option<ProjectFacts>,
+}
+
+/// Facts about the current project, from its data folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFacts {
+    pub setup: SetupFact,
+    pub runs: Fact<RunFacts>,
+    pub files: Fact<FileCounts>,
+    /// Findings of severity HIGH or CRITICAL without a revalidation.
+    pub unchecked_serious: Fact<usize>,
+}
+
+/// Where setup stands, from `setup-state.json` and the setup lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupFact {
+    /// No setup record: setup never ran for this project.
+    NeverRan,
+    Complete,
+    Running,
+    Stopped {
+        at: Option<SetupPhase>,
+        why: SetupStop,
+    },
+    Unknown(String),
+}
+
+/// Facts from the run records.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunFacts {
+    /// Runs recorded as running whose process lives, or that run on another
+    /// machine (which cannot be checked).
+    pub running: usize,
+    /// A full `scan` record exists.
+    pub has_full_scan: bool,
+    /// The newest run of a kind stopped before it finished.
+    pub interrupted: Option<Interrupted>,
+}
+
+/// An unfinished run to run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Interrupted {
+    /// A process run over the waiting files.
+    Process {
+        run_id: String,
+    },
+    /// A process run on a file list. `source` is deepsec's label
+    /// (`git-diff:<ref>`, `git-diff:staged`, `git-diff:working`,
+    /// `files:cli`, `files-from:<path>`); `files_left` the files still
+    /// locked by the run.
+    Direct {
+        run_id: String,
+        source: Option<String>,
+        files_left: usize,
+    },
+    Revalidate {
+        run_id: String,
+    },
+    Triage {
+        run_id: String,
+    },
+}
+
+/// Whether a recorded run's process is alive, as the caller checked it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    Alive,
+    Dead,
+    /// Recorded on another machine; cannot be checked.
+    Elsewhere,
+}
+
+/// Git facts as plain numbers, built by the git reader. Every file set is
+/// the exact set the matching recipe passes to deepsec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSummary {
+    pub uncommitted: Fact<Uncommitted>,
+    pub upstream: Upstream,
+    pub branch: BranchVsDefault,
+}
+
+/// A set of files and how many deepsec has not reviewed in their current
+/// version (from [crate::workspace::check_paths]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSet {
+    pub files: usize,
+    pub review: Fact<ReviewTally>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewTally {
+    pub not_reviewed: usize,
+    /// Files that could not be judged (limits, unreadable, scanned again).
+    pub unknown: usize,
+}
+
+/// Uncommitted work. A file staged and edited again counts in both
+/// `staged` and `unstaged`; `set.files` counts it once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncommitted {
+    pub staged: usize,
+    pub unstaged: usize,
+    pub new: usize,
+    pub set: FileSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Upstream {
+    NoRemote,
+    NoUpstream,
+    Known {
+        /// For example `origin/main`.
+        name: String,
+        ahead: usize,
+        behind: Option<usize>,
+        set: FileSet,
+    },
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchVsDefault {
+    /// The current branch is the default branch (its pushes are the upstream
+    /// reminder already).
+    OnDefault,
+    /// No default branch is known (origin/HEAD not set, no main/master).
+    NoDefault,
+    Known {
+        /// For example `origin/main`.
+        default_name: String,
+        ahead: usize,
+        behind: Option<usize>,
+        set: FileSet,
+    },
+    Unknown(String),
+}
+
+/// What answers a step or reminder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// A recipe id (see the RECIPE_* constants).
+    Recipe(&'static str),
+    /// A screen id (see the SCREEN_* constants).
+    Screen(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// Stable id (STEP_* constants).
+    pub id: &'static str,
+    /// One line of plain English.
+    pub words: String,
+    pub costs_money: bool,
+    pub answer: Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    /// Stable id (REMINDER_* constants).
+    pub id: &'static str,
+    /// One line of plain English.
+    pub words: String,
+    /// Files that need a look; `None` for a plain information line.
+    pub count: Option<usize>,
+    pub costs_money: bool,
+    pub answer: Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advice {
+    /// The next step. The current rules always give one (`wait-running`
+    /// while something runs); `None` is not produced.
+    pub next: Option<Step>,
+    pub reminders: Vec<Reminder>,
+}
+
+pub const STEP_INSTALL_DEEPSEC: &str = "install-deepsec";
+pub const STEP_FIRST_AUDIT: &str = "first-audit";
+pub const STEP_ADD_PROJECT: &str = "add-project";
+pub const STEP_WAIT_RUNNING: &str = "wait-running";
+pub const STEP_CONTINUE_SETUP: &str = "continue-setup";
+pub const STEP_RERUN_PROCESS: &str = "rerun-process";
+pub const STEP_RERUN_DIRECT: &str = "rerun-direct";
+pub const STEP_RERUN_REVALIDATE: &str = "rerun-revalidate";
+pub const STEP_RERUN_TRIAGE: &str = "rerun-triage";
+pub const STEP_PROCESS_ERRORS: &str = "process-errors";
+pub const STEP_PROCESS_WAITING: &str = "process-waiting";
+pub const STEP_RECHECK_SERIOUS: &str = "recheck-serious";
+pub const STEP_CHECK_UNCOMMITTED: &str = "check-uncommitted";
+pub const STEP_CHECK_UNPUSHED: &str = "check-unpushed";
+pub const STEP_CHECK_BRANCH: &str = "check-branch";
+pub const STEP_ALL_CHECKED: &str = "all-checked";
+pub const STEP_CANNOT_TELL: &str = "cannot-tell";
+
+pub const REMINDER_UNCOMMITTED: &str = "uncommitted";
+pub const REMINDER_UNPUSHED: &str = "unpushed";
+pub const REMINDER_NO_UPSTREAM: &str = "no-upstream";
+pub const REMINDER_NO_REMOTE: &str = "no-remote";
+pub const REMINDER_UPSTREAM_UNKNOWN: &str = "upstream-unknown";
+pub const REMINDER_BRANCH: &str = "branch";
+pub const REMINDER_NO_DEFAULT_BRANCH: &str = "no-default-branch";
+pub const REMINDER_BRANCH_UNKNOWN: &str = "branch-unknown";
+pub const REMINDER_UNCOMMITTED_UNKNOWN: &str = "uncommitted-unknown";
+pub const REMINDER_GIT_UNKNOWN: &str = "git-unknown";
+pub const REMINDER_GIT_HINTS_OFF: &str = "git-hints-off";
+
+/// Recipe ids the steps and reminders open (the recipe table must define
+/// them).
+pub const RECIPE_FIRST_AUDIT: &str = "first-audit";
+pub const RECIPE_CONTINUE_SETUP: &str = "continue-setup";
+pub const RECIPE_RERUN_PROCESS: &str = "rerun-process";
+pub const RECIPE_RERUN_DIRECT: &str = "rerun-direct";
+pub const RECIPE_RERUN_REVALIDATE: &str = "rerun-revalidate";
+pub const RECIPE_RERUN_TRIAGE: &str = "rerun-triage";
+pub const RECIPE_PROCESS_ERRORS: &str = "process-errors";
+pub const RECIPE_PROCESS_WAITING: &str = "process-waiting";
+pub const RECIPE_RECHECK_SERIOUS: &str = "recheck-serious";
+pub const RECIPE_CHECK_UNCOMMITTED: &str = "check-uncommitted";
+pub const RECIPE_CHECK_UNPUSHED: &str = "check-unpushed";
+pub const RECIPE_CHECK_BRANCH: &str = "check-branch";
+
+/// Screen ids.
+pub const SCREEN_GUIDE: &str = "guide";
+pub const SCREEN_PAST_RUNS: &str = "past-runs";
+pub const SCREEN_FINDINGS: &str = "findings";
+pub const SCREEN_STATUS: &str = "status";
+pub const SCREEN_INIT_PROJECT: &str = "init-project";
+pub const SCREEN_TRUST_GIT: &str = "trust-git";
+
+/// The file limit the waiting-files step names (owner decision: process
+/// recipes are prefilled with a limit of 50).
+pub const PROCESS_LIMIT: usize = 50;
+
+/// The advice for these facts.
+pub fn advise(facts: &Facts) -> Advice {
+    let reminders = reminders(facts);
+    Advice {
+        next: Some(next_step(facts, &reminders)),
+        reminders,
+    }
+}
+
+fn step(id: &'static str, words: String, costs_money: bool, answer: Answer) -> Step {
+    Step {
+        id,
+        words: one_line(&words),
+        costs_money,
+        answer,
+    }
+}
+
+fn cannot_tell(what: &str, why: &str, screen: &'static str) -> Step {
+    step(
+        STEP_CANNOT_TELL,
+        format!("Cannot tell {what}: {}", short(why)),
+        false,
+        Answer::Screen(screen),
+    )
+}
+
+fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
+    if !facts.deepsec_found {
+        return step(
+            STEP_INSTALL_DEEPSEC,
+            "deepsec is not installed or not on your PATH: install it first".to_string(),
+            false,
+            Answer::Screen(SCREEN_GUIDE),
+        );
+    }
+    let Some(ws) = &facts.workspace else {
+        return step(
+            STEP_FIRST_AUDIT,
+            "No deepsec workspace here yet: start a first audit, which stops early so you can see the cost".to_string(),
+            true,
+            Answer::Recipe(RECIPE_FIRST_AUDIT),
+        );
+    };
+    let Some(p) = &ws.project else {
+        return step(
+            STEP_ADD_PROJECT,
+            "This deepsec workspace has no project yet: add your code folder as one".to_string(),
+            false,
+            Answer::Screen(SCREEN_INIT_PROJECT),
+        );
+    };
+    let runs = match &p.runs {
+        Fact::Known(r) => r,
+        Fact::Unknown(why) => {
+            return cannot_tell(
+                "whether deepsec is running or stopped early",
+                why,
+                SCREEN_PAST_RUNS,
+            );
+        }
+    };
+    if p.setup == SetupFact::Running {
+        return step(
+            STEP_WAIT_RUNNING,
+            "Setup is still running: wait for it to finish before you start anything else"
+                .to_string(),
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        );
+    }
+    if runs.running > 0 {
+        return step(
+            STEP_WAIT_RUNNING,
+            format!(
+                "{} still running on this project: wait for it to finish before you start anything else",
+                plural(runs.running, "deepsec run is", "deepsec runs are")
+            ),
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        );
+    }
+    // Files held by a live run, even when its record was not seen.
+    if let Fact::Known(f) = &p.files
+        && f.in_progress > 0
+    {
+        return step(
+            STEP_WAIT_RUNNING,
+            format!(
+                "{} being reviewed right now: wait for that run to finish before you start anything else",
+                plural(f.in_progress, "file is", "files are")
+            ),
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        );
+    }
+    if let Some(s) = setup_step(&p.setup, runs.has_full_scan) {
+        return s;
+    }
+    if let Some(i) = &runs.interrupted {
+        return rerun_step(i);
+    }
+    let files = match &p.files {
+        Fact::Known(f) => f,
+        Fact::Unknown(why) => {
+            return cannot_tell("which files wait for a review", why, SCREEN_STATUS);
+        }
+    };
+    if files.error > 0 {
+        return step(
+            STEP_PROCESS_ERRORS,
+            format!(
+                "{} in an earlier AI review: review {} again",
+                plural(files.error, "file failed", "files failed"),
+                if files.error == 1 { "it" } else { "them" }
+            ),
+            true,
+            Answer::Recipe(RECIPE_PROCESS_ERRORS),
+        );
+    }
+    if files.waiting > 0 {
+        let how = if files.waiting > PROCESS_LIMIT {
+            format!("review the first {PROCESS_LIMIT}")
+        } else if files.waiting == 1 {
+            "review it".to_string()
+        } else {
+            "review them".to_string()
+        };
+        return step(
+            STEP_PROCESS_WAITING,
+            format!(
+                "{} for an AI review: {how}",
+                plural(files.waiting, "file waits", "files wait")
+            ),
+            true,
+            Answer::Recipe(RECIPE_PROCESS_WAITING),
+        );
+    }
+    let serious = match &p.unchecked_serious {
+        Fact::Known(n) => *n,
+        Fact::Unknown(why) => {
+            return cannot_tell("which findings were re-checked", why, SCREEN_FINDINGS);
+        }
+    };
+    if serious > 0 {
+        return step(
+            STEP_RECHECK_SERIOUS,
+            format!(
+                "{} (high or critical) never re-checked: re-check {} for false alarms",
+                plural(serious, "serious finding was", "serious findings were"),
+                if serious == 1 { "it" } else { "them" }
+            ),
+            true,
+            Answer::Recipe(RECIPE_RECHECK_SERIOUS),
+        );
+    }
+    if let Some(s) = reminders.iter().find_map(reminder_step) {
+        return s;
+    }
+    if files.unknown > 0 {
+        return cannot_tell(
+            "whether everything was reviewed",
+            &format!(
+                "{} could not be read",
+                plural(files.unknown, "file record", "file records")
+            ),
+            SCREEN_STATUS,
+        );
+    }
+    step(
+        STEP_ALL_CHECKED,
+        "Nothing waits for a review and every serious finding is re-checked: read the findings or write a report".to_string(),
+        false,
+        Answer::Screen(SCREEN_FINDINGS),
+    )
+}
+
+fn phase_words(phase: &SetupPhase) -> String {
+    match phase {
+        SetupPhase::Scaffold => "creating the workspace".to_string(),
+        SetupPhase::Install => "installing".to_string(),
+        SetupPhase::Login => "signing in".to_string(),
+        SetupPhase::Info => "the threat model".to_string(),
+        SetupPhase::BaselineScan => "the first scan".to_string(),
+        SetupPhase::Coverage => "the coverage check".to_string(),
+        SetupPhase::Matchers => "making extra matchers".to_string(),
+        SetupPhase::FinalScan => "the second scan".to_string(),
+        SetupPhase::Process => "the AI review".to_string(),
+        SetupPhase::Other(name) => format!("the step {:?}", short(name)),
+    }
+}
+
+fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
+    let words = match setup {
+        SetupFact::Complete | SetupFact::Running => return None,
+        SetupFact::NeverRan if has_full_scan => return None,
+        SetupFact::NeverRan => {
+            "This project never had a full scan: run setup to scan it and review the results"
+                .to_string()
+        }
+        SetupFact::Unknown(_) if has_full_scan => return None,
+        SetupFact::Unknown(why) => {
+            return Some(cannot_tell("how far setup got", why, SCREEN_GUIDE));
+        }
+        SetupFact::Stopped { at, why } => {
+            let at = at
+                .as_ref()
+                .map(phase_words)
+                .unwrap_or_else(|| "an unknown step".to_string());
+            match why {
+                SetupStop::NeedsInput => {
+                    format!(
+                        "Setup paused at {at} and needs a decision from you: continue setup to see it"
+                    )
+                }
+                SetupStop::Limit => {
+                    format!(
+                        "Setup stopped at its spending or time limit during {at}: continue setup to go on"
+                    )
+                }
+                SetupStop::Failed => {
+                    format!("Setup failed during {at}: continue setup to try again")
+                }
+                SetupStop::Interrupted => {
+                    format!("Setup was interrupted during {at}: continue setup to go on")
+                }
+                SetupStop::NotFinished => {
+                    format!("Setup stopped before {at}: continue setup to go on")
+                }
+            }
+        }
+    };
+    Some(step(
+        STEP_CONTINUE_SETUP,
+        words,
+        true,
+        Answer::Recipe(RECIPE_CONTINUE_SETUP),
+    ))
+}
+
+/// Plain words for deepsec's file-source label.
+fn source_words(source: Option<&str>) -> String {
+    match source {
+        Some("git-diff:working") => "your unstaged and new files".to_string(),
+        Some("git-diff:staged") => "your staged files".to_string(),
+        Some("files:cli") => "a list of files".to_string(),
+        Some(s) if s.starts_with("files-from:") => "a list of files from a file".to_string(),
+        Some(s) if s.starts_with("git-diff:") => {
+            format!(
+                "the files changed against {}",
+                short(&s["git-diff:".len()..])
+            )
+        }
+        _ => "chosen files".to_string(),
+    }
+}
+
+fn rerun_step(i: &Interrupted) -> Step {
+    match i {
+        Interrupted::Process { .. } => step(
+            STEP_RERUN_PROCESS,
+            "An AI review stopped before it finished: run it again to finish the waiting files"
+                .to_string(),
+            true,
+            Answer::Recipe(RECIPE_RERUN_PROCESS),
+        ),
+        Interrupted::Direct {
+            source, files_left, ..
+        } => step(
+            STEP_RERUN_DIRECT,
+            format!(
+                "A check of {} stopped before it finished ({} left): run the same check again",
+                source_words(source.as_deref()),
+                plural(*files_left, "file", "files")
+            ),
+            true,
+            Answer::Recipe(RECIPE_RERUN_DIRECT),
+        ),
+        Interrupted::Revalidate { .. } => step(
+            STEP_RERUN_REVALIDATE,
+            "A re-check of findings stopped before it finished: run it again".to_string(),
+            true,
+            Answer::Recipe(RECIPE_RERUN_REVALIDATE),
+        ),
+        Interrupted::Triage { .. } => step(
+            STEP_RERUN_TRIAGE,
+            "A triage of findings stopped before it finished: run it again".to_string(),
+            true,
+            Answer::Recipe(RECIPE_RERUN_TRIAGE),
+        ),
+    }
+}
+
+/// The step that answers a counted reminder.
+fn reminder_step(r: &Reminder) -> Option<Step> {
+    let n = r.count.filter(|n| *n > 0)?;
+    let (id, what, recipe) = match r.id {
+        REMINDER_UNCOMMITTED => (
+            STEP_CHECK_UNCOMMITTED,
+            "Check your uncommitted changes",
+            RECIPE_CHECK_UNCOMMITTED,
+        ),
+        REMINDER_UNPUSHED => (
+            STEP_CHECK_UNPUSHED,
+            "Check what you are about to push",
+            RECIPE_CHECK_UNPUSHED,
+        ),
+        REMINDER_BRANCH => (
+            STEP_CHECK_BRANCH,
+            "Check this branch like a pull request",
+            RECIPE_CHECK_BRANCH,
+        ),
+        _ => return None,
+    };
+    Some(step(
+        id,
+        format!(
+            "{what}: {} not reviewed in {} current version",
+            plural(n, "file", "files"),
+            if n == 1 { "its" } else { "their" }
+        ),
+        true,
+        Answer::Recipe(recipe),
+    ))
+}
+
+fn reminders(facts: &Facts) -> Vec<Reminder> {
+    let mut out = Vec::new();
+    if !facts.git_trusted {
+        out.push(info(
+            REMINDER_GIT_HINTS_OFF,
+            "Git hints are off for this project: turn them on to see changes deepsec has not reviewed".to_string(),
+            SCREEN_TRUST_GIT,
+        ));
+        return out;
+    }
+    let git = match &facts.git {
+        None => return out,
+        Some(Fact::Unknown(why)) => {
+            out.push(info(
+                REMINDER_GIT_UNKNOWN,
+                format!("Git facts are not available: {}", short(why)),
+                SCREEN_GUIDE,
+            ));
+            return out;
+        }
+        Some(Fact::Known(g)) => g,
+    };
+    match &git.uncommitted {
+        Fact::Unknown(why) => out.push(info(
+            REMINDER_UNCOMMITTED_UNKNOWN,
+            format!("Cannot tell which files are not committed: {}", short(why)),
+            SCREEN_GUIDE,
+        )),
+        Fact::Known(u) => {
+            let head = format!(
+                "{} changed, not committed ({} staged, {} unstaged, {} new)",
+                plural(u.set.files, "file", "files"),
+                u.staged,
+                u.unstaged,
+                u.new
+            );
+            if let Some(r) = counted(REMINDER_UNCOMMITTED, head, &u.set, RECIPE_CHECK_UNCOMMITTED) {
+                out.push(r);
+            }
+        }
+    }
+    match &git.upstream {
+        Upstream::NoRemote => out.push(info(
+            REMINDER_NO_REMOTE,
+            "This repository has no remote: nothing here is pushed anywhere".to_string(),
+            SCREEN_GUIDE,
+        )),
+        Upstream::NoUpstream => out.push(info(
+            REMINDER_NO_UPSTREAM,
+            "This branch has no upstream, so there is nothing to compare a push with".to_string(),
+            SCREEN_GUIDE,
+        )),
+        Upstream::Unknown(why) => out.push(info(
+            REMINDER_UPSTREAM_UNKNOWN,
+            format!("Cannot tell what is not pushed: {}", short(why)),
+            SCREEN_GUIDE,
+        )),
+        Upstream::Known {
+            name,
+            ahead,
+            behind,
+            set,
+        } if *ahead > 0 => {
+            let head = format!(
+                "{} ahead of your copy of {}{}, {}",
+                plural(*ahead, "commit", "commits"),
+                short(name),
+                behind_words(*behind),
+                plural(set.files, "file changed", "files changed")
+            );
+            if let Some(r) = counted(REMINDER_UNPUSHED, head, set, RECIPE_CHECK_UNPUSHED) {
+                out.push(r);
+            }
+        }
+        Upstream::Known { .. } => {}
+    }
+    match &git.branch {
+        BranchVsDefault::OnDefault => {}
+        BranchVsDefault::NoDefault => {
+            if git.upstream != Upstream::NoRemote {
+                out.push(info(
+                    REMINDER_NO_DEFAULT_BRANCH,
+                    "No default branch is known, so this branch cannot be compared like a pull request".to_string(),
+                    SCREEN_GUIDE,
+                ));
+            }
+        }
+        BranchVsDefault::Unknown(why) => out.push(info(
+            REMINDER_BRANCH_UNKNOWN,
+            format!(
+                "Cannot compare this branch with the default branch: {}",
+                short(why)
+            ),
+            SCREEN_GUIDE,
+        )),
+        BranchVsDefault::Known {
+            default_name,
+            ahead,
+            behind,
+            set,
+        } if *ahead > 0 => {
+            let head = format!(
+                "This branch is {} ahead of your copy of {}{}, {}",
+                plural(*ahead, "commit", "commits"),
+                short(default_name),
+                behind_words(*behind),
+                plural(set.files, "file changed", "files changed")
+            );
+            if let Some(r) = counted(REMINDER_BRANCH, head, set, RECIPE_CHECK_BRANCH) {
+                out.push(r);
+            }
+        }
+        BranchVsDefault::Known { .. } => {}
+    }
+    out
+}
+
+fn behind_words(behind: Option<usize>) -> String {
+    match behind {
+        Some(n) if n > 0 => format!(" (behind by {n})"),
+        _ => String::new(),
+    }
+}
+
+fn info(id: &'static str, words: String, screen: &'static str) -> Reminder {
+    Reminder {
+        id,
+        words: one_line(&words),
+        count: None,
+        costs_money: false,
+        answer: Answer::Screen(screen),
+    }
+}
+
+/// A reminder for a file set, or `None` when nothing in it needs a look.
+fn counted(
+    id: &'static str,
+    head: String,
+    set: &FileSet,
+    recipe: &'static str,
+) -> Option<Reminder> {
+    if set.files == 0 {
+        return None;
+    }
+    let (count, tail) = match &set.review {
+        Fact::Known(t) => {
+            let n = t.not_reviewed + t.unknown;
+            if n == 0 {
+                return None;
+            }
+            let mut tail = format!(
+                "{} not reviewed in {} current version",
+                t.not_reviewed,
+                if t.not_reviewed == 1 { "its" } else { "their" }
+            );
+            if t.unknown > 0 {
+                tail.push_str(&format!(", unknown for {}", t.unknown));
+            }
+            (n, tail)
+        }
+        Fact::Unknown(why) => (
+            set.files,
+            format!("cannot tell which were reviewed ({})", short(why)),
+        ),
+    };
+    Some(Reminder {
+        id,
+        words: one_line(&format!("{head}: {tail}")),
+        count: Some(count),
+        costs_money: true,
+        answer: Answer::Recipe(recipe),
+    })
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// Text from data (a reason, a ref name) shortened to 80 characters.
+fn short(text: &str) -> String {
+    let t = one_line(text);
+    if t.chars().count() > 80 {
+        let mut s: String = t.chars().take(79).collect();
+        s.push('…');
+        s
+    } else {
+        t
+    }
+}
+
+/// Control characters (line breaks, escapes) become spaces.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+// ---- building the project facts from workspace reads ----
+
+/// The setup fact from the setup reader. `setup_alive`: a live process
+/// holds the setup lock ([crate::workspace::read_setup_lock_pid]).
+pub fn setup_fact(read: &SetupRead, setup_alive: bool) -> SetupFact {
+    match read {
+        SetupRead::Missing => SetupFact::NeverRan,
+        SetupRead::Unreadable(why) => SetupFact::Unknown(why.clone()),
+        SetupRead::Read(state) => match state.progress(setup_alive) {
+            SetupProgress::Complete => SetupFact::Complete,
+            SetupProgress::Running { .. } => SetupFact::Running,
+            SetupProgress::Stopped { at, why } => SetupFact::Stopped { at, why },
+        },
+    }
+}
+
+/// Run facts from the run records (newest first, as
+/// [crate::workspace::list_runs] returns them), with the caller's liveness
+/// check and the file summary (for the files a direct run still holds).
+pub fn run_facts(
+    runs: &[RunRecord],
+    life: impl Fn(&RunRecord) -> Life,
+    files: Option<&FileSummary>,
+) -> RunFacts {
+    let unfinished = |r: &RunRecord| match r.phase {
+        Some(RunPhase::Error) => true,
+        Some(RunPhase::Running) => life(r) == Life::Dead,
+        _ => false,
+    };
+    let running = runs
+        .iter()
+        .filter(|r| r.phase == Some(RunPhase::Running) && life(r) != Life::Dead)
+        .count();
+    let has_full_scan = runs.iter().any(RunRecord::is_full_scan);
+    let newest_process = runs.iter().find(|r| r.kind == Some(RunKind::Process));
+    let newest_revalidate = runs
+        .iter()
+        .find(|r| r.kind == Some(RunKind::Revalidate) && !r.is_triage());
+    let newest_triage = runs.iter().find(|r| r.is_triage());
+    let interrupted = if let Some(r) = newest_process.filter(|r| unfinished(r)) {
+        Some(match r.scope() {
+            RunScope::Direct { source } => Interrupted::Direct {
+                run_id: r.run_id.clone(),
+                source,
+                files_left: files.map(|f| f.locked_by(&r.run_id)).unwrap_or(0),
+            },
+            _ => Interrupted::Process {
+                run_id: r.run_id.clone(),
+            },
+        })
+    } else if let Some(r) = newest_revalidate.filter(|r| unfinished(r)) {
+        Some(Interrupted::Revalidate {
+            run_id: r.run_id.clone(),
+        })
+    } else {
+        newest_triage
+            .filter(|r| unfinished(r))
+            .map(|r| Interrupted::Triage {
+                run_id: r.run_id.clone(),
+            })
+    };
+    RunFacts {
+        running,
+        has_full_scan,
+        interrupted,
+    }
+}
+
+#[cfg(test)]
+mod tests;

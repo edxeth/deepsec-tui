@@ -1,0 +1,948 @@
+//! Tests for [super::advise]: a table per rule and per reminder from
+//! hand-written facts, and a property test against an oracle of forbidden
+//! pairs written from the plan (revision points 1, 2 and 4) without the
+//! rule code.
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::workspace::{FileCounts, SetupPhase, SetupStop};
+
+fn files(waiting: usize, error: usize) -> FileCounts {
+    FileCounts {
+        waiting,
+        in_progress: 0,
+        analyzed: 10,
+        error,
+        unknown: 0,
+    }
+}
+
+fn set(files: usize, not_reviewed: usize, unknown: usize) -> FileSet {
+    FileSet {
+        files,
+        review: Fact::Known(ReviewTally {
+            not_reviewed,
+            unknown,
+        }),
+    }
+}
+
+fn quiet_git() -> GitSummary {
+    GitSummary {
+        uncommitted: Fact::Known(Uncommitted {
+            staged: 0,
+            unstaged: 0,
+            new: 0,
+            set: set(0, 0, 0),
+        }),
+        upstream: Upstream::Known {
+            name: "origin/main".into(),
+            ahead: 0,
+            behind: Some(0),
+            set: set(0, 0, 0),
+        },
+        branch: BranchVsDefault::OnDefault,
+    }
+}
+
+/// A finished project with nothing to do and a quiet git.
+fn base() -> Facts {
+    Facts {
+        deepsec_found: true,
+        workspace: Some(WorkspaceFacts {
+            project: Some(ProjectFacts {
+                setup: SetupFact::Complete,
+                runs: Fact::Known(RunFacts {
+                    running: 0,
+                    has_full_scan: true,
+                    interrupted: None,
+                }),
+                files: Fact::Known(files(0, 0)),
+                unchecked_serious: Fact::Known(0),
+            }),
+        }),
+        git_trusted: true,
+        git: Some(Fact::Known(quiet_git())),
+    }
+}
+
+fn project(f: &mut Facts) -> &mut ProjectFacts {
+    f.workspace.as_mut().unwrap().project.as_mut().unwrap()
+}
+
+fn runs(f: &mut Facts) -> &mut RunFacts {
+    match &mut project(f).runs {
+        Fact::Known(r) => r,
+        Fact::Unknown(_) => panic!("runs unknown"),
+    }
+}
+
+fn git(f: &mut Facts) -> &mut GitSummary {
+    match f.git.as_mut().unwrap() {
+        Fact::Known(g) => g,
+        Fact::Unknown(_) => panic!("git unknown"),
+    }
+}
+
+fn next(f: &Facts) -> Step {
+    advise(f).next.expect("a step")
+}
+
+// ---- rules (revision point 4), one case per rule ----
+
+#[test]
+fn rule_table() {
+    type Edit = fn(&mut Facts);
+    let cases: Vec<(&str, Edit, &str, bool, Answer)> = vec![
+        (
+            "deepsec missing",
+            |f| f.deepsec_found = false,
+            STEP_INSTALL_DEEPSEC,
+            false,
+            Answer::Screen(SCREEN_GUIDE),
+        ),
+        (
+            "no workspace",
+            |f| f.workspace = None,
+            STEP_FIRST_AUDIT,
+            true,
+            Answer::Recipe(RECIPE_FIRST_AUDIT),
+        ),
+        (
+            "workspace without project",
+            |f| f.workspace = Some(WorkspaceFacts { project: None }),
+            STEP_ADD_PROJECT,
+            false,
+            Answer::Screen(SCREEN_INIT_PROJECT),
+        ),
+        (
+            "setup running",
+            |f| project(f).setup = SetupFact::Running,
+            STEP_WAIT_RUNNING,
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        ),
+        (
+            "a run alive",
+            |f| runs(f).running = 1,
+            STEP_WAIT_RUNNING,
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        ),
+        (
+            "alive beats an incomplete setup",
+            |f| {
+                runs(f).running = 2;
+                project(f).setup = SetupFact::Stopped {
+                    at: None,
+                    why: SetupStop::Failed,
+                };
+            },
+            STEP_WAIT_RUNNING,
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        ),
+        (
+            "setup stopped",
+            |f| {
+                project(f).setup = SetupFact::Stopped {
+                    at: Some(SetupPhase::Coverage),
+                    why: SetupStop::NeedsInput,
+                }
+            },
+            STEP_CONTINUE_SETUP,
+            true,
+            Answer::Recipe(RECIPE_CONTINUE_SETUP),
+        ),
+        (
+            "never fully scanned, no setup record",
+            |f| {
+                project(f).setup = SetupFact::NeverRan;
+                runs(f).has_full_scan = false;
+            },
+            STEP_CONTINUE_SETUP,
+            true,
+            Answer::Recipe(RECIPE_CONTINUE_SETUP),
+        ),
+        (
+            "setup unreadable, never scanned",
+            |f| {
+                project(f).setup = SetupFact::Unknown("invalid JSON".into());
+                runs(f).has_full_scan = false;
+            },
+            STEP_CANNOT_TELL,
+            false,
+            Answer::Screen(SCREEN_GUIDE),
+        ),
+        (
+            "interrupted standard process",
+            |f| runs(f).interrupted = Some(Interrupted::Process { run_id: "r".into() }),
+            STEP_RERUN_PROCESS,
+            true,
+            Answer::Recipe(RECIPE_RERUN_PROCESS),
+        ),
+        (
+            "interrupted direct process",
+            |f| {
+                runs(f).interrupted = Some(Interrupted::Direct {
+                    run_id: "r".into(),
+                    source: Some("git-diff:staged".into()),
+                    files_left: 3,
+                })
+            },
+            STEP_RERUN_DIRECT,
+            true,
+            Answer::Recipe(RECIPE_RERUN_DIRECT),
+        ),
+        (
+            "interrupted revalidate",
+            |f| runs(f).interrupted = Some(Interrupted::Revalidate { run_id: "r".into() }),
+            STEP_RERUN_REVALIDATE,
+            true,
+            Answer::Recipe(RECIPE_RERUN_REVALIDATE),
+        ),
+        (
+            "interrupted triage",
+            |f| runs(f).interrupted = Some(Interrupted::Triage { run_id: "r".into() }),
+            STEP_RERUN_TRIAGE,
+            true,
+            Answer::Recipe(RECIPE_RERUN_TRIAGE),
+        ),
+        (
+            "files in error before waiting",
+            |f| project(f).files = Fact::Known(files(7, 2)),
+            STEP_PROCESS_ERRORS,
+            true,
+            Answer::Recipe(RECIPE_PROCESS_ERRORS),
+        ),
+        (
+            "files waiting",
+            |f| project(f).files = Fact::Known(files(7, 0)),
+            STEP_PROCESS_WAITING,
+            true,
+            Answer::Recipe(RECIPE_PROCESS_WAITING),
+        ),
+        (
+            "file counts unknown",
+            |f| project(f).files = Fact::Unknown("no files folder access".into()),
+            STEP_CANNOT_TELL,
+            false,
+            Answer::Screen(SCREEN_STATUS),
+        ),
+        (
+            "serious findings unchecked",
+            |f| project(f).unchecked_serious = Fact::Known(4),
+            STEP_RECHECK_SERIOUS,
+            true,
+            Answer::Recipe(RECIPE_RECHECK_SERIOUS),
+        ),
+        (
+            "findings unknown",
+            |f| project(f).unchecked_serious = Fact::Unknown("x".into()),
+            STEP_CANNOT_TELL,
+            false,
+            Answer::Screen(SCREEN_FINDINGS),
+        ),
+        (
+            "all checked, top reminder becomes the step",
+            |f| {
+                git(f).branch = BranchVsDefault::Known {
+                    default_name: "origin/main".into(),
+                    ahead: 2,
+                    behind: None,
+                    set: set(3, 1, 0),
+                }
+            },
+            STEP_CHECK_BRANCH,
+            true,
+            Answer::Recipe(RECIPE_CHECK_BRANCH),
+        ),
+        (
+            "all checked, unreadable records",
+            |f| {
+                project(f).files = Fact::Known(FileCounts {
+                    unknown: 2,
+                    ..files(0, 0)
+                })
+            },
+            STEP_CANNOT_TELL,
+            false,
+            Answer::Screen(SCREEN_STATUS),
+        ),
+        (
+            "all checked",
+            |_| {},
+            STEP_ALL_CHECKED,
+            false,
+            Answer::Screen(SCREEN_FINDINGS),
+        ),
+        (
+            "runs unknown",
+            |f| project(f).runs = Fact::Unknown("runs folder unreadable".into()),
+            STEP_CANNOT_TELL,
+            false,
+            Answer::Screen(SCREEN_PAST_RUNS),
+        ),
+    ];
+    for (name, edit, id, paid, answer) in cases {
+        let mut f = base();
+        edit(&mut f);
+        let s = next(&f);
+        assert_eq!(
+            (s.id, s.costs_money, s.answer),
+            (id, paid, answer),
+            "{name}: {}",
+            s.words
+        );
+    }
+}
+
+// The words name counts, the limit of 50 and what is unknown (revision
+// point 4, owner decision on limits, and "when a fact is unknown the words
+// say so").
+#[test]
+fn step_words_carry_counts_limits_and_reasons() {
+    let mut f = base();
+    project(&mut f).files = Fact::Known(files(120, 0));
+    assert_eq!(
+        next(&f).words,
+        "120 files wait for an AI review: review the first 50"
+    );
+    project(&mut f).files = Fact::Known(files(1, 0));
+    assert_eq!(next(&f).words, "1 file waits for an AI review: review it");
+    project(&mut f).files = Fact::Unknown("permission denied".into());
+    assert!(next(&f).words.contains("permission denied"));
+
+    let mut f = base();
+    runs(&mut f).interrupted = Some(Interrupted::Direct {
+        run_id: "r".into(),
+        source: Some("git-diff:staged".into()),
+        files_left: 3,
+    });
+    assert_eq!(
+        next(&f).words,
+        "A check of your staged files stopped before it finished (3 files left): run the same check again"
+    );
+
+    let mut f = base();
+    project(&mut f).setup = SetupFact::Stopped {
+        at: Some(SetupPhase::Process),
+        why: SetupStop::Limit,
+    };
+    assert_eq!(
+        next(&f).words,
+        "Setup stopped at its spending or time limit during the AI review: continue setup to go on"
+    );
+}
+
+// ---- reminders (revision points 1 and 2) ----
+
+#[test]
+fn reminder_table() {
+    // The plan's own example wording.
+    let mut f = base();
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 5,
+        unstaged: 4,
+        new: 3,
+        set: set(12, 4, 0),
+    });
+    let r = advise(&f).reminders;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].id, REMINDER_UNCOMMITTED);
+    assert_eq!(
+        r[0].words,
+        "12 files changed, not committed (5 staged, 4 unstaged, 3 new): 4 not reviewed in their current version"
+    );
+    assert_eq!(
+        (r[0].count, r[0].costs_money, r[0].answer),
+        (Some(4), true, Answer::Recipe(RECIPE_CHECK_UNCOMMITTED))
+    );
+
+    // Unknown part of the set is said.
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 1,
+        unstaged: 0,
+        new: 0,
+        set: set(1, 0, 1),
+    });
+    assert!(
+        advise(&f).reminders[0]
+            .words
+            .ends_with("0 not reviewed in their current version, unknown for 1")
+    );
+    // Review not computable: the reason is shown, count is the set.
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 2,
+        unstaged: 0,
+        new: 0,
+        set: FileSet {
+            files: 2,
+            review: Fact::Unknown("records unreadable".into()),
+        },
+    });
+    let r = advise(&f).reminders;
+    assert!(
+        r[0].words.contains("records unreadable") && r[0].count == Some(2),
+        "{:?}",
+        r[0]
+    );
+    // Everything reviewed: no reminder.
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 2,
+        unstaged: 0,
+        new: 0,
+        set: set(2, 0, 0),
+    });
+    assert!(advise(&f).reminders.is_empty());
+
+    // Ahead of upstream, with "your copy of" and "behind by".
+    let mut f = base();
+    git(&mut f).upstream = Upstream::Known {
+        name: "origin/feat".into(),
+        ahead: 3,
+        behind: Some(2),
+        set: set(6, 4, 0),
+    };
+    let r = advise(&f).reminders;
+    assert_eq!(
+        r[0].words,
+        "3 commits ahead of your copy of origin/feat (behind by 2), 6 files changed: 4 not reviewed in their current version"
+    );
+    assert_eq!(r[0].answer, Answer::Recipe(RECIPE_CHECK_UNPUSHED));
+
+    // Plain lines without an upstream or a remote.
+    git(&mut f).upstream = Upstream::NoUpstream;
+    assert_eq!(advise(&f).reminders[0].id, REMINDER_NO_UPSTREAM);
+    git(&mut f).upstream = Upstream::NoRemote;
+    git(&mut f).branch = BranchVsDefault::NoDefault;
+    let ids: Vec<_> = advise(&f).reminders.iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids,
+        vec![REMINDER_NO_REMOTE],
+        "no remote: the missing default branch is not said again"
+    );
+    git(&mut f).upstream = Upstream::NoUpstream;
+    let ids: Vec<_> = advise(&f).reminders.iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![REMINDER_NO_UPSTREAM, REMINDER_NO_DEFAULT_BRANCH]);
+
+    // Branch against the default branch.
+    let mut f = base();
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 1,
+        behind: None,
+        set: set(1, 1, 0),
+    };
+    assert_eq!(
+        advise(&f).reminders[0].words,
+        "This branch is 1 commit ahead of your copy of origin/main, 1 file changed: 1 not reviewed in its current version"
+    );
+
+    // Git facts unknown.
+    let mut f = base();
+    f.git = Some(Fact::Unknown("not a git repository".into()));
+    let r = advise(&f).reminders;
+    assert_eq!((r.len(), r[0].id), (1, REMINDER_GIT_UNKNOWN));
+    assert!(r[0].words.contains("not a git repository"));
+}
+
+// Owner decision: without trust there is one line that offers git hints and
+// no git reminder, whatever git facts exist.
+#[test]
+fn untrusted_project_gets_only_the_offer() {
+    let mut f = base();
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 5,
+        unstaged: 0,
+        new: 0,
+        set: set(5, 5, 0),
+    });
+    f.git_trusted = false;
+    let a = advise(&f);
+    let ids: Vec<_> = a.reminders.iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![REMINDER_GIT_HINTS_OFF]);
+    assert_eq!(a.reminders[0].answer, Answer::Screen(SCREEN_TRUST_GIT));
+    assert_eq!(a.next.unwrap().id, STEP_ALL_CHECKED);
+}
+
+// Order by how soon the code leaves the machine; the first counted one is
+// the next step when everything else is done.
+#[test]
+fn reminders_are_ordered_uncommitted_unpushed_branch() {
+    let mut f = base();
+    let g = git(&mut f);
+    g.branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 4,
+        behind: Some(1),
+        set: set(8, 2, 0),
+    };
+    g.upstream = Upstream::Known {
+        name: "origin/feat".into(),
+        ahead: 1,
+        behind: None,
+        set: set(2, 2, 0),
+    };
+    g.uncommitted = Fact::Known(Uncommitted {
+        staged: 0,
+        unstaged: 1,
+        new: 0,
+        set: set(1, 1, 0),
+    });
+    let a = advise(&f);
+    let ids: Vec<_> = a.reminders.iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids,
+        vec![REMINDER_UNCOMMITTED, REMINDER_UNPUSHED, REMINDER_BRANCH]
+    );
+    assert_eq!(a.next.unwrap().id, STEP_CHECK_UNCOMMITTED);
+}
+
+// ---- building facts from workspace reads ----
+
+fn run(id: &str, kind: &str, phase: &str, created: &str) -> crate::workspace::RunRecord {
+    use crate::workspace::{RunKind, RunPhase, RunRecord, RunStats};
+    RunRecord {
+        run_id: id.into(),
+        record_path: id.into(),
+        project_id: Some("demo".into()),
+        kind: Some(RunKind::parse(kind)),
+        phase: Some(RunPhase::parse(phase)),
+        created_at: Some(created.into()),
+        completed_at: None,
+        pid: Some(1),
+        hostname: None,
+        agent_type: Some("pi".into()),
+        model: None,
+        matcher_slugs: vec![],
+        scan_mode: None,
+        scan_source: None,
+        scan_file_count: None,
+        invocation_mode: None,
+        process_source: None,
+        stats: RunStats::default(),
+    }
+}
+
+// Revision point 4: a run still alive is not "interrupted"; only the newest
+// run of a kind counts; a direct run keeps its source; ctrl+c leaves
+// phase "error" (cli.mjs flushActiveRuns).
+#[test]
+fn run_facts_from_records() {
+    use crate::workspace::InvocationMode;
+    let dead = |_: &crate::workspace::RunRecord| Life::Dead;
+    // Newest first, as list_runs returns them.
+    let mut direct = run("p2", "process", "error", "3");
+    direct.invocation_mode = Some(InvocationMode::Direct);
+    direct.process_source = Some("git-diff:working".into());
+    let runs = vec![
+        direct,
+        run("p1", "process", "running", "2"),
+        run("s1", "scan", "done", "1"),
+    ];
+    let mut sum = FileSummary::default();
+    sum.processing_by_run.insert("p2".into(), 4);
+    let r = run_facts(&runs, dead, Some(&sum));
+    assert_eq!(r.running, 0);
+    assert!(r.has_full_scan);
+    assert_eq!(
+        r.interrupted,
+        Some(Interrupted::Direct {
+            run_id: "p2".into(),
+            source: Some("git-diff:working".into()),
+            files_left: 4
+        })
+    );
+
+    // A newer finished run of the kind supersedes the interrupted one.
+    let runs = vec![
+        run("p3", "process", "done", "4"),
+        run("p2", "process", "error", "3"),
+    ];
+    assert_eq!(run_facts(&runs, dead, None).interrupted, None);
+
+    // Alive or on another machine: running, not interrupted.
+    let runs = vec![run("v1", "revalidate", "running", "4")];
+    for life in [Life::Alive, Life::Elsewhere] {
+        let r = run_facts(&runs, |_| life, None);
+        assert_eq!((r.running, r.interrupted.clone()), (1, None), "{life:?}");
+    }
+    let r = run_facts(&runs, dead, None);
+    assert_eq!(
+        r.interrupted,
+        Some(Interrupted::Revalidate {
+            run_id: "v1".into()
+        })
+    );
+    assert!(!r.has_full_scan);
+
+    // Triage is told apart from revalidate.
+    let mut t = run("t1", "revalidate", "error", "5");
+    t.agent_type = Some("triage".into());
+    let runs = vec![t, run("v0", "revalidate", "done", "4")];
+    assert_eq!(
+        run_facts(&runs, dead, None).interrupted,
+        Some(Interrupted::Triage {
+            run_id: "t1".into()
+        })
+    );
+}
+
+// ---- oracle and property test ----
+
+/// Steps that start paid AI work (written from the plan, not from the
+/// rule code).
+const PAID_STEPS: [&str; 12] = [
+    "first-audit",
+    "continue-setup",
+    "rerun-process",
+    "rerun-direct",
+    "rerun-revalidate",
+    "rerun-triage",
+    "process-errors",
+    "process-waiting",
+    "recheck-serious",
+    "check-uncommitted",
+    "check-unpushed",
+    "check-branch",
+];
+const GIT_REMINDERS: [&str; 10] = [
+    "uncommitted",
+    "unpushed",
+    "no-upstream",
+    "no-remote",
+    "upstream-unknown",
+    "branch",
+    "no-default-branch",
+    "branch-unknown",
+    "uncommitted-unknown",
+    "git-unknown",
+];
+
+/// Every rule the advice must never break; returns the first broken one.
+fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
+    let s = a.next.as_ref().ok_or("no next step")?;
+    let paid = PAID_STEPS.contains(&s.id);
+    if s.costs_money != paid {
+        return Err(format!(
+            "{}: cost mark {} but paid is {paid}",
+            s.id, s.costs_money
+        ));
+    }
+    if !f.deepsec_found && s.id != "install-deepsec" {
+        return Err(format!("{} without deepsec", s.id));
+    }
+    let project = f.workspace.as_ref().and_then(|w| w.project.as_ref());
+    let needs_project = !matches!(s.id, "install-deepsec" | "first-audit" | "add-project");
+    if needs_project && project.is_none() {
+        return Err(format!("{} without a workspace project", s.id));
+    }
+    if f.workspace.is_some() && s.id == "first-audit" {
+        return Err("first audit in an existing workspace".into());
+    }
+    if let Some(p) = project {
+        let known_runs = match &p.runs {
+            Fact::Known(r) => Some(r),
+            _ => None,
+        };
+        let files_held = matches!(&p.files, Fact::Known(c) if c.in_progress > 0);
+        let anything_running = p.setup == SetupFact::Running
+            || known_runs.is_some_and(|r| r.running > 0)
+            || files_held;
+        if paid && (anything_running || known_runs.is_none()) {
+            return Err(format!("paid {} while a run may be going", s.id));
+        }
+        let files = match &p.files {
+            Fact::Known(c) => Some(*c),
+            _ => None,
+        };
+        if matches!(s.id, "process-waiting") && !files.is_some_and(|c| c.waiting > 0) {
+            return Err("process-waiting without known waiting files".into());
+        }
+        if matches!(s.id, "process-errors") && !files.is_some_and(|c| c.error > 0) {
+            return Err("process-errors without known failed files".into());
+        }
+        if s.id == "recheck-serious" && !matches!(p.unchecked_serious, Fact::Known(n) if n > 0) {
+            return Err("recheck without known unchecked findings".into());
+        }
+        if s.id.starts_with("rerun-") && !known_runs.is_some_and(|r| r.interrupted.is_some()) {
+            return Err(format!("{} without an interrupted run", s.id));
+        }
+        if s.id == "all-checked" {
+            let setup_done = match &p.setup {
+                SetupFact::Complete => true,
+                SetupFact::NeverRan | SetupFact::Unknown(_) => {
+                    known_runs.is_some_and(|r| r.has_full_scan)
+                }
+                _ => false,
+            };
+            let clean = files.is_some_and(|c| {
+                c.waiting == 0 && c.error == 0 && c.unknown == 0 && c.in_progress == 0
+            });
+            if !(setup_done
+                && clean
+                && p.unchecked_serious == Fact::Known(0)
+                && !anything_running
+                && known_runs.is_some_and(|r| r.interrupted.is_none()))
+            {
+                return Err("everything checked while work is open or unknown".into());
+            }
+            if a.reminders.iter().any(|r| r.count.is_some_and(|n| n > 0)) {
+                return Err("everything checked while a reminder counts files".into());
+            }
+        }
+    }
+    for (rid, step) in [
+        ("uncommitted", "check-uncommitted"),
+        ("unpushed", "check-unpushed"),
+        ("branch", "check-branch"),
+    ] {
+        if s.id == step && !a.reminders.iter().any(|r| r.id == rid) {
+            return Err(format!("{step} without its reminder"));
+        }
+    }
+    for r in &a.reminders {
+        if r.count == Some(0) {
+            return Err(format!("{} with a zero count", r.id));
+        }
+        if r.costs_money != matches!(r.answer, Answer::Recipe(_)) {
+            return Err(format!("{}: cost mark does not match its answer", r.id));
+        }
+        if matches!(r.answer, Answer::Recipe(_)) && r.count.is_none() {
+            return Err(format!("{} opens a recipe without a count", r.id));
+        }
+        if !f.git_trusted && GIT_REMINDERS.contains(&r.id) {
+            return Err(format!("{} without trust", r.id));
+        }
+    }
+    let offers = a
+        .reminders
+        .iter()
+        .filter(|r| r.id == "git-hints-off")
+        .count();
+    if offers != usize::from(!f.git_trusted) {
+        return Err(format!(
+            "{offers} offers to turn git hints on, trusted {}",
+            f.git_trusted
+        ));
+    }
+    let pos = |id: &str| a.reminders.iter().position(|r| r.id == id);
+    let order = [pos("uncommitted"), pos("unpushed"), pos("branch")];
+    let present: Vec<usize> = order.iter().flatten().copied().collect();
+    if present.windows(2).any(|w| w[0] > w[1]) {
+        return Err("reminders out of order".into());
+    }
+    for words in std::iter::once(&s.words).chain(a.reminders.iter().map(|r| &r.words)) {
+        if words.is_empty() || words.chars().any(char::is_control) || words.contains("--") {
+            return Err(format!("words not one plain line: {words:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn reason() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["unreadable", "line\nbreak", "esc\u{1b}[31m", "x"])
+        .prop_map(str::to_string)
+}
+
+fn fact<T: std::fmt::Debug + Clone + 'static>(
+    known: impl Strategy<Value = T>,
+) -> impl Strategy<Value = Fact<T>> {
+    prop_oneof![4 => known.prop_map(Fact::Known), 1 => reason().prop_map(Fact::Unknown)]
+}
+
+fn small() -> impl Strategy<Value = usize> {
+    prop_oneof![Just(0usize), Just(1usize), 2usize..200]
+}
+
+fn file_set() -> impl Strategy<Value = FileSet> {
+    (
+        small(),
+        fact(
+            (small(), small()).prop_map(|(not_reviewed, unknown)| ReviewTally {
+                not_reviewed,
+                unknown,
+            }),
+        ),
+    )
+        .prop_map(|(files, review)| FileSet { files, review })
+}
+
+fn git_summary() -> impl Strategy<Value = GitSummary> {
+    let uncommitted = fact((small(), small(), small(), file_set()).prop_map(
+        |(staged, unstaged, new, set)| Uncommitted {
+            staged,
+            unstaged,
+            new,
+            set,
+        },
+    ));
+    let upstream = prop_oneof![
+        Just(Upstream::NoRemote),
+        Just(Upstream::NoUpstream),
+        reason().prop_map(Upstream::Unknown),
+        (small(), prop::option::of(small()), file_set()).prop_map(|(ahead, behind, set)| {
+            Upstream::Known {
+                name: "origin/x".into(),
+                ahead,
+                behind,
+                set,
+            }
+        }),
+    ];
+    let branch = prop_oneof![
+        Just(BranchVsDefault::OnDefault),
+        Just(BranchVsDefault::NoDefault),
+        reason().prop_map(BranchVsDefault::Unknown),
+        (small(), prop::option::of(small()), file_set()).prop_map(|(ahead, behind, set)| {
+            BranchVsDefault::Known {
+                default_name: "origin/main".into(),
+                ahead,
+                behind,
+                set,
+            }
+        }),
+    ];
+    (uncommitted, upstream, branch).prop_map(|(uncommitted, upstream, branch)| GitSummary {
+        uncommitted,
+        upstream,
+        branch,
+    })
+}
+
+fn setup() -> impl Strategy<Value = SetupFact> {
+    let why = prop::sample::select(vec![
+        SetupStop::NeedsInput,
+        SetupStop::Limit,
+        SetupStop::Failed,
+        SetupStop::Interrupted,
+        SetupStop::NotFinished,
+    ]);
+    let at = prop::option::of(prop::sample::select(vec![
+        SetupPhase::Coverage,
+        SetupPhase::Process,
+        SetupPhase::Other("x\ny".into()),
+    ]));
+    prop_oneof![
+        1 => Just(SetupFact::NeverRan),
+        3 => Just(SetupFact::Complete),
+        1 => Just(SetupFact::Running),
+        1 => (at, why).prop_map(|(at, why)| SetupFact::Stopped { at, why }),
+        1 => reason().prop_map(SetupFact::Unknown),
+    ]
+}
+
+fn interrupted() -> impl Strategy<Value = Option<Interrupted>> {
+    prop_oneof![
+        3 => Just(None),
+        1 => Just(Some(Interrupted::Process { run_id: "r".into() })),
+        1 => (prop::option::of(prop::sample::select(vec!["git-diff:HEAD~2", "files:cli", "files-from:/tmp/a\nb", "odd"])), small())
+            .prop_map(|(s, files_left)| Some(Interrupted::Direct { run_id: "r".into(), source: s.map(str::to_string), files_left })),
+        1 => Just(Some(Interrupted::Revalidate { run_id: "r".into() })),
+        1 => Just(Some(Interrupted::Triage { run_id: "r".into() })),
+    ]
+}
+
+fn project_facts() -> impl Strategy<Value = ProjectFacts> {
+    let runs = fact(
+        (
+            prop_oneof![3 => Just(0usize), 1 => 1usize..3],
+            any::<bool>(),
+            interrupted(),
+        )
+            .prop_map(|(running, has_full_scan, interrupted)| RunFacts {
+                running,
+                has_full_scan,
+                interrupted,
+            }),
+    );
+    let counts = fact(
+        (
+            small(),
+            small(),
+            small(),
+            small(),
+            prop_oneof![3 => Just(0usize), 1 => 1usize..3],
+        )
+            .prop_map(
+                |(waiting, in_progress, analyzed, error, unknown)| FileCounts {
+                    waiting,
+                    in_progress,
+                    analyzed,
+                    error,
+                    unknown,
+                },
+            ),
+    );
+    (setup(), runs, counts, fact(small())).prop_map(|(setup, runs, files, unchecked_serious)| {
+        ProjectFacts {
+            setup,
+            runs,
+            files,
+            unchecked_serious,
+        }
+    })
+}
+
+fn facts() -> impl Strategy<Value = Facts> {
+    let workspace = prop_oneof![
+        1 => Just(None),
+        1 => Just(Some(WorkspaceFacts { project: None })),
+        6 => project_facts().prop_map(|p| Some(WorkspaceFacts { project: Some(p) })),
+    ];
+    let git = prop_oneof![1 => Just(None), 1 => reason().prop_map(|r| Some(Fact::Unknown(r))), 4 => git_summary().prop_map(|g| Some(Fact::Known(g)))];
+    (prop::bool::weighted(0.9), workspace, any::<bool>(), git).prop_map(
+        |(deepsec_found, workspace, git_trusted, git)| Facts {
+            deepsec_found,
+            workspace,
+            git_trusted,
+            git,
+        },
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+    // Brief and plan §F: the advice never breaks a forbidden pair of the
+    // oracle, for any facts.
+    #[test]
+    fn advice_never_breaks_the_oracle(f in facts()) {
+        let a = advise(&f);
+        if let Err(broken) = oracle(&f, &a) {
+            return Err(TestCaseError::fail(format!("{broken}\nfacts: {f:?}\nadvice: {a:?}")));
+        }
+    }
+}
+
+// The oracle is not vacuous: hand-made bad advice breaks it.
+#[test]
+fn oracle_rejects_bad_advice() {
+    let f = base();
+    let good = advise(&f);
+    assert_eq!(oracle(&f, &good), Ok(()));
+    let mut unmarked = good.clone();
+    unmarked.next = Some(Step {
+        id: STEP_PROCESS_WAITING,
+        words: "x".into(),
+        costs_money: false,
+        answer: Answer::Recipe(RECIPE_PROCESS_WAITING),
+    });
+    assert!(oracle(&f, &unmarked).is_err());
+    let mut zero = good.clone();
+    zero.reminders.push(Reminder {
+        id: REMINDER_UNCOMMITTED,
+        words: "x".into(),
+        count: Some(0),
+        costs_money: true,
+        answer: Answer::Recipe(RECIPE_CHECK_UNCOMMITTED),
+    });
+    assert!(oracle(&f, &zero).is_err());
+    let mut f2 = base();
+    project(&mut f2).files = Fact::Known(files(3, 0));
+    assert!(
+        oracle(&f2, &good).is_err(),
+        "everything checked while files wait"
+    );
+}

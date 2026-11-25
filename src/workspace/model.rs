@@ -135,6 +135,74 @@ text_enum!(
 );
 
 text_enum!(
+    /// How a scan run chose its files (`RunMeta.scannerConfig.mode`). deepsec
+    /// 2.3.16 writes `files` for the scan inside `process --diff/--files`
+    /// (cli.mjs scanFiles) and writes no mode for a full `scan` (cli.mjs
+    /// scan, `scannerConfig: { matcherSlugs }`); the schema also allows
+    /// `full`.
+    ScanMode {
+        Full => "full",
+        Files => "files",
+    }
+);
+
+text_enum!(
+    /// How a process run chose its files (`processorConfig.invocationMode`):
+    /// `scan` takes the records a scan left waiting, `direct` the file list
+    /// of `--diff`, `--diff-staged`, `--diff-working`, `--files` or
+    /// `--files-from` (cli.mjs process2, `directMode = params.filePaths !==
+    /// void 0`).
+    InvocationMode {
+        Scan => "scan",
+        Direct => "direct",
+    }
+);
+
+text_enum!(
+    /// A phase of `deepsec setup` (keys of `setup-state.json` `phases`), in
+    /// the order setup runs them (cli.mjs runSetupWorkflow; labels in
+    /// `phaseLabel`). `Ord` follows this order.
+    SetupPhase {
+        Scaffold => "scaffold",
+        Install => "install",
+        Login => "login",
+        Info => "info",
+        BaselineScan => "baseline-scan",
+        Coverage => "coverage",
+        Matchers => "matchers",
+        FinalScan => "final-scan",
+        Process => "process",
+    }
+);
+
+text_enum!(
+    /// Status of one setup phase (`startPhase`, `completePhase`, `failPhase`).
+    SetupPhaseStatus {
+        Running => "running",
+        Complete => "complete",
+        Error => "error",
+    }
+);
+
+/// What a run covered, from its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunScope {
+    /// A full `scan` (no `scannerConfig.mode`, or `full`), or a process run
+    /// in `scan` mode (it takes every waiting record of the project).
+    Full,
+    /// A run on a file list. `source` is deepsec's label: `git-diff:<ref>`,
+    /// `git-diff:staged`, `git-diff:working`, `files:cli` or
+    /// `files-from:<path>` (cli.mjs resolveFiles). The list itself is not
+    /// in the run record.
+    Direct { source: Option<String> },
+    /// A revalidate or triage run (they act on findings, not files).
+    Findings,
+    /// The record does not say (type missing, or a mode this reader does not
+    /// know).
+    Unknown,
+}
+
+text_enum!(
     /// Which kind of run wrote an analysis entry (`AnalysisEntry.phase`).
     /// A missing value means `process` (config.d.ts).
     AnalysisPhase {
@@ -336,6 +404,17 @@ pub struct RunRecord {
     pub model: Option<String>,
     /// `scannerConfig.matcherSlugs`.
     pub matcher_slugs: Vec<String>,
+    /// `scannerConfig.mode`; `None` for a full scan in deepsec 2.3.16.
+    pub scan_mode: Option<ScanMode>,
+    /// `scannerConfig.source`: the file-source label of a `files` scan.
+    pub scan_source: Option<String>,
+    /// `scannerConfig.fileCount`: files named to a `files` scan.
+    pub scan_file_count: Option<f64>,
+    /// `processorConfig.invocationMode`; `None` in records written before
+    /// deepsec added direct mode.
+    pub invocation_mode: Option<InvocationMode>,
+    /// `processorConfig.source`: the file-source label of a direct run.
+    pub process_source: Option<String>,
     pub stats: RunStats,
 }
 
@@ -351,6 +430,41 @@ impl RunRecord {
             self.kind,
             Some(RunKind::Process) | Some(RunKind::Revalidate)
         ) && matches!(self.phase, Some(RunPhase::Running) | Some(RunPhase::Error))
+    }
+
+    /// What the run covered. A process record without `invocationMode`
+    /// (older deepsec) counts as `Full`: direct mode did not exist then.
+    pub fn scope(&self) -> RunScope {
+        match &self.kind {
+            Some(RunKind::Scan) => match &self.scan_mode {
+                None | Some(ScanMode::Full) => RunScope::Full,
+                Some(ScanMode::Files) => RunScope::Direct {
+                    source: self.scan_source.clone(),
+                },
+                Some(ScanMode::Other(_)) => RunScope::Unknown,
+            },
+            Some(RunKind::Process) => match &self.invocation_mode {
+                None | Some(InvocationMode::Scan) => RunScope::Full,
+                Some(InvocationMode::Direct) => RunScope::Direct {
+                    source: self.process_source.clone(),
+                },
+                Some(InvocationMode::Other(_)) => RunScope::Unknown,
+            },
+            Some(RunKind::Revalidate) => RunScope::Findings,
+            Some(RunKind::Other(_)) | None => RunScope::Unknown,
+        }
+    }
+
+    /// A full `scan` of the project (not the scan inside a direct process
+    /// run). "Never scanned" in the advice means no such record.
+    pub fn is_full_scan(&self) -> bool {
+        self.kind == Some(RunKind::Scan) && self.scope() == RunScope::Full
+    }
+
+    /// A `triage` run: deepsec records it as type `revalidate` with
+    /// `processorConfig.agentType` `triage` (cli.mjs triage).
+    pub fn is_triage(&self) -> bool {
+        self.kind == Some(RunKind::Revalidate) && self.agent_type.as_deref() == Some("triage")
     }
 
     /// Cost in USD from `stats.totalCostUsd`. deepsec does not always set it,

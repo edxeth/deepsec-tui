@@ -8,6 +8,7 @@
 mod config_scan;
 mod discovery;
 mod error;
+mod file_facts;
 mod filter;
 mod findings;
 mod json;
@@ -15,8 +16,12 @@ mod model;
 mod projects;
 mod read;
 mod runs;
+mod setup_state;
+mod sha256;
 mod slugs;
 
+#[cfg(test)]
+mod facts_tests;
 #[cfg(test)]
 mod filter_props;
 #[cfg(test)]
@@ -28,16 +33,25 @@ pub use discovery::{
     is_valid_project_id,
 };
 pub use error::WorkspaceError;
+pub use file_facts::{
+    CheckLimits, DEFAULT_MAX_FILE_BYTES, FileCounts, FileSummary, RecordVersion, ReviewCounts,
+    Reviewed, check_paths, deepsec_content_hash, deepsec_skips_path, read_record_version,
+    reviewed_in_current_version, summarize_files,
+};
 pub use filter::{
     FindingFilter, SortKey, VerdictMatch, filter_findings, path_has_prefix, sort_findings,
 };
 pub use findings::{FindingsLoad, load_findings};
 pub use model::{
-    AnalysisInfo, AnalysisPhase, Confidence, ErrorRecord, FileStatus, Finding, LoadWarning, Owners,
-    Person, Revalidation, RunKind, RunPhase, RunRecord, RunStats, Severity, Triage, TriagePriority,
-    Verdict,
+    AnalysisInfo, AnalysisPhase, Confidence, ErrorRecord, FileStatus, Finding, InvocationMode,
+    LoadWarning, Owners, Person, Revalidation, RunKind, RunPhase, RunRecord, RunScope, RunStats,
+    ScanMode, SetupPhase, SetupPhaseStatus, Severity, Triage, TriagePriority, Verdict,
 };
 pub use projects::{ProjectList, ProjectSummary, list_projects};
 pub use read::{MAX_JSON_DEPTH, MAX_RECORD_BYTES, is_valid_run_id, open_record, read_record};
 pub use runs::{RunList, list_runs};
+pub use setup_state::{
+    SETUP_LOCK_FILE, SetupError, SetupProgress, SetupRead, SetupState, SetupStop,
+    read_setup_lock_pid, read_setup_state,
+};
 pub use slugs::{SlugList, SlugSource, builtin_slugs, locate_deepsec_dist, matcher_slugs};

@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::discovery::Workspace;
 use super::error::WorkspaceError;
 use super::json::Fields;
-use super::model::{LoadWarning, RunKind, RunPhase, RunRecord, RunStats};
+use super::model::{InvocationMode, LoadWarning, RunKind, RunPhase, RunRecord, RunStats, ScanMode};
 use super::read::{DataReader, is_valid_run_id, json_error};
 
 /// Result of [`list_runs`].
@@ -127,16 +127,28 @@ fn read_run(
         agent_type: None,
         model: None,
         matcher_slugs: Vec::new(),
+        scan_mode: None,
+        scan_source: None,
+        scan_file_count: None,
+        invocation_mode: None,
+        process_source: None,
         stats: RunStats::default(),
     };
     if let Some(processor) = f.object("processorConfig", false) {
         let mut p = Fields::new(processor, "processorConfig".to_string(), path, f.warnings());
         run.agent_type = p.string("agentType", true);
         run.model = p.string("model", true);
+        run.invocation_mode = p
+            .string("invocationMode", false)
+            .map(|m| InvocationMode::parse(&m));
+        run.process_source = p.string("source", false);
     }
     if let Some(scanner) = f.object("scannerConfig", false) {
         let mut s = Fields::new(scanner, "scannerConfig".to_string(), path, f.warnings());
         run.matcher_slugs = s.strings("matcherSlugs", true);
+        run.scan_mode = s.string("mode", false).map(|m| ScanMode::parse(&m));
+        run.scan_source = s.string("source", false);
+        run.scan_file_count = s.number("fileCount", false);
     }
     if let Some(stats) = f.object("stats", true) {
         let mut s = Fields::new(stats, "stats".to_string(), path, f.warnings());

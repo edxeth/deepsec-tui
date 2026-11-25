@@ -70,7 +70,7 @@ pub fn load_findings(ws: &Workspace, project_id: &str) -> Result<FindingsLoad, W
     Ok(load)
 }
 
-fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+pub(super) fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
