@@ -653,10 +653,9 @@ while :; do sleep 0.1; done
     wait_for(&mut app, &format!("{} stopped", G.stopped));
     let t = text(&mut app);
     assert!(t.contains("Stopped by you after 1 of 4 batches."), "{t}");
-    assert!(t.contains("r resume"), "{t}");
+    assert!(t.contains("r review and run"), "{t}");
     assert!(!alive(pid));
-    key(&mut app, KeyCode::Char('r'));
-    assert_eq!(app.titles().last().unwrap(), "Review");
+    // What r opens after the stop: a_stopped_process_run_opens_a_new_run_through_the_rerun_recipe.
 }
 
 // §8.11 Stopping: ctrl+c forces with SIGTERM, then SIGKILL when the child still runs.
@@ -1337,4 +1336,232 @@ fn summary_title_uses_the_pane_form_and_keeps_the_marker_colour() {
         .unwrap();
     assert!(log.starts_with("┏━ Log ━"), "{log}");
     assert!(log.ends_with("━ following newest ━┓"), "{log}");
+}
+
+// ---------------------------------------------------------------- run again
+
+/// The screen as one line of words: borders gone, rows joined, so a
+/// sentence wrapped over two rows is found whole.
+fn flat(app: &mut App) -> String {
+    screen(app, 120, 36)
+        .iter()
+        .map(|r| r.replace(['┃', '│'], " ").trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The Pi config of the fixture: one model, alpha/a1, so a re-run keeps
+/// the model and level of the run that stopped.
+fn with_pi(fx: &Fx, mut ctx: Ctx) -> Ctx {
+    use crate::app::ctx::PiState;
+    use crate::config::{self, Baseline};
+    let agent = fx.ws.join("../../agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(
+        agent.join("models.json"),
+        r#"{"providers": {"alpha": {"baseUrl": "http://x.invalid", "api": "openai-completions",
+            "models": [{"id": "a1", "name": "Alpha One", "reasoning": true}]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        agent.join("settings.json"),
+        r#"{"defaultModel": "alpha/a1"}"#,
+    )
+    .unwrap();
+    ctx.agent_dir = agent.clone();
+    ctx.pi = PiState::from_load(&agent, config::load(&agent, &Baseline::None));
+    ctx
+}
+
+/// A run of cmd with alpha/a1 at level high and the extra values, ended
+/// by the script.
+fn ended_with(script: &str, cmd: CommandId, values: &[(&str, &str)]) -> (Fx, App) {
+    let (fx, ctx) = fixture(script);
+    let ctx = with_pi(&fx, ctx);
+    let mut p = plan(&fx, cmd);
+    if p.draft.uses_model() {
+        p.draft.model = Some(ModelChoice {
+            provider: "alpha".into(),
+            id: "a1".into(),
+            name: None,
+        });
+        p.draft.thinking = Some(ThinkingLevel::High);
+    }
+    for (k, v) in values {
+        p.draft.values.insert((*k).into(), (*v).into());
+    }
+    let mut app = start_with(ctx, |c| RunViewScreen::new(p, c));
+    app.wait_jobs();
+    (fx, app)
+}
+
+/// A process run that prints its run id, then fails (exit 1).
+const FAILED_WITH_RUN_ID: &str = "#!/bin/sh
+echo 'Processing project web-store'
+echo '  Resuming run: 20261124131502-a1b2c3d4e5f60718'
+echo 'Batch 1/2: Processing batch 1/2 (5 files, 2 in flight)'
+echo '  Batch 1/2 failed: Agent output did not include the target file (1 in flight, 1/2 done)'
+echo '1 batch(es) errored — exiting 1 (agent failure, not a clean review).'
+exit 1
+";
+
+// F7: a stopped full process run is run again as a new run through the
+// re-run recipe Past runs uses (rerun-process: limit 50, the run's model
+// and level), never as a resume by run id; the words say the finished
+// batches are kept and point to no resume in Past runs.
+#[test]
+fn a_stopped_process_run_opens_a_new_run_through_the_rerun_recipe() {
+    let script = "#!/bin/sh
+echo $$ > pid
+trap 'exit 130' INT
+echo 'Processing project web-store'
+echo '  Resuming run: 20261124131502-a1b2c3d4e5f60718'
+echo 'Batch 1/4: Processing batch 1/4 (5 files, 3 in flight)'
+echo '  Batch 1/4 complete: 5 analyses, 0 findings (3 in flight, 1/4 done)'
+while :; do sleep 0.1; done
+";
+    let (fx, ctx) = fixture(script);
+    let ctx = with_pi(&fx, ctx);
+    let mut p = plan(&fx, CommandId::Process);
+    p.draft.model = Some(ModelChoice {
+        provider: "alpha".into(),
+        id: "a1".into(),
+        name: None,
+    });
+    p.draft.thinking = Some(ThinkingLevel::High);
+    let mut app = start_with(ctx, |c| RunViewScreen::new(p, c));
+    wait_for(&mut app, "1 of 4 done");
+    key(&mut app, KeyCode::Esc);
+    let dialog = flat(&mut app);
+    assert!(dialog.contains("Finished batches are kept"), "{dialog}");
+    assert!(dialog.contains("continues with what is left"), "{dialog}");
+    assert!(!dialog.contains("Past runs"), "{dialog}");
+    assert!(!dialog.to_lowercase().contains("resume"), "{dialog}");
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &format!("{} stopped", G.stopped));
+    let t = flat(&mut app);
+    assert!(t.contains("Stopped by you after 1 of 4 batches."), "{t}");
+    assert!(t.contains("Finished batches are kept"), "{t}");
+    assert!(!t.to_lowercase().contains("resume"), "{t}");
+    assert!(t.contains("r review and run"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(!s.contains("--run-id"), "{s}");
+    assert!(s.contains("--limit 50"), "{s}");
+    assert!(s.contains("--project-id web-store"), "{s}");
+    assert!(s.contains("--model alpha/a1"), "{s}");
+    assert!(s.contains("--thinking-level high"), "{s}");
+    assert!(s.contains("Finish an AI review that stopped"), "{s}");
+}
+
+// F7: after an out-of-credits stop the words say what to do first (add
+// credits), and r opens the same new run, without a run id.
+#[test]
+fn out_of_credits_says_what_to_do_first_and_runs_again_without_a_run_id() {
+    let script = "#!/bin/sh
+echo '  Resuming run: 20261124131502-a1b2c3d4e5f60718'
+echo 'Batch 1/4: Processing batch 1/4 (5 files, 1 in flight)'
+echo '  Batch 1/4 complete: 5 analyses, 0 findings (0 in flight, 1/4 done)'
+echo '  Processing stopped: northwind quota/credits exhausted (5 analyses, 0 batch(es) failed before stop)'
+exit 1
+";
+    let (_fx, mut app) = ended_with(script, CommandId::Process, &[]);
+    let t = flat(&mut app);
+    assert!(t.contains("! out of credits"), "{t}");
+    assert!(
+        t.contains("Stopped: northwind credits ran out after 1 of 4 batches. First add credits"),
+        "{t}"
+    );
+    assert!(!t.to_lowercase().contains("resume"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(!s.contains("--run-id"), "{s}");
+    assert!(s.contains("--limit 50"), "{s}");
+}
+
+// F7: a failed revalidate or triage run opens a new run of its own re-run
+// recipe, as in Past runs (rerun-revalidate, rerun-triage), without a run id.
+#[test]
+fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
+    let (_fx, mut app) = ended_with(FAILED_WITH_RUN_ID, CommandId::Revalidate, &[]);
+    let t = flat(&mut app);
+    assert!(t.contains("Finished batches are kept"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("deepsec revalidate"), "{s}");
+    assert!(s.contains("--min-severity HIGH"), "{s}");
+    assert!(!s.contains("--run-id"), "{s}");
+
+    let (_fx, mut app) = ended_with("#!/bin/sh\nexit 1\n", CommandId::Triage, &[]);
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("deepsec triage"), "{s}");
+    assert!(s.contains("Finish a triage that stopped"), "{s}");
+}
+
+// F7: a stopped change check offers the matching check as Past runs does:
+// a list made again now (uncommitted), deepsec's own diff again (--diff
+// <ref>), or the settings when no list is known. Its words say that a new
+// check reads all its files again (cli.mjs 72741-72752, 72802-72816).
+#[test]
+fn a_stopped_change_check_offers_the_matching_check() {
+    let (_fx, mut app) = ended_with(
+        FAILED_WITH_RUN_ID,
+        CommandId::Process,
+        &[("diff-working", "")],
+    );
+    let t = flat(&mut app);
+    assert!(t.contains("reads all its files again"), "{t}");
+    assert!(!t.to_lowercase().contains("resume"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    let note = app.note().unwrap().text.clone();
+    assert!(note.contains("did not keep the list"), "{note}");
+    app.wait_jobs();
+    assert_ne!(app.titles().last().unwrap(), "Review");
+
+    let (_fx, mut app) = ended_with(FAILED_WITH_RUN_ID, CommandId::Process, &[("diff", "main")]);
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("--diff main"), "{s}");
+    assert!(!s.contains("--run-id"), "{s}");
+
+    let (_fx, mut app) = ended_with(
+        FAILED_WITH_RUN_ID,
+        CommandId::Process,
+        &[("files", "src/a.ts")],
+    );
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Settings");
+    assert!(app.note().unwrap().text.contains("kept no list"));
+}
+
+// F7: the stop dialog of a change check says that running it again reads
+// all its files again, and sends nobody to Past runs.
+#[test]
+fn stop_dialog_of_a_change_check_says_its_files_are_read_again() {
+    let script = "#!/bin/sh\necho $$ > pid\ntrap 'exit 130' INT\necho 'Batch 1/4: Processing batch 1/4 (5 files, 3 in flight)'\nwhile :; do sleep 0.1; done\n";
+    let (fx, ctx) = fixture(script);
+    let mut p = plan(&fx, CommandId::Process);
+    p.draft.values.insert("diff".into(), "main".into());
+    let mut app = start_with(ctx, |c| RunViewScreen::new(p, c));
+    wait_for(&mut app, "Batch 1/4");
+    key(&mut app, KeyCode::Esc);
+    let t = flat(&mut app);
+    assert!(t.contains("Stop this run?"), "{t}");
+    assert!(t.contains("Finished batches are kept"), "{t}");
+    assert!(t.contains("reads all its files again"), "{t}");
+    assert!(!t.contains("Past runs"), "{t}");
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &format!("{} stopped", G.stopped));
 }

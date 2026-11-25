@@ -283,7 +283,7 @@ impl Facts {
         }
     }
 
-    /// The run id, for display and as the --run-id of a resume. An id read
+    /// The run id, for display. An id read
     /// from deepsec's output counts only when it is a valid run id (a file
     /// name in runs/, workspace::is_valid_run_id); the disk watcher checks
     /// its own.
@@ -300,8 +300,8 @@ impl Facts {
 mod run_id_tests {
     use super::*;
 
-    // Process-control seam: a run id parsed from deepsec's output becomes the
-    // --run-id of a resume only when it is a valid run id.
+    // Process-control seam: a run id parsed from deepsec's output is shown
+    // only when it is a valid run id.
     #[test]
     fn output_run_id_is_validated() {
         let mut f = Facts::new(Instant::now());
@@ -487,12 +487,60 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     }
 }
 
+/// What r opens after a run that stopped or failed (the offer Past runs
+/// makes for the same kind of run, runs::stopped_offer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// The same settings, on the review screen.
+    Same,
+    /// A new run through a re-run recipe (a full process, revalidate or
+    /// triage run): it takes what the stopped run left (a new process takes
+    /// the pending and error files, cli.mjs 72750-72757, and after a quota
+    /// stop the files in flight are pending again, 73010-73018; revalidate
+    /// and triage skip what was checked or sorted, 73127 and 72410).
+    Rest,
+    /// A change check: the matching check. deepsec claims every file of a
+    /// file list again, also those the stopped run finished (72722-72736,
+    /// inForceMode 72803 and 72817), so a new check reads all its files
+    /// again.
+    Check,
+}
+
+impl Again {
+    /// The sentence about the finished batches and what running it again
+    /// does; empty for Same.
+    pub fn kept(self) -> &'static str {
+        match self {
+            Again::Same => "",
+            Again::Rest => {
+                "Finished batches are kept; running it again continues with what is left."
+            }
+            Again::Check => {
+                "Finished batches are kept, but running the check again reads all its files again."
+            }
+        }
+    }
+
+    /// What is kept and what r opens, for the end state.
+    fn r_does(self) -> &'static str {
+        match self {
+            Again::Same => "r runs it again.",
+            Again::Rest => {
+                "Finished batches are kept; r opens a new run that continues with what is left."
+            }
+            Again::Check => {
+                "Finished batches are kept, but a new check reads all its files again; r opens it."
+            }
+        }
+    }
+}
+
 /// What the sentences need to know besides the facts.
 pub struct SentenceCtx<'a> {
     pub command: CommandId,
     pub batched: bool,
     pub costs_money: bool,
-    pub resumable: bool,
+    pub again: Again,
     pub facts: &'a Facts,
 }
 
@@ -503,11 +551,7 @@ impl SentenceCtx<'_> {
     }
 
     fn again(&self) -> &'static str {
-        if self.resumable {
-            "r prepares a resume."
-        } else {
-            "r runs it again."
-        }
+        self.again.r_does()
     }
 
     pub fn running(&self, quiet: Option<Duration>) -> String {
@@ -596,12 +640,12 @@ impl SentenceCtx<'_> {
                     .batches_of()
                     .map(|b| format!(" after {b} batches"))
                     .unwrap_or_default();
-                let next = if self.resumable {
-                    "Add credits, then r prepares a resume."
-                } else {
-                    "Add credits, then r runs it again."
-                };
-                format!("Stopped: {what} ran out{after}. {next}")
+                // deepsec prints where to add them (renderQuotaMessage,
+                // 79041-79092, called at 79227, 79337 and 79675).
+                format!(
+                    "Stopped: {what} ran out{after}. First add credits; the log says where. {}",
+                    self.again()
+                )
             }
             End::NeedsInput => {
                 "Stopped: deepsec needs an answer it cannot get here (exit code 2). r runs it again."
@@ -620,12 +664,14 @@ impl SentenceCtx<'_> {
                         " {n} batches failed; their files are retried on the next run."
                     ));
                 }
-                s.push_str(" r runs again.");
+                s.push(' ');
+                s.push_str(self.again());
                 s
             }
             End::Signal(sig) => format!(
-                "Failed: deepsec was ended by {}. r runs again.",
-                signal_name(*sig)
+                "Failed: deepsec was ended by {}. {}",
+                signal_name(*sig),
+                self.again()
             ),
         }
     }

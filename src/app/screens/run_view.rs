@@ -30,11 +30,13 @@ use crate::app::launch::{Launch, LaunchPlan};
 use crate::app::screen::{Action, Msg, Screen};
 use crate::app::screens::findings::FindingsScreen;
 use crate::app::screens::review::ReviewScreen;
-use crate::deepsec::CommandId;
+use crate::app::screens::runs::{Offer, Previous, Rerunner, stopped_offer};
+use crate::deepsec::{CommandId, Values};
 use crate::run::disk::{DiskEvent, DiskWatchConfig, DiskWatcher};
 use crate::run::{ExitOutcome, Progress, RunControl, RunEvent, RunMode, Started};
 use crate::ui::clean::clean_line;
 use crate::ui::widgets::context_parts;
+use crate::workspace::{RunKind, RunScope};
 
 /// SIGKILL follows a forced stop (SIGTERM) after this long (DESIGN.md §5).
 const KILL_AFTER: Duration = Duration::from_secs(5);
@@ -103,6 +105,8 @@ pub struct RunViewScreen {
     cancel: Arc<AtomicBool>,
     kill_after: Duration,
     ascii: bool,
+    /// Opens the new run r offers after a stop (shared with Past runs).
+    rerun: Rerunner,
 }
 
 /// Phase of the run, derived from the state.
@@ -157,6 +161,7 @@ impl RunViewScreen {
             cancel: Arc::new(AtomicBool::new(false)),
             kill_after: KILL_AFTER,
             ascii,
+            rerun: Rerunner::default(),
         }
     }
 
@@ -182,8 +187,29 @@ impl RunViewScreen {
         self.command.spec().costs_money
     }
 
-    fn resumable(&self) -> bool {
-        self.command.spec().field("run-id").is_some() && self.facts.run_id().is_some()
+    /// What Past runs offers for a run of this kind that did not finish
+    /// (runs::stopped_offer). The run view's own draft says what deepsec
+    /// records: the command, and for process the file source. A run that
+    /// ends here unfinished counts as failed (a scan is run again then).
+    fn offer(&self) -> Offer {
+        let (kind, scope, triage) = match self.command {
+            CommandId::Process => (RunKind::Process, process_scope(&self.draft.values), false),
+            CommandId::Revalidate => (RunKind::Revalidate, RunScope::Findings, false),
+            // deepsec records a triage run as revalidate (cli.mjs 72428-72433).
+            CommandId::Triage => (RunKind::Revalidate, RunScope::Findings, true),
+            CommandId::Scan => (RunKind::Scan, RunScope::Full, false),
+            _ => return Offer::Other,
+        };
+        stopped_offer(Some(&kind), &scope, triage, true)
+    }
+
+    /// What r opens after this run, for the words.
+    fn again(&self) -> model::Again {
+        match self.offer() {
+            Offer::Rerun(_) => model::Again::Rest,
+            Offer::Check(_) => model::Again::Check,
+            _ => model::Again::Same,
+        }
     }
 
     /// The end state of a run that was to write a pull-request comment
@@ -222,7 +248,7 @@ impl RunViewScreen {
             command: self.command,
             batched: self.batched(),
             costs_money: self.costs_money(),
-            resumable: self.resumable(),
+            again: self.again(),
             facts: &self.facts,
         }
     }
@@ -293,8 +319,8 @@ impl RunViewScreen {
     }
 
     /// The disk watcher for batch commands with a known project. For a
-    /// resume its counts and cost are those of this resume (see
-    /// DiskWatchConfig::resume_run_id).
+    /// resume (a run id typed in the settings) its counts and cost are
+    /// those of this resume (see DiskWatchConfig::resume_run_id).
     fn disk_config(&self, ctx: &Ctx, pid: u32) -> Option<DiskWatchConfig> {
         if !self.batched() {
             return None;
@@ -482,26 +508,59 @@ impl RunViewScreen {
         match end {
             End::Findings(_) => keys.push(KeyId::Findings),
             End::Done | End::Nothing(_) => {}
-            End::Stopped { .. } | End::Credits(_) if self.resumable() => keys.push(KeyId::Resume),
             _ => keys.push(KeyId::Run),
         }
         keys.extend([KeyId::Back, KeyId::Scroll, KeyId::Newest, KeyId::Quit]);
         keys
     }
 
-    fn review(&self, ctx: &Ctx, resume: bool) -> Action {
-        let mut draft = self.draft.clone();
-        if resume {
-            match self.facts.run_id() {
-                Some(id) => {
-                    draft.values.insert("run-id".into(), id.to_string());
-                }
-                None => {
-                    return Action::err("The run id is not known, so there is nothing to resume.");
-                }
+    /// r after the run: for a run that did not finish, what Past runs
+    /// offers for its kind (a new run through the re-run recipe, or the
+    /// matching change check); else the same settings on the review screen.
+    /// Never adds a run id.
+    fn run_again(&mut self, end: &End, ctx: &Ctx) -> Action {
+        let unfinished = !matches!(end, End::Done | End::Nothing(_) | End::Findings(_));
+        let project = self
+            .draft
+            .values
+            .get("project-id")
+            .cloned()
+            .or_else(|| ctx.project.clone());
+        let offer = self.offer();
+        match (unfinished, project, &offer) {
+            (true, Some(project), Offer::Rerun(_) | Offer::Check(_)) => {
+                let prev = Previous {
+                    raw_model: self.draft.model_slug(),
+                    model: self.model.clone(),
+                    thinking: self.draft.thinking.map(|t| t.as_str().to_string()),
+                };
+                self.rerun.open(offer, &project, &prev, ctx)
             }
+            _ => Action::Push(Box::new(ReviewScreen::new(self.draft.clone(), ctx))),
         }
-        Action::Push(Box::new(ReviewScreen::new(draft, ctx)))
+    }
+}
+
+/// What deepsec records as the files of a process run: a full run, or a
+/// direct run with the label resolveFiles gives its source (cli.mjs
+/// 78852-78869; one source only, checked in that order). A toggle is on
+/// when its key is present (deepsec::argv).
+fn process_scope(values: &Values) -> RunScope {
+    let label = if let Some(r) = values.get("diff") {
+        format!("git-diff:{r}")
+    } else if values.contains_key("diff-staged") {
+        "git-diff:staged".to_string()
+    } else if values.contains_key("diff-working") {
+        "git-diff:working".to_string()
+    } else if values.contains_key("files") {
+        "files:cli".to_string()
+    } else if let Some(f) = values.get("files-from") {
+        format!("files-from:{f}")
+    } else {
+        return RunScope::Full;
+    };
+    RunScope::Direct {
+        source: Some(label),
     }
 }
 
@@ -632,8 +691,7 @@ impl Screen for RunViewScreen {
                 Action::note("deepsec is stopping. ctrl+c stops it now.")
             }
             (Phase::Ended(_), KeyId::Findings) => Action::Push(Box::new(FindingsScreen::new(ctx))),
-            (Phase::Ended(_), KeyId::Resume) => self.review(ctx, true),
-            (Phase::Ended(_), KeyId::Run) => self.review(ctx, false),
+            (Phase::Ended(end), KeyId::Run) => self.run_again(&end, ctx),
             (Phase::Ended(_), KeyId::Back) => Action::Pop,
             _ => Action::None,
         }
@@ -670,6 +728,21 @@ impl Screen for RunViewScreen {
         self.start(ctx)
     }
 
+    /// The key table's texts of esc and r speak of a resume; here a stopped
+    /// run is run again as a new run (DESIGN.md §8.7).
+    fn key_help(&self, key: KeyId) -> Option<&'static str> {
+        match key {
+            KeyId::Stop if self.batched() => Some(
+                "Stop the run, after asking. ctrl+c does the same. Finished batches are kept; running it again continues with what is left, except a change check, which reads all its files again.",
+            ),
+            KeyId::Stop => Some("Stop the run, after asking. ctrl+c does the same."),
+            KeyId::Run => Some(
+                "Go to the review screen; nothing runs before you confirm there. After a process, re-check or triage run that did not finish: a new run that takes what is left, as Past runs offers. After a change check: the matching check, with its files listed again. Otherwise: the same settings again.",
+            ),
+            _ => None,
+        }
+    }
+
     /// DESIGN.md §5: the stop dialog has no help ('?' does nothing).
     fn help_available(&self) -> bool {
         self.dialog.is_none()
@@ -681,7 +754,11 @@ impl Screen for RunViewScreen {
         !matches!(self.phase(), Phase::Ended(_))
     }
 
-    fn on_message(&mut self, msg: Msg, _ctx: &Ctx) -> Action {
+    fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
+        let msg = match self.rerun.on_message(msg, ctx) {
+            Ok(a) => return a,
+            Err(m) => m,
+        };
         let Ok(msg) = msg.downcast::<RunMsg>() else {
             return Action::None;
         };

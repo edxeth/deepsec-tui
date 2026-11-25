@@ -552,14 +552,16 @@ fn draw_dialog(s: &RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
     let Some(d) = s.dialog else { return };
     let w = 64.min(area.width.saturating_sub(4));
     let cells = usize::from(w.saturating_sub(4)).max(1);
-    let texts: &[&str] = if s.batched() {
-        &[
-            "deepsec will finish the batches already running, then stop.",
-            "Finished batches are kept. Resume later from Past runs.",
-            "ctrl+c again forces a stop and can lose the batches in progress.",
-        ]
+    let kept = s.again().kept();
+    let texts: Vec<&str> = if s.batched() {
+        let mut t = vec!["deepsec will finish the batches already running, then stop."];
+        if !kept.is_empty() {
+            t.push(kept);
+        }
+        t.push("ctrl+c again forces a stop and can lose the batches in progress.");
+        t
     } else {
-        &[
+        vec![
             "deepsec gets an interrupt and stops.",
             "ctrl+c again forces a stop.",
         ]

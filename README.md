@@ -12,21 +12,7 @@ So I built deepsec-tui. It shows the models I actually have, the settings that m
 
 ## What it does
 
-deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`. The others use no AI. On Home a paid command carries the mark `# deepsec-tui
-
-deepsec-tui is a terminal app for [deepsec](https://github.com/vercel-labs/deepsec), a tool that audits code for security problems. You pick a deepsec command, a model and the run settings in a few screens. deepsec-tui shows you the exact command line, runs it, and lets you read the results. It takes its models from the config of the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent).
-
-## Why I built this
-
-I use deepsec to audit my repositories. deepsec uses the Pi agent as one of its backends, and it reads the models from the Pi config. A Pi config can hold many models from many providers. deepsec asks for a model, a thinking level, and run settings as command-line flags.
-
-The flags are hard to remember, and they have real costs. One provider rejects more than two parallel sessions. One model stops with a timeout at the highest thinking level. A wrong setting wastes money or stops a run.
-
-So I built deepsec-tui. It shows the models I actually have, the settings that matter, and the deepsec default for each field. It shows me the full command before anything runs. Then it runs the command, shows the progress, and lets me browse the findings.
-
-## What it does
-
-deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`.; a command without a mark has no AI cost.
+deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`. The others use no AI. On Home a paid command carries the mark `$`; a command without a mark has no AI cost.
 
 The app opens on the Home screen. This is a text rendering at 80 by 24 with sample data (a workspace whose 12 files wait for an AI review, git hints not yet on); the list scrolls:
 
@@ -78,7 +64,7 @@ From Home you go through these steps:
 5. **Review.** You see the exact command line and what the run will do. Nothing runs before you confirm here. `c` copies the command line. The copied line uses bash/zsh `$'...'` quoting when an argument holds a control or invisible character (or a non-ASCII character in ASCII mode), so paste such a line into bash or zsh, not dash or an older `sh`; the review says so when it applies.
 6. **Run.** `init` and `setup` hand the whole terminal to deepsec's own dashboard, and you return to deepsec-tui when they end. The other commands run inside a live view with a log, batch progress, finding counts and cost so far.
 
-Two more screens read results: a findings browser with filters, and a list of past runs, where you can resume an unfinished `process` or `revalidate` run. Run times in the project picker and in past runs are in local time.
+Two more screens read results: a findings browser with filters, and a list of past runs, where `r` runs an unfinished or failed run again as a new run. Run times in the project picker and in past runs are in local time.
 
 `triage` always runs on a Claude model, so it has no Pi model step. You type the Claude model name in its settings form instead.
 
@@ -127,7 +113,7 @@ Pick settings for `process`, then run deepsec yourself. The printed flags are sh
 - `↑` `↓` (or `j` `k`) move, `enter` opens or chooses, `esc` goes back one screen.
 - `/` filters a list as you type; in the guide it searches, and `n` and `N` jump between matches.
 - `w` opens the next step on Home, `m` lists every hint, `t` turns git hints on (after asking) or off.
-- `r` goes to the review screen. On a past run it prepares a resume.
+- `r` goes to the review screen. On a past run, or after a run that stopped or failed, it prepares a new run of it.
 - `q` quits. It asks first while a run is going, or when you would lose changed settings.
 
 ## What it reads and writes
@@ -144,7 +130,7 @@ Pick settings for `process`, then run deepsec yourself. The printed flags are sh
 - **Paid runs.** The review screen marks a paid run and starts with the focus on the "back" button, so a stray `enter` does not start it. You see the exact command line first.
 - **enrich.** When it finishes, `enrich` commits everything in the workspace data folder with git and pushes it to the remote. deepsec-tui refuses to run it unless the data folder is the top of its own git repository, so that no files outside it are committed. The review shows every address that `git push origin` really sends to, without user names or passwords, and the branch. You must type `push` before Run works. Without a git remote, or when the workspace `.env` files set a `GIT_` variable, enrich does not start. It also refuses git settings that would push more than the data branch or run programs: `push.followTags`, `remote.origin.mirror`, pushing submodules (`push.recurseSubmodules`, `submodule.recurse`), any executable git hook, and a setting git cannot read; the review names the git command that turns each one off. `remote.origin.push` and `remote.pushDefault` are shown, because git ignores them for the push deepsec makes. When you press Run, deepsec-tui reads all of this again and refuses the launch if anything changed since the review. What happens after the launch cannot be checked: deepsec pushes when enrich has finished, minutes later, and the repository, its git settings, its hooks or the `.env` files can change in that time.
 - **Resuming a run.** A second copy of deepsec-tui cannot resume the same run on this machine while the first one runs it; it says the run is already running. The lock covers copies of deepsec-tui run by the same user, not a resume started with deepsec itself.
-- **Stopping a run.** In the live view, `esc` or `ctrl+c` asks before it stops. deepsec then finishes the batches already running and stops; the finished batches are kept, and you can resume later from past runs. A second `ctrl+c` forces a stop: SIGTERM, then SIGKILL after 5 seconds. A forced stop can lose the batches in progress. deepsec runs in its own process group, and a stop reaches the whole group. `init` and `setup` run in their own process group as well, in the foreground of the terminal, so `ctrl+c` goes to deepsec; when deepsec-tui gets SIGTERM or SIGHUP during them, it stops the whole group, with SIGKILL after 5 seconds for what is left.
+- **Stopping a run.** In the live view, `esc` or `ctrl+c` asks before it stops. deepsec then finishes the batches already running and stops; the finished batches are kept, and running it again continues with what is left; a change check reads all its files again. A second `ctrl+c` forces a stop: SIGTERM, then SIGKILL after 5 seconds. A forced stop can lose the batches in progress. deepsec runs in its own process group, and a stop reaches the whole group. `init` and `setup` run in their own process group as well, in the foreground of the terminal, so `ctrl+c` goes to deepsec; when deepsec-tui gets SIGTERM or SIGHUP during them, it stops the whole group, with SIGKILL after 5 seconds for what is left.
 
 ## Known limits
 

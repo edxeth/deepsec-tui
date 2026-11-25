@@ -98,10 +98,8 @@ pub struct RunsScreen {
     /// help lists them.
     unreadable: Vec<(String, String)>,
     loading: bool,
-    /// A change check asked for while git is read again: the recipe id,
-    /// and the generation of the guidance request.
-    pending: Option<(&'static str, u64)>,
-    generation: u64,
+    /// Opens the new run that r asks for.
+    rerun: Rerunner,
     error: Option<String>,
     cursor: usize,
     filter: String,
@@ -111,17 +109,13 @@ pub struct RunsScreen {
 
 impl RunsScreen {
     /// Opened from Home (past runs row) for ctx.workspace and ctx.project.
-    /// To prepare a resume, push super::review::ReviewScreen::new(draft, ctx)
-    /// or super::form::FormScreen::new(draft, ctx) with a Draft whose
-    /// values hold run-id.
     pub fn new(ctx: &Ctx) -> Self {
         RunsScreen {
             project: ctx.project.clone(),
             rows: Vec::new(),
             unreadable: Vec::new(),
             loading: false,
-            pending: None,
-            generation: 0,
+            rerun: Rerunner::default(),
             error: None,
             cursor: 0,
             filter: String::new(),
@@ -211,9 +205,56 @@ impl RunsScreen {
         let Some(project) = self.project.clone() else {
             return Action::None;
         };
+        let prev = Previous {
+            raw_model: row.raw_model.clone(),
+            model: row.model.clone(),
+            thinking: row.thinking.clone(),
+        };
+        self.rerun.open(offer, &project, &prev, ctx)
+    }
+}
+
+/// What the note says when a change check is run again.
+const LIST_NOT_KEPT: &str =
+    "deepsec did not keep the list of files of that check, so it is made again now.";
+
+/// The model and level of the run that is run again.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Previous {
+    /// `provider/id` as deepsec got it (compared with the Pi config).
+    pub raw_model: Option<String>,
+    /// The same, cleaned for display.
+    pub model: Option<String>,
+    /// The thinking level, as deepsec names it.
+    pub thinking: Option<String>,
+}
+
+/// Opens the new run of an [Offer]: Past runs and the run view use it, so
+/// both offer the same run for the same kind of run. A change check whose
+/// list is made again waits for git to be read; the screen hands its
+/// messages to [Rerunner::on_message].
+#[derive(Debug, Default)]
+pub(crate) struct Rerunner {
+    /// A change check asked for while git is read again: the recipe id,
+    /// and the generation of the guidance request.
+    pending: Option<(&'static str, u64)>,
+    generation: u64,
+}
+
+impl Rerunner {
+    /// The action for an offer that runs something again (Rerun or
+    /// Check); Action::None for the others. Never sets a run id.
+    pub(crate) fn open(
+        &mut self,
+        offer: Offer,
+        project: &str,
+        prev: &Previous,
+        ctx: &Ctx,
+    ) -> Action {
+        let project = project.to_string();
         match offer {
             Offer::Rerun(id) => match rerun_draft(id, &project) {
-                Ok(d) => open_draft(d, &row, ctx, true),
+                Ok(d) => open_draft(d, prev, ctx, true),
                 Err(e) => Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
             },
             Offer::Check(Rerun::Recipe(id)) => {
@@ -234,7 +275,7 @@ impl RunsScreen {
                 d.values.insert("diff".into(), r.clone());
                 d.values.insert("project-id".into(), project);
                 Action::Batch(vec![
-                    open_draft(d, &row, ctx, true),
+                    open_draft(d, prev, ctx, true),
                     Action::note(format!(
                         "A new check: deepsec lists the files changed against {} again itself.",
                         clean_line(&r, ctx.theme.ascii)
@@ -245,7 +286,7 @@ impl RunsScreen {
                 let mut d = Draft::new(CommandId::Process);
                 d.values.insert("project-id".into(), project);
                 Action::Batch(vec![
-                    open_draft(d, &row, ctx, false),
+                    open_draft(d, prev, ctx, false),
                     Action::warn(
                         "deepsec kept no list of the files of this run; choose the files again in the settings.",
                     ),
@@ -254,15 +295,26 @@ impl RunsScreen {
             _ => Action::None,
         }
     }
-}
 
-/// What the note says when a change check is run again.
-const LIST_NOT_KEPT: &str =
-    "deepsec did not keep the list of files of that check, so it is made again now.";
+    /// Takes the guidance update of a pending check and opens the check
+    /// once git was read (or not read at all: hints off, no folder).
+    /// Hands back every other message.
+    pub(crate) fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Result<Action, Msg> {
+        let u = msg.downcast::<guidance::Update>()?;
+        let Some((id, generation)) = self.pending else {
+            return Ok(Action::None);
+        };
+        if u.generation != generation || u.guidance.git == guidance::GitHints::Loading {
+            return Ok(Action::None);
+        }
+        self.pending = None;
+        Ok(super::recipes::open_recipe(id, &u.guidance, ctx))
+    }
+}
 
 /// The true action for a run (DESIGN.md §8.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Offer {
+pub(crate) enum Offer {
     /// It finished: nothing.
     Nothing,
     /// Its process is alive here, or it is recorded on another host.
@@ -290,15 +342,33 @@ fn offer(r: &RunRow) -> Offer {
         State::Failed | State::Unfinished => {}
         State::Unknown(_) => return Offer::Other,
     }
-    match (&r.kind, &r.scope) {
-        (Some(RunKind::Scan), _) if r.state == State::Failed => Offer::Scan,
+    stopped_offer(
+        r.kind.as_ref(),
+        &r.scope,
+        r.triage,
+        r.state == State::Failed,
+    )
+}
+
+/// The new run for a run of this kind that stopped before it finished
+/// (failed, stopped, or out of credits), shared by Past runs and the run
+/// view. `triage`: a triage run, which deepsec records as revalidate.
+/// `failed`: the run failed (a scan is run again only then).
+pub(crate) fn stopped_offer(
+    kind: Option<&RunKind>,
+    scope: &workspace::RunScope,
+    triage: bool,
+    failed: bool,
+) -> Offer {
+    match (kind, scope) {
+        (Some(RunKind::Scan), _) if failed => Offer::Scan,
         (Some(RunKind::Process), workspace::RunScope::Full) => {
             Offer::Rerun(recipe_ids::RERUN_PROCESS)
         }
         (Some(RunKind::Process), workspace::RunScope::Direct { source }) => {
             Offer::Check(rerun_of(source.as_deref()))
         }
-        (Some(RunKind::Revalidate), _) if r.triage => Offer::Rerun(recipe_ids::RERUN_TRIAGE),
+        (Some(RunKind::Revalidate), _) if triage => Offer::Rerun(recipe_ids::RERUN_TRIAGE),
         (Some(RunKind::Revalidate), _) => Offer::Rerun(recipe_ids::RERUN_REVALIDATE),
         _ => Offer::Other,
     }
@@ -330,7 +400,7 @@ fn rerun_draft(id: &'static str, project: &str) -> Result<Draft, String> {
 /// Open a draft for a run again: with the run's model and level when the
 /// Pi config has the model (the Review when review, else the settings),
 /// else the model step.
-fn open_draft(mut draft: Draft, row: &RunRow, ctx: &Ctx, review: bool) -> Action {
+fn open_draft(mut draft: Draft, row: &Previous, ctx: &Ctx, review: bool) -> Action {
     if !draft.uses_model() {
         return if review {
             Action::Push(Box::new(super::review::ReviewScreen::new(draft, ctx)))
@@ -665,19 +735,8 @@ impl Screen for RunsScreen {
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
-        let msg = match msg.downcast::<guidance::Update>() {
-            Ok(u) => {
-                // The final reading of a change check asked for with r: git
-                // read, or not read at all (hints off, no folder).
-                let Some((id, generation)) = self.pending else {
-                    return Action::None;
-                };
-                if u.generation != generation || u.guidance.git == guidance::GitHints::Loading {
-                    return Action::None;
-                }
-                self.pending = None;
-                return super::recipes::open_recipe(id, &u.guidance, ctx);
-            }
+        let msg = match self.rerun.on_message(msg, ctx) {
+            Ok(a) => return a,
             Err(m) => m,
         };
         let Ok(m) = msg.downcast::<Loaded>() else {
