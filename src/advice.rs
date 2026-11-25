@@ -286,6 +286,13 @@ pub struct ReviewTally {
     pub left_out: usize,
     /// Files not checked (too many at once, a record that cannot be read).
     pub not_checked: usize,
+    /// Files deepsec reviewed in their current version: nothing to check.
+    /// (A file deleted after git listed it counts here too.)
+    pub reviewed: usize,
+    /// Files deepsec's own ignore rules skip (tests, docs such as a
+    /// README.md, build output; workspace::deepsec_skips_path): deepsec
+    /// would not read them from a list either.
+    pub skipped: usize,
 }
 
 /// Uncommitted work. A file staged and edited again counts in both
@@ -1255,6 +1262,17 @@ fn counted(
                     if left == 1 { "it" } else { "them" }
                 ));
             }
+            // D5: every file of the headline is accounted for, so the
+            // parts add up to it.
+            if t.reviewed > 0 {
+                tail.push_str(&format!(", {} reviewed already", t.reviewed));
+            }
+            if t.skipped > 0 {
+                tail.push_str(&format!(
+                    ", {} skipped by deepsec's ignore rules",
+                    t.skipped
+                ));
+            }
             if n == 0 {
                 // Nothing a check can pass: a plain line when some files
                 // were left out or could not be checked, else
@@ -1301,13 +1319,20 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// Text from data (a reason, a ref name) shortened to 80 characters.
+/// Text from data (a reason, a ref name) shortened to 160 characters.
 fn short(text: &str) -> String {
     let t = one_line(text);
-    if t.chars().count() > 80 {
-        let mut s: String = t.chars().take(79).collect();
-        s.push('…');
-        s
+    // D3 (final gate): the tool's own reasons (at most 160 characters,
+    // such as the split index one) stay whole; a longer text (git's own
+    // words) is cut after a whole word.
+    const MOST: usize = 160;
+    if t.chars().count() > MOST {
+        let head: String = t.chars().take(MOST - 1).collect();
+        let cut = head
+            .rfind(' ')
+            .filter(|i| *i > MOST / 2)
+            .unwrap_or(head.len());
+        format!("{}…", head[..cut].trim_end())
     } else {
         t
     }

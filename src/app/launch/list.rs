@@ -22,7 +22,8 @@
 //! on the Review ([check_job]); the result travels with the draft it
 //! launches (`Draft::files_checked`). The launch never lists on the
 //! interface thread: without that result, or with one older than
-//! [CHECK_FRESH], it refuses and says to press Run again; a result that
+//! [CHECK_FRESH], it refuses and says to press Run again (the Review's focus is back on
+//! its safe button); a result that
 //! reaches the Review too old is asked for again in the background.
 //!
 //! Before the write, every name is checked once more against that folder
@@ -187,14 +188,14 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
         }
         Some(c) if c.path == path && c.root == root => {
             return refuse(format!(
-                "The files of {} were checked {} s before this start, too long ago to pass on; press Run again to check them again. Nothing was started.",
+                "The files of {} were checked {} s before this start, too long ago to pass on; move to Run and press enter to check them again. Nothing was started.",
                 words(set),
                 c.at.elapsed().as_secs()
             ));
         }
         _ => {
             return refuse(format!(
-                "The files of {} were not checked just before this start; press Run again to check them. Nothing was started.",
+                "The files of {} were not checked just before this start; move to Run and press enter to check them. Nothing was started.",
                 words(set)
             ));
         }

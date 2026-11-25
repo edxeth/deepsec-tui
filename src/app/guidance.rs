@@ -498,6 +498,10 @@ fn read_git(
         }
         if not_reviewed.contains(s) {
             Judged::NotReviewed
+        } else if workspace::deepsec_skips_path(s) {
+            // The content check counted it as skipped (only a plain path,
+            // which a refused one is not, gets this far).
+            Judged::Skipped
         } else if unknown.contains(s) {
             Judged::Unknown
         } else {
@@ -525,7 +529,14 @@ fn read_git(
             match judge(p) {
                 Judged::NotReviewed => tally.not_reviewed += 1,
                 Judged::Unknown => tally.unknown += 1,
-                Judged::Fine => continue,
+                Judged::Fine => {
+                    tally.reviewed += 1;
+                    continue;
+                }
+                Judged::Skipped => {
+                    tally.skipped += 1;
+                    continue;
+                }
                 Judged::Refused(why) => {
                     tally.left_out += 1;
                     left_out.push((p.clone(), why));
@@ -663,7 +674,7 @@ fn read_git(
             sets.unlisted(
                 &[Set::Branch],
                 &format!(
-                    "this is the default branch, so there is nothing to compare (a pull request compares a branch with {})",
+                    "this is the default branch, so there is nothing to compare (a pull request compares a branch with {}); switch to the branch you want to check",
                     refname_short(&t.refname)
                 ),
             );

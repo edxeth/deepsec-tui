@@ -315,13 +315,9 @@ impl RunViewScreen {
                 // DESIGN.md §8.11 Launch failure: nothing ran. The run view
                 // sits on top of the wizard while it starts, so popping it
                 // leaves the user on the Review they came from (command line
-                // on top) with the reason on the context line.
-                let reason = clean_line(&e.to_string(), self.ascii).into_string();
-                let reason = reason.trim_end_matches('.');
-                return Action::Batch(vec![
-                    Action::Pop,
-                    Action::err(format!("Could not start deepsec: {reason}.")),
-                ]);
+                // on top) with the reason on the context line, and its focus
+                // back on the safe button (App::start_failed).
+                return Action::StartFailed(e.to_string());
             }
         };
         let mut handle = handle;

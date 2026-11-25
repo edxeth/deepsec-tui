@@ -6,6 +6,9 @@
 /// below it is drawn as [UNDER].
 const FLOOR: f64 = 0.0001;
 
+/// From this amount on, cents; below it, two significant digits.
+const CENTS_FROM: f64 = 0.10;
+
 /// A positive amount below [FLOOR].
 pub const UNDER: &str = "<$0.0001";
 
@@ -23,9 +26,11 @@ pub const NONE_REPORTED_SHORT: &str = "unreported";
 /// The rule:
 /// - none, not a number, infinite or negative: `unknown`;
 /// - exactly zero: `no cost reported` ([NONE_REPORTED]), never `$0.00`;
-/// - from one cent: cents, `$0.75`, `$12.30`;
-/// - below one cent: two significant digits without trailing zeros,
-///   `$0.0036`, `$0.0017`, `$0.002`;
+/// - from ten cents: cents, `$0.75`, `$12.30`;
+/// - below ten cents: two significant digits without trailing zeros,
+///   `$0.0036`, `$0.0017`, `$0.002`, `$0.014`, `$0.075`, `$0.05`
+///   (final gate D10: a run total of $0.0144 drawn as `$0.01` hid a
+///   third of it; two digits keep every amount within 5 %);
 /// - above zero and below $0.0001: `<$0.0001`.
 pub fn usd(amount: Option<f64>) -> String {
     let Some(x) = amount.filter(|x| x.is_finite() && *x >= 0.0) else {
@@ -37,12 +42,13 @@ pub fn usd(amount: Option<f64>) -> String {
     if x < FLOOR {
         return UNDER.to_string();
     }
-    if x < 0.01 {
-        // Decimals for two significant digits: 0.0036 -> 4, 0.00012 -> 5.
+    if x < CENTS_FROM {
+        // Decimals for two significant digits: 0.0036 -> 4, 0.00012 -> 5,
+        // 0.0144 -> 3.
         let decimals = (-x.log10()).floor() as usize + 2;
         let s = format!("{x:.decimals$}");
-        // Rounded up to a cent (0.00996 -> "0.010"): drawn as cents.
-        if s.parse::<f64>().is_ok_and(|v| v < 0.01) {
+        // Rounded up to ten cents (0.0996 -> "0.100"): drawn as cents.
+        if s.parse::<f64>().is_ok_and(|v| v < CENTS_FROM) {
             let s = s.trim_end_matches('0');
             return format!("${s}");
         }
@@ -71,6 +77,13 @@ mod tests {
         assert_eq!(usd(Some(0.00012)), "$0.00012");
         assert_eq!(usd(Some(0.00005)), "<$0.0001");
         assert_eq!(usd(Some(0.75)), "$0.75");
+        // D10 (final gate): between one and ten cents two significant
+        // digits too, so a total of $0.0144 is not drawn as $0.01.
+        assert_eq!(usd(Some(0.0144)), "$0.014");
+        assert_eq!(usd(Some(0.075)), "$0.075");
+        assert_eq!(usd(Some(0.05)), "$0.05");
+        assert_eq!(usd(Some(0.0996)), "$0.10");
+        assert_eq!(usd(Some(0.1)), "$0.10");
         assert_eq!(usd(Some(6.3)), "$6.30");
     }
 
@@ -83,6 +96,8 @@ mod tests {
         prop_oneof![
             4 => (-7.0f64..4.0).prop_map(|e| 10f64.powf(e)),
             1 => near(0.01),
+            1 => near(0.1),
+            1 => near(0.0996),
             1 => near(0.00995),
             1 => near(FLOOR),
             1 => near(0.0001),
@@ -116,7 +131,7 @@ mod tests {
             } else {
                 let (_, v) = read_back(&s);
                 prop_assert!(v > 0.0, "{} -> {}", x, s);
-                let tol = if x < 0.01 { 0.05 * x } else { 0.005 + 1e-9 };
+                let tol = if x < 0.1 { 0.05 * x } else { 0.005 + 1e-9 };
                 prop_assert!((v - x).abs() <= tol, "{} -> {}", x, s);
             }
         }

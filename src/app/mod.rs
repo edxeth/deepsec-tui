@@ -7,6 +7,7 @@ pub mod ctx;
 pub mod draft;
 pub mod git_scope;
 pub mod guidance;
+pub mod held;
 pub mod input;
 pub mod keys;
 pub mod launch;
@@ -86,6 +87,8 @@ pub struct App {
     /// The run lock of a hand-over, held until after_handoff (the child
     /// has exited).
     handoff_hold: Option<launch::RunLock>,
+    /// A held enter acts once (held::HeldEnter).
+    held: held::HeldEnter,
 }
 
 impl App {
@@ -105,6 +108,7 @@ impl App {
             projects_known: false,
             holds: Vec::new(),
             handoff_hold: None,
+            held: held::HeldEnter::default(),
         };
         app.push(root);
         app
@@ -148,7 +152,38 @@ impl App {
         }
     }
 
+    /// An event from the terminal, now. An enter waits a moment
+    /// (held::GAP), so that a held enter acts once: see [App::tick_held].
     pub fn handle_event(&mut self, ev: Event) -> Outcome {
+        self.handle_event_at(ev, std::time::Instant::now())
+    }
+
+    /// [App::handle_event] for an event that came at `now`.
+    pub fn handle_event_at(&mut self, ev: Event, now: std::time::Instant) -> Outcome {
+        for ev in self.held.push(ev, now) {
+            match self.dispatch(ev) {
+                Outcome::Continue => {}
+                other => return other,
+            }
+        }
+        Outcome::Continue
+    }
+
+    /// The event loop calls this when no event came: a waiting enter whose
+    /// time is up acts now.
+    pub fn tick_held(&mut self, now: std::time::Instant) -> Outcome {
+        match self.held.due(now) {
+            Some(ev) => self.dispatch(ev),
+            None => Outcome::Continue,
+        }
+    }
+
+    /// How long the event loop may wait before [App::tick_held] is due.
+    pub fn held_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.held.wait(now)
+    }
+
+    fn dispatch(&mut self, ev: Event) -> Outcome {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.handle_key(k),
             Event::Resize(w, h) => {
@@ -179,24 +214,31 @@ impl App {
         lines.iter().map(|l| l.to_string()).collect()
     }
 
+    /// A note pages when it was asked to, and (final gate D3) whenever it
+    /// does not fit the 3 rows of the context line, so a reason never ends
+    /// in a cut word: page 0 until a key shows the next.
     fn note_rows(&self, n: &Note, cols: u16) -> Vec<Line<'static>> {
         let theme = &self.ctx.theme;
         let cells = cols.saturating_sub(2).max(1) as usize;
-        match self.note_page {
-            Some(page) => {
-                let pages = note_pages(theme, n, cells);
-                let i = page.min(pages.len().saturating_sub(1));
-                pages.into_iter().nth(i).unwrap_or_default()
-            }
-            None => fit_rows(theme, context_rows(&note_line(theme, n), cols), cols),
+        let rows = context_rows(&note_line(theme, n), cols);
+        if self.note_page.is_none() && rows.len() <= MAX_CONTEXT_ROWS {
+            return rows;
         }
+        let pages = note_pages(theme, n, cells);
+        let i = self
+            .note_page
+            .unwrap_or(0)
+            .min(pages.len().saturating_sub(1));
+        pages.into_iter().nth(i).unwrap_or_default()
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> Outcome {
         let (w, h) = self.ctx.size;
-        // DESIGN.md §4: a paged message shows its next rows instead of acting.
-        if let (Some(page), Some(n)) = (self.note_page, &self.note) {
+        // DESIGN.md §4: a paged message (also one that does not fit, see
+        // note_rows) shows its next rows instead of acting.
+        if let Some(n) = &self.note {
             let cells = w.saturating_sub(2).max(1) as usize;
+            let page = self.note_page.unwrap_or(0);
             if page + 1 < note_pages(&self.ctx.theme, n, cells).len() {
                 self.note_page = Some(page + 1);
                 return Outcome::Continue;
@@ -465,6 +507,20 @@ impl App {
             kind: NoteKind::Err,
             text: format!("Could not start deepsec: {reason}."),
         });
+        self.refused();
+    }
+
+    /// A launch was refused or its start failed: the screen on top (the
+    /// Review) puts its focus back on the safe button. The note already
+    /// on the context line stays.
+    fn refused(&mut self) {
+        let id = self.top_id();
+        let note = self.note.take();
+        let a = self.with_top(|s, ctx| s.on_refused(ctx));
+        let _ = self.apply(id, a);
+        if let Some(n) = note {
+            self.show_app_note(n);
+        }
     }
 
     fn pop_with(&mut self, value: Option<Box<dyn Any>>) -> Outcome {
@@ -535,6 +591,7 @@ impl App {
                     kind: NoteKind::Err,
                     text,
                 });
+                self.refused();
                 return Outcome::Continue;
             }
         };
@@ -675,6 +732,7 @@ impl App {
                         clean_line(&e.to_string(), self.ctx.theme.ascii)
                     ),
                 });
+                self.refused();
                 return Outcome::Continue;
             }
         };

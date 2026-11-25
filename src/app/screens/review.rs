@@ -599,6 +599,33 @@ impl ReviewScreen {
         }
     }
 
+    /// DESIGN.md §6 Confirmation after a refusal: the launch was refused
+    /// (the files or the git facts changed, a stale check, a failed start).
+    /// The focus goes back to the safe button, so the user moves to Run
+    /// again and confirms what the Review shows now; enrich is typed again
+    /// and its remote read again.
+    fn refused(&mut self, ctx: &Ctx) -> Action {
+        self.checking = None;
+        self.stale_checks = 0;
+        self.focus = Focus::Back;
+        self.moved = true;
+        if self.is_enrich(ctx) {
+            self.confirm = LineInput::default();
+            if let Some(ws) = ctx.workspace.as_ref() {
+                self.remote = Remote::Checking;
+                self.git = None;
+                let data = ws.data_root.clone();
+                let dir = ws.dir.clone();
+                let ascii = ctx.theme.ascii;
+                return Action::spawn(move |r| {
+                    let (remote, facts) = read_remote(&data, &dir, ascii);
+                    r.send(RemoteRead(remote, facts));
+                });
+            }
+        }
+        Action::None
+    }
+
     fn press(&mut self, ctx: &Ctx) -> Action {
         match self.focus {
             Focus::Back => self.back(ctx),
@@ -1104,10 +1131,14 @@ impl ReviewScreen {
                 .map(|s| clean_line(&s, a).into_string())
                 .unwrap_or_else(|| "none chosen".into());
             row("Model", &m, &mut lines);
-            let th = self
-                .draft
-                .thinking
-                .map_or("deepsec default (xhigh)", |l| l.as_str());
+            let th = match self.draft.thinking {
+                Some(l) => l.as_str(),
+                // D9: a re-run of a run that recorded no level.
+                None if self.draft.thinking_unrecorded => {
+                    "deepsec default (xhigh): the stopped run recorded no level"
+                }
+                None => "deepsec default (xhigh)",
+            };
             row("Thinking", th, &mut lines);
         }
         if let Some(run) = self.draft.values.get("run-id") {
@@ -1232,6 +1263,10 @@ impl Screen for ReviewScreen {
         self.focus == Focus::Confirm
     }
 
+    fn on_refused(&mut self, ctx: &Ctx) -> Action {
+        self.refused(ctx)
+    }
+
     fn on_enter(&mut self, ctx: &Ctx) -> Action {
         let mut jobs = Vec::new();
         if self.is_enrich(ctx) {
@@ -1319,8 +1354,9 @@ impl Screen for ReviewScreen {
                         if done.stale() {
                             if self.stale_checks >= STALE_CHECKS {
                                 self.stale_checks = 0;
+                                let _ = self.refused(ctx);
                                 return Action::warn(format!(
-                                    "The files were checked {} times, and each check took longer than {} s, too long to pass on. Nothing was started; press Run to try again.",
+                                    "The files were checked {} times, and each check took longer than {} s, too long to pass on. Nothing was started; move to Run and press enter to try again.",
                                     STALE_CHECKS + 1,
                                     launch::list::CHECK_FRESH.as_secs()
                                 ));
@@ -1409,8 +1445,10 @@ impl Screen for ReviewScreen {
                 Action::None
             }
             InputEvent::Submit if self.confirm.text() == PUSH => {
-                // Enter in the box only moves focus; it never presses Run.
-                self.focus = Focus::Run;
+                // DESIGN.md §6 Confirmation: enter in the box checks the
+                // word and moves to the safe button, so a held enter cannot
+                // push; Enrich and push is reached with a move key only.
+                self.focus = Focus::Back;
                 self.moved = true;
                 Action::None
             }
@@ -1620,6 +1658,17 @@ impl ReviewScreen {
         let t = &ctx.theme;
         let spec = self.draft.command.spec();
         match self.focus {
+            // D8: the word is typed and enter moved here, not to the push.
+            Focus::Back if self.is_enrich(ctx) && self.confirm.text() == PUSH => {
+                Line::raw(format!(
+                    "push is typed. Move right to Enrich and push to run it; enter here {} the settings. Nothing has run.",
+                    if self.from_form {
+                        "goes back to"
+                    } else {
+                        "opens"
+                    }
+                ))
+            }
             Focus::Back if self.from_form => {
                 Line::raw("enter goes back to the settings. Nothing has run.")
             }
@@ -1769,6 +1818,7 @@ mod tests {
         };
         for round in 0..2 {
             r.checking = Some(r.draft.clone());
+            r.focus = Focus::Run;
             for _ in 0..STALE_CHECKS {
                 let a = r.on_message(stale(), &ctx);
                 assert!(matches!(a, Action::Spawn(_)), "round {round}: {a:?}");
@@ -1777,10 +1827,12 @@ mod tests {
             match r.on_message(stale(), &ctx) {
                 Action::Note(n) => {
                     assert!(n.text.contains("Nothing was started"), "{}", n.text);
-                    assert!(n.text.contains("press Run"), "{}", n.text);
+                    assert!(n.text.contains("move to Run"), "{}", n.text);
                 }
                 other => panic!("round {round}: expected a note, got {other:?}"),
             }
+            // D1: the refusal puts the focus back on the safe button.
+            assert_eq!(r.focus, Focus::Back, "round {round}");
             assert!(r.checking.is_none(), "still checking after the bound");
         }
     }

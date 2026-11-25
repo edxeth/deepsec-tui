@@ -597,6 +597,8 @@ fn step_never_calls_unknown_files_not_reviewed() {
                 unknown: 0,
                 left_out: 2,
                 not_checked: 0,
+                reviewed: 1,
+                skipped: 0,
             }),
             complete: true,
             workspace: 0,
@@ -1074,14 +1076,18 @@ fn small() -> impl Strategy<Value = usize> {
 fn file_set() -> impl Strategy<Value = FileSet> {
     (
         small(),
-        fact((small(), small(), small(), small()).prop_map(
-            |(not_reviewed, unknown, left_out, not_checked)| ReviewTally {
-                not_reviewed,
-                unknown,
-                left_out,
-                not_checked,
-            },
-        )),
+        fact(
+            (small(), small(), small(), small(), small(), small()).prop_map(
+                |(not_reviewed, unknown, left_out, not_checked, reviewed, skipped)| ReviewTally {
+                    not_reviewed,
+                    unknown,
+                    left_out,
+                    not_checked,
+                    reviewed,
+                    skipped,
+                },
+            ),
+        ),
     )
         .prop_map(|(files, review)| FileSet {
             files,
@@ -1435,5 +1441,89 @@ fn a_failed_reading_does_not_hide_the_staged_files() {
         git(&mut f).upstream = up;
         let a = advise(&f);
         assert!(a.reminders.iter().any(|r| r.id == id), "{a:?}");
+    }
+}
+
+proptest! {
+    // D5 (final gate): the parts of a reminder's breakdown add up to the
+    // files its headline counts, whatever the mix (to check, may have
+    // changed, left out, not checked, reviewed already, skipped by
+    // deepsec's ignore rules).
+    #[test]
+    fn a_reminder_breakdown_adds_up_to_its_headline(
+        parts in (0usize..30, 0usize..30, 0usize..30, 0usize..30, 0usize..30, 0usize..30)
+    ) {
+        let (not_reviewed, unknown, left_out, not_checked, reviewed, skipped) = parts;
+        let files = not_reviewed + unknown + left_out + not_checked + reviewed + skipped;
+        let mut f = base();
+        git(&mut f).branch = BranchVsDefault::Known {
+            default_name: "origin/main".into(),
+            ahead: 1,
+            behind: Some(0),
+            set: FileSet {
+                files,
+                review: Fact::Known(ReviewTally {
+                    not_reviewed,
+                    unknown,
+                    left_out,
+                    not_checked,
+                    reviewed,
+                    skipped,
+                }),
+                complete: true,
+                workspace: 0,
+            },
+        };
+        let a = advise(&f);
+        if let Some(r) = a.reminders.iter().find(|r| r.id == REMINDER_BRANCH) {
+            let (_, tail) = r.words.split_once(": ").expect("a breakdown");
+            let sum: usize = tail
+                .split(", ")
+                .filter_map(|p| p.split(' ').next()?.parse::<usize>().ok())
+                .sum();
+            prop_assert_eq!(sum, files, "{}", r.words);
+        } else {
+            // Not shown only when nothing is to check or left out.
+            prop_assert_eq!(not_reviewed + unknown + left_out + not_checked, 0);
+        }
+    }
+}
+
+// D3 and D4 (final gate): on a split index every line that gives the
+// reason is whole (not cut) within the 3 rows of the context line at 80
+// columns (78 cells), names the git setting and says git hints list the
+// files again once it is off.
+#[test]
+fn split_index_lines_are_whole_and_say_how_to_get_the_files_back() {
+    let why = crate::gitfacts::NotAvailable::SplitIndex.to_string();
+    assert!(why.contains("core.splitIndex"), "{why}");
+    assert!(why.contains("with it off, git hints list them"), "{why}");
+    let mut f = base();
+    let g = git(&mut f);
+    g.uncommitted = Fact::Unknown(why.clone());
+    g.upstream = Upstream::Counted {
+        name: "origin/feature/login-form".into(),
+        ahead: 120,
+        behind: Some(340),
+        why: why.clone(),
+    };
+    g.branch = BranchVsDefault::Counted {
+        default_name: "origin/main".into(),
+        ahead: 120,
+        behind: Some(340),
+        why: why.clone(),
+    };
+    let a = advise(&f);
+    let lines: Vec<&str> = a
+        .reminders
+        .iter()
+        .map(|r| r.words.as_str())
+        .filter(|w| w.contains("core.splitIndex"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{:?}", a.reminders);
+    for w in lines {
+        assert!(w.contains(&why), "cut: {w}");
+        let rows = crate::ui::text::wrap(w, 78, 0);
+        assert!(rows.len() <= 3, "{} rows: {w}", rows.len());
     }
 }

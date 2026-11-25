@@ -160,7 +160,10 @@ pub(super) fn failed_in(
 pub(super) enum Judged {
     NotReviewed,
     Unknown,
+    /// Reviewed in its current version.
     Fine,
+    /// deepsec's own ignore rules skip it.
+    Skipped,
     Refused(String),
     NotChecked(String),
 }

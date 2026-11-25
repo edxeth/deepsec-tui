@@ -228,6 +228,7 @@ mod tests {
             recipe: None,
             recipe_files: None,
             files_checked: None,
+            thinking_unrecorded: false,
         }
     }
 

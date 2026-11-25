@@ -24,6 +24,10 @@ pub struct DiskFacts {
     /// own history entries name ([workspace::RecordedSoFar::pass]). The
     /// outer `None`: no such run.
     pub stopped_pass: Result<Option<workspace::RunPass>, String>,
+    /// The model and thinking level the newest stopped run recorded, for
+    /// its re-run (D9); `None` when there is no such run or its record
+    /// cannot be read.
+    pub(crate) stopped_model: Option<crate::app::screens::runs::Previous>,
 }
 
 /// Reads every fact of [DiskFacts], parsing each file record once.
@@ -42,7 +46,32 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
             .map_err(Clone::clone),
         stopped_check: stopped_check(ws, project, summary.as_ref().ok()),
         stopped_pass: stopped_pass(ws, project, summary.as_ref().ok()),
+        stopped_model: stopped_model(ws, project, summary.as_ref().ok()),
     }
+}
+
+/// The model and level of the newest stopped run, as its record holds
+/// them (processorConfig.model and .modelConfig.thinkingLevel).
+fn stopped_model(
+    ws: &Workspace,
+    project: &str,
+    summary: Option<&workspace::FileSummary>,
+) -> Option<crate::app::screens::runs::Previous> {
+    let run_id = match interrupted(ws, project, summary).ok()?? {
+        Interrupted::Process { run_id }
+        | Interrupted::Direct { run_id, .. }
+        | Interrupted::Revalidate { run_id }
+        | Interrupted::Triage { run_id } => run_id,
+    };
+    let list = workspace::list_runs(ws, project).ok()?;
+    let r = list.runs.into_iter().find(|r| r.run_id == run_id)?;
+    Some(crate::app::screens::runs::Previous {
+        thinking: crate::app::screens::runs::thinking_of(&ws.data_root, &r.record_path),
+        raw_model: r.model.clone(),
+        model: r.model,
+        settings: None,
+        pass: workspace::RunPass::Unknown,
+    })
 }
 
 pub use crate::workspace::Pass;

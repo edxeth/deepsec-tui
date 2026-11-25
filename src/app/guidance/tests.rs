@@ -1445,3 +1445,49 @@ fn the_failed_files_list_is_made_against_the_launch_folder_or_refused() {
     let s = set_now(&req, crate::deepsec::FileSet::Failed).unwrap();
     assert_eq!(to_check_names(&s), ["ok.ts"]);
 }
+
+/// The numbers after the colon of a reminder line, summed: each part of
+/// its breakdown starts with its count ("2 not reviewed ..., 1 left out
+/// (...), ...").
+fn breakdown_sum(words: &str) -> usize {
+    let (_, tail) = words.split_once(": ").expect("a breakdown");
+    tail.split(", ")
+        .filter_map(|part| part.split(' ').next()?.parse::<usize>().ok())
+        .sum()
+}
+
+// D5 (final gate): every file the headline counts is accounted for on the
+// same line: to check (not reviewed), left out, reviewed already, and
+// skipped by deepsec's own ignore rules (a changed README.md). The parts
+// add up to the headline.
+#[test]
+fn the_headline_breakdown_adds_up() {
+    let Some(fx) = Fx::new_or_skip("the_headline_breakdown_adds_up", "") else {
+        return;
+    };
+    write(&fx.code.join("a.ts"), "a");
+    write(&fx.code.join("README.md"), "read me");
+    fx.commit_all("one");
+    write(&fx.code.join("a.ts"), "a2");
+    write(&fx.code.join("README.md"), "read me again");
+    write(&fx.base.join("outside.ts"), "secret");
+    std::os::unix::fs::symlink(fx.base.join("outside.ts"), fx.code.join("link.ts")).unwrap();
+    write(&fx.code.join("new.ts"), "n");
+    write(&fx.code.join("done.ts"), "d");
+    fx.reviewed("done.ts", "d");
+    fx.trust();
+    let g = last(&fx.request(1));
+    let words = &reminder(&g, REMINDER_UNCOMMITTED).unwrap().words;
+    assert!(
+        words.starts_with("5 files changed, not committed (0 staged, 2 unstaged, 3 new): "),
+        "{words}"
+    );
+    assert!(words.contains("2 not reviewed"), "{words}");
+    assert!(words.contains("1 left out"), "{words}");
+    assert!(words.contains("1 reviewed already"), "{words}");
+    assert!(
+        words.contains("1 skipped by deepsec's ignore rules"),
+        "{words}"
+    );
+    assert_eq!(breakdown_sum(words), 5, "{words}");
+}

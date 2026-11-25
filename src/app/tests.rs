@@ -420,7 +420,10 @@ fn paid_and_enrich_confirmation() {
     key(&mut app, KeyCode::Left);
     key(&mut app, KeyCode::Left);
     typ(&mut app, "h");
+    // Enter in the box moves to the safe button (D8); the push button is
+    // reached with a move key.
     key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Right);
     let o = key(&mut app, KeyCode::Enter);
     assert!(ran(&fx2, &mut app, o).starts_with("argv: [enrich]"));
 }
@@ -831,6 +834,13 @@ fn enrich_review_reads_the_remote() {
     typ(&mut app, "push");
     assert!(matches!(key(&mut app, KeyCode::Enter), Outcome::Continue));
     assert_eq!(app.titles().last().unwrap(), "Review");
+    // D8 (final gate): enter in the box moves to the safe button, never to
+    // the one that pushes; a second enter goes back to the settings.
+    let line = app.context_text().join(" ");
+    assert!(line.contains("goes back to the settings"), "{line}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.titles().last().unwrap(), "Settings");
+    assert!(!_fx.root.join("bin/log").exists(), "deepsec was started");
 
     let (_fx, ctx) = fixture_with(1, false);
     let mut app = home(ctx);
@@ -1408,9 +1418,17 @@ fn context_line_wraps_and_pages() {
     assert!(rows[20].contains("word"), "{}", rows.join("\n"));
     key(&mut app, KeyCode::Down);
     assert!(app.note().is_some());
+    // Final gate D3: a message that was not asked to page pages too when
+    // it does not fit, instead of ending in a cut word.
     let _ = app.apply(0, super::screen::Action::warn(long));
     let rows = render(&mut app, 80, 24);
-    assert!(rows[22].trim_end().ends_with('…'), "{}", rows.join("\n"));
+    assert!(
+        rows[22].contains("any key shows more"),
+        "{}",
+        rows.join("\n")
+    );
+    key(&mut app, KeyCode::Down);
+    assert!(app.note().is_some());
 }
 
 // DESIGN.md §8.3: the model cursor starts on the last launch of the command, else the Pi default,
@@ -2281,6 +2299,8 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     app.wait_jobs();
     typ(&mut app, "push");
     key(&mut app, KeyCode::Enter);
+    // The push button is reached with a move key only (D8).
+    key(&mut app, KeyCode::Right);
     let data = fx.root.join("repo/.deepsec/data");
     let ok = std::process::Command::new("git")
         .arg("-C")
@@ -2299,6 +2319,14 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     assert_eq!(app.titles().last().unwrap(), "Review");
     let note = app.note().expect("a refusal").text.clone();
     assert!(note.contains("changed since the review"), "{note}");
+    assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
+    // D1: the refusal puts the focus back on the safe button and empties
+    // the box, so the next enter starts nothing.
+    app.wait_jobs();
+    let all = render(&mut app, 120, 36).join("\n");
+    assert!(all.contains("other.example.invalid"), "{all}");
+    key(&mut app, KeyCode::Enter);
+    assert_ne!(app.titles().last().unwrap(), "Run");
     assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
     let o = app.launch(Draft::new(CommandId::Enrich));
     assert!(matches!(o, Outcome::Continue), "{o:?}");
@@ -2433,4 +2461,35 @@ fn home_reads_the_guidance_again_on_return_and_after_a_run() {
         "{}",
         top(&mut app)
     );
+}
+
+// D8 (final gate): enter held on the enrich path, from Home's enrich row,
+// from its settings and from the box with push typed, never pushes: enter
+// in the box moves to the safe button, and the push button is reached
+// only with a move key.
+#[test]
+fn held_enter_never_pushes_on_enrich() {
+    let Some((fx, ctx)) = fixture_or_skip("held_enter_never_pushes_on_enrich") else {
+        return;
+    };
+    let mut app = home(ctx);
+    home_to(&mut app, 7);
+    for _ in 0..60 {
+        key(&mut app, KeyCode::Enter);
+        app.wait_jobs();
+    }
+    assert_ne!(app.titles().last().unwrap(), "Run");
+    assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
+    let mut app = home(app.ctx);
+    home_to(&mut app, 7);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('r'));
+    app.wait_jobs();
+    typ(&mut app, "push");
+    for _ in 0..60 {
+        key(&mut app, KeyCode::Enter);
+        app.wait_jobs();
+        assert_ne!(app.titles().last().unwrap(), "Run");
+    }
+    assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
 }

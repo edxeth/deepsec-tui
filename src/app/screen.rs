@@ -242,6 +242,14 @@ pub trait Screen {
         Action::None
     }
 
+    /// The launch this screen asked for (Action::Launch) was refused, or
+    /// its start failed; the app has put the reason on the context line.
+    /// The Review puts its focus back on the safe button (DESIGN.md §6
+    /// Confirmation), so a second enter cannot start what was refused.
+    fn on_refused(&mut self, _ctx: &Ctx) -> Action {
+        Action::None
+    }
+
     /// Called about four times a second (for clocks; no animation). Only
     /// the top screen gets it: Home, the hints list and the recipes screen
     /// look for changed facts here (`guidance::watch`).

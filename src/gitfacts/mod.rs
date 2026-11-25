@@ -310,7 +310,7 @@ impl std::fmt::Display for NotAvailable {
             NotAvailable::NoCommonAncestor => write!(f, "the branches share no commit"),
             NotAvailable::SplitIndex => write!(
                 f,
-                "the index is split (core.splitIndex), and git writes to the git folder when it reads a split index"
+                "the git setting core.splitIndex is on, and reading that index writes to the git folder; with it off, git hints list them"
             ),
             NotAvailable::NotTheTrustedRepository {
                 part,

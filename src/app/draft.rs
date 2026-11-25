@@ -173,6 +173,10 @@ pub struct Draft {
     /// on the draft the Review launches; the launch writes the list from
     /// it and never lists on the interface thread.
     pub files_checked: Option<Box<crate::app::launch::list::FilesChecked>>,
+    /// A re-run of a stopped run whose record holds no thinking level: the
+    /// Review says the level falls back to deepsec's default (final gate
+    /// D9).
+    pub thinking_unrecorded: bool,
 }
 
 impl Draft {
@@ -198,6 +202,7 @@ impl Draft {
             recipe: None,
             recipe_files: None,
             files_checked: None,
+            thinking_unrecorded: false,
         }
     }
 

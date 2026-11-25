@@ -249,7 +249,7 @@ pub fn prepare(
         }
     }
     if recipe.id == ids::RERUN_DIRECT {
-        return rerun_direct(g, disk, ctx);
+        return rerun_direct(g, disk, ctx).map(|d| with_stopped_model(d, disk, ctx));
     }
     if recipe.command.spec().model == ModelUse::Pi && !matches!(ctx.pi, PiState::Loaded(_)) {
         return Err(Action::Push(Box::new(ErrorScreen::pi(ctx, true))));
@@ -283,7 +283,27 @@ pub fn prepare(
             None => return Err(Action::err("The stopped review was not read.")),
         }
     }
+    if [ids::RERUN_PROCESS, ids::RERUN_REVALIDATE, ids::RERUN_TRIAGE].contains(&recipe.id) {
+        draft = with_stopped_model(draft, disk, ctx);
+    }
     Ok(draft)
+}
+
+/// The re-run of a stopped run starts on that run's model and thinking
+/// level, as its record holds them (D9): the model and thinking steps
+/// start there, and a record without a level is named on the Review.
+fn with_stopped_model(mut draft: Draft, disk: Option<&DiskFacts>, ctx: &Ctx) -> Draft {
+    let (Some(prev), Some(cfg)) = (disk.and_then(|d| d.stopped_model.as_ref()), ctx.config())
+    else {
+        return draft;
+    };
+    if draft.uses_model() {
+        let model = crate::app::screens::runs::with_previous_model(&mut draft, prev, cfg);
+        if model.is_some() {
+            draft.model = model;
+        }
+    }
+    draft
 }
 
 /// Loads the settings the same way a preset is loaded

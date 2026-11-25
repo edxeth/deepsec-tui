@@ -490,7 +490,7 @@ fn a_missing_or_stale_check_is_never_made_on_the_interface_thread() {
         &ctx,
     );
     let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
-    assert!(e.to_string().contains("press Run again"), "{e}");
+    assert!(e.to_string().contains("move to Run and press enter"), "{e}");
     let old = std::time::Instant::now()
         .checked_sub(CHECK_FRESH * 2)
         .unwrap();

@@ -301,7 +301,7 @@ const LIST_NOT_KEPT: &str =
     "deepsec did not keep the list of files of that check, so it is made again now.";
 
 /// The model and level of the run that is run again.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Previous {
     /// `provider/id` as deepsec got it (compared with the Pi config).
     pub raw_model: Option<String>,
@@ -512,6 +512,31 @@ fn rerun_draft(id: &'static str, project: &str) -> Result<Draft, String> {
     Ok(d)
 }
 
+/// The model and thinking level of the stopped run, set on the draft of
+/// its re-run (Past runs, the run view, and Home's re-run recipes): the
+/// level as recorded, or a note on the Review that the record holds none
+/// (D9). Returns the model when the Pi config has it.
+pub(crate) fn with_previous_model(
+    draft: &mut Draft,
+    row: &Previous,
+    cfg: &crate::config::Config,
+) -> Option<ModelChoice> {
+    draft.thinking = row.thinking.as_deref().and_then(ThinkingLevel::parse);
+    // The run view knows the stopped run's settings: no level there was
+    // deepsec's default, not a gap in a record.
+    draft.thinking_unrecorded = draft.thinking.is_none() && row.settings.is_none();
+    row.raw_model.as_deref().and_then(|m| {
+        let (prov, id) = m.split_once('/')?;
+        let p = cfg.providers.iter().find(|p| p.name == prov)?;
+        let e = p.models.iter().find(|x| x.entry.id == id)?;
+        Some(ModelChoice {
+            provider: p.name.clone(),
+            id: e.entry.id.clone(),
+            name: e.entry.name.clone(),
+        })
+    })
+}
+
 /// Open a draft for a run again: with the run's model and level when the
 /// Pi config has the model (the Review when review, else the settings),
 /// else the model step.
@@ -527,17 +552,7 @@ fn open_draft(mut draft: Draft, row: &Previous, ctx: &Ctx, review: bool) -> Acti
         return Action::Push(Box::new(super::error::ErrorScreen::pi(ctx, true)));
     };
     {
-        draft.thinking = row.thinking.as_deref().and_then(ThinkingLevel::parse);
-        let model = row.raw_model.as_deref().and_then(|m| {
-            let (prov, id) = m.split_once('/')?;
-            let p = cfg.providers.iter().find(|p| p.name == prov)?;
-            let e = p.models.iter().find(|x| x.entry.id == id)?;
-            Some(ModelChoice {
-                provider: p.name.clone(),
-                id: e.entry.id.clone(),
-                name: e.entry.name.clone(),
-            })
-        });
+        let model = with_previous_model(&mut draft, row, cfg);
         match model {
             Some(m) => {
                 draft.model = Some(m);
@@ -625,8 +640,9 @@ impl RunsScreen {
 }
 
 const MODEL_W: usize = 22;
-/// Fits "unreported" (ui::money::NONE_REPORTED_SHORT) and "$1234.56+".
-const COST_W: usize = 11;
+/// Fits "unreported+" (ui::money::NONE_REPORTED_SHORT of a stopped run,
+/// recorded so far) and "$1234.56+", with the gap before it.
+const COST_W: usize = 12;
 /// Started + Command + State + Files + Outcome + Cost + 2 gaps + Model + gap.
 const WIDE_FIXED: usize = 14 + 12 + 15 + 9 + 12 + COST_W + 2 + MODEL_W + 2;
 
@@ -706,7 +722,7 @@ fn time_from_run_id(id: &str) -> Option<i64> {
 // --------------------------------------------------------------- loading
 
 /// processorConfig.modelConfig.thinkingLevel; the reader does not keep it.
-fn thinking_of(data_root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn thinking_of(data_root: &Path, path: &Path) -> Option<String> {
     let v: serde_json::Value =
         serde_json::from_slice(&workspace::read_record(data_root, path).ok()?).ok()?;
     v.pointer("/processorConfig/modelConfig/thinkingLevel")?
@@ -1455,6 +1471,29 @@ mod tests {
         );
     }
 
+    // D9 (final gate): a run record without a thinking level (an older
+    // deepsec, or a record written by another tool) re-runs at deepsec's
+    // default level, and the Review says why.
+    #[test]
+    fn a_rerun_without_a_recorded_level_says_it_falls_back() {
+        let (fx, ctx) = fixture();
+        let mut v = record(
+            PROC_ID,
+            "process",
+            "error",
+            "2026-11-24T13:15:02.000Z",
+            Some(1),
+        );
+        v["processorConfig"]["modelConfig"] = json!({});
+        write(&fx, &v);
+        let mut app = open(ctx);
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+        let s = render(&mut app, 200, 50).join("\n");
+        assert!(!s.contains("--thinking-level"), "{s}");
+        assert!(s.contains("the stopped run recorded no level"), "{s}");
+    }
+
     /// A record of a stopped run of kind, with processorConfig extras.
     fn stopped(fx: &Fx, id: &str, kind: &str, extra: Value) {
         let mut v = record(id, kind, "error", "2026-11-24T13:15:02.000Z", Some(1));
@@ -2047,6 +2086,40 @@ mod tests {
         );
         assert!(!joined.contains('…'), "{joined}");
     }
+
+    // D2 (final gate): a stopped run whose kept batch recorded a cost of 0
+    // shows the whole word with its '+' in the cost column at 80 columns,
+    // not "unreporte...".
+    #[test]
+    fn a_stopped_zero_cost_fits_the_cost_column() {
+        const STOPPED: &str = "20261125180318-e86429d5e87464c4";
+        let (fx, ctx) = fixture();
+        let mut v = record(
+            STOPPED,
+            "process",
+            "error",
+            "2026-11-25T18:03:18.960Z",
+            Some(dead_pid()),
+        );
+        v["completedAt"] = json!("2026-11-25T18:03:33.322Z");
+        write(&fx, &v);
+        let files = fx.runs.parent().unwrap().join("files/src");
+        std::fs::create_dir_all(&files).unwrap();
+        let backup = json!({
+            "filePath": "src/backup.ts", "projectId": "web-store", "status": "analyzed",
+            "analysisHistory": [{"runId": STOPPED, "costUsd": 0}],
+            "findings": [],
+        });
+        std::fs::write(files.join("backup.ts.json"), backup.to_string()).unwrap();
+        let mut app = open(ctx);
+        let screen = render(&mut app, 80, 24).join("\n");
+        let row = screen
+            .lines()
+            .find(|l| l.contains("ended early"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(row.contains("unreported+"), "{row}");
+    }
+
     // Real stop run 20261125180318-e86429d5e87464c4 (evidence2 snaps
     // 01-after-stop, shortened): deepsec wrote no totals (stats {}), but
     // the one batch it kept is in the file records: 1 file, 5 new findings,
@@ -2108,8 +2181,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{screen}"))
                 .to_string()
         };
-        // The run id column shows the last 9 characters at this width.
-        let stopped = row("5e87464c4");
+        // The run id column shows the last 8 characters at this width
+        // (the cost column fits "unreported+").
+        let stopped = row("e87464c4");
         assert!(stopped.contains("ended early"), "{stopped}");
         assert!(stopped.contains(" 1+ "), "{stopped}");
         assert!(stopped.contains("5 new+"), "{stopped}");
@@ -2120,7 +2194,7 @@ mod tests {
             line.contains("so far recorded: 1 file, 5 new findings, $0.0023"),
             "{line}"
         );
-        let killed = row("4e5f60718");
+        let killed = row("e5f60718");
         assert!(killed.contains("killed"), "{killed}");
         assert!(killed.contains("unknown"), "{killed}");
         assert!(!killed.contains('+'), "{killed}");

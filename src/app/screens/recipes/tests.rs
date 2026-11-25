@@ -928,6 +928,11 @@ fn a_set_git_cannot_list_is_refused_with_its_own_reason() {
         "{n:?}"
     );
     assert!(!n.text.contains("for example"), "{n:?}");
+    // D4 (final gate): the refusal says what to do.
+    assert!(
+        n.text.contains("switch to the branch you want to check"),
+        "{n:?}"
+    );
 
     fx.git(&["checkout", "-q", "-b", "solo"]);
     let g = fx.guidance(&ctx);
@@ -967,4 +972,37 @@ fn an_idle_recipes_screen_catches_up_on_the_next_key() {
     s.typing = true;
     let _ = s.on_text(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &ctx);
     assert!(s.watch.busy(), "typing after an idle spell starts a look");
+}
+
+// D9 (final gate): a re-run from Home (the re-run recipe) keeps the model
+// and thinking level the stopped run recorded (deepsec 2.3.16 writes them
+// under processorConfig.modelConfig); without a recorded level the draft
+// says so, and the Review names the fallback.
+#[test]
+fn a_rerun_from_home_keeps_the_stopped_runs_level() {
+    let Some(fx) = Fx::new_or_skip("a_rerun_from_home_keeps_the_stopped_runs_level") else {
+        return;
+    };
+    let ctx = fx.ctx("app");
+    for (config, want) in [
+        (
+            json!({"model": "alpha/a1", "thinkingLevel": "low"}),
+            Some(crate::deepsec::ThinkingLevel::Low),
+        ),
+        (json!({}), None),
+    ] {
+        write(
+            &fx.ws_dir.join("data/app/runs/stop.json"),
+            &json!({"runId": "20261121100000-stop", "projectId": "app", "type": "process",
+                "phase": "error", "createdAt": "2026-11-21T10:00:00.000Z", "stats": {},
+                "processorConfig": {"agentType": "pi", "model": "alpha/a1",
+                    "modelConfig": config, "invocationMode": "scan"}})
+            .to_string(),
+        );
+        let disk = fx.disk(&ctx);
+        let d = prepare(ids::RERUN_PROCESS, None, Some(&disk), &ctx).unwrap();
+        assert_eq!(d.model.as_ref().map(|m| m.id.as_str()), Some("a1"));
+        assert_eq!(d.thinking, want);
+        assert_eq!(d.thinking_unrecorded, want.is_none());
+    }
 }

@@ -760,3 +760,286 @@ fn back_to_the_settings_drops_the_list_path() {
     let s = render(&mut app, 200, 50).join("\n");
     assert!(!s.contains("cache/lists/"), "{s}");
 }
+
+fn key(app: &mut App, code: crossterm::event::KeyCode) {
+    app.handle_key(crossterm::event::KeyEvent::new(
+        code,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+}
+
+/// The Review of a draft opened from its settings form, with the focus
+/// moved to Run.
+fn review_on_run(app: &mut App, d: Draft) {
+    let form = super::screens::form::FormScreen::new(d.clone(), &app.ctx);
+    app.push(Box::new(form));
+    let r = super::screens::review::ReviewScreen::new(d, &app.ctx).opened_from_form();
+    app.push(Box::new(r));
+    app.wait_jobs();
+    key(app, crossterm::event::KeyCode::Right);
+    let line = context_line(app);
+    assert!(line.contains("enter starts"), "{line}");
+}
+
+/// DESIGN.md §6 Confirmation after a refusal: the focus is back on the
+/// safe button, so the next enter goes back to the settings and starts
+/// nothing.
+fn next_enter_starts_nothing(app: &mut App, fx: &Fx) {
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    assert!(app.note().is_some(), "no refusal was shown");
+    let log = fx.root.join("bin/log");
+    let before = std::fs::read_to_string(&log).ok();
+    key(app, crossterm::event::KeyCode::Enter);
+    app.wait_jobs();
+    assert_eq!(app.titles().last().unwrap(), "Settings", "{:?}", app.note());
+    assert_eq!(
+        std::fs::read_to_string(&log).ok(),
+        before,
+        "deepsec was started"
+    );
+}
+
+// D1 (final gate): after the launch refuses because the file set changed,
+// the Review shows the new list and the focus is no longer on Run, so a
+// second enter does not start the paid run on the unconfirmed list.
+#[test]
+fn a_changed_set_puts_the_focus_back_on_the_safe_button() {
+    let Some((fx, ctx)) = fixture_or_skip("a_changed_set_puts_the_focus_back_on_the_safe_button")
+    else {
+        return;
+    };
+    change(&fx);
+    let d = check_draft(
+        recipe_ids::CHECK_UNCOMMITTED,
+        FileSet::Uncommitted,
+        &[b"a.js", b"c.js"],
+    );
+    let mut app = home(ctx);
+    review_on_run(&mut app, d);
+    std::fs::write(fx.repo.join("d.js"), "d\n").unwrap();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    app.wait_jobs();
+    let note = app.note().expect("a refusal").text.clone();
+    assert!(note.contains("1 file added"), "{note}");
+    assert!(render(&mut app, 120, 36).join("\n").contains("3 to read"));
+    next_enter_starts_nothing(&mut app, &fx);
+}
+
+// D1: the same after a list refused at the launch (git hints turned off
+// after the Review opened) and after a start that failed.
+#[test]
+fn a_refused_list_or_a_failed_start_puts_the_focus_back_on_the_safe_button() {
+    for case in ["hints off", "start failed"] {
+        let Some((fx, ctx)) = fixture_or_skip(
+            "a_refused_list_or_a_failed_start_puts_the_focus_back_on_the_safe_button",
+        ) else {
+            return;
+        };
+        change(&fx);
+        let d = check_draft(
+            recipe_ids::CHECK_UNCOMMITTED,
+            FileSet::Uncommitted,
+            &[b"a.js", b"c.js"],
+        );
+        let mut app = home(ctx);
+        review_on_run(&mut app, d);
+        let program = fx.root.join("bin/deepsec");
+        if case == "hints off" {
+            super::guidance::set_trust(&fx.root.join("config"), &fx.repo, false).unwrap();
+        } else {
+            crate::testprog::write_program(&program, "#!/nonexistent/interpreter\n");
+        }
+        key(&mut app, crossterm::event::KeyCode::Enter);
+        app.wait_jobs();
+        app.tick();
+        assert!(app.note().is_some(), "{case}: no refusal");
+        // The cause is gone again: only the focus keeps the next enter safe.
+        super::guidance::set_trust(&fx.root.join("config"), &fx.repo, true).unwrap();
+        crate::testprog::write_program(&program, FAKE);
+        next_enter_starts_nothing(&mut app, &fx);
+    }
+}
+
+// D1: a free command (focus starts on Run) refused at the launch, here the
+// export recipe's folder holding a file the export did not write.
+#[test]
+fn a_refused_free_run_puts_the_focus_back_on_the_safe_button() {
+    let Some((fx, ctx)) =
+        fixture_or_skip("a_refused_free_run_puts_the_focus_back_on_the_safe_button")
+    else {
+        return;
+    };
+    let out = fx.root.join("reports/findings-md");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("README.txt"), "mine").unwrap();
+    let d = export_draft(&out);
+    let mut app = home(ctx);
+    let form = super::screens::form::FormScreen::new(d.clone(), &app.ctx);
+    app.push(Box::new(form));
+    let r = super::screens::review::ReviewScreen::new(d, &app.ctx).opened_from_form();
+    app.push(Box::new(r));
+    app.wait_jobs();
+    let line = context_line(&mut app);
+    assert!(line.contains("enter starts the run"), "{line}");
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    let note = app.note().expect("a refusal").text.clone();
+    assert!(note.contains("README.txt"), "{note}");
+    std::fs::remove_file(out.join("README.txt")).unwrap();
+    next_enter_starts_nothing(&mut app, &fx);
+}
+
+/// Enter held down as a terminal sends it without the kitty protocol: a
+/// press, then after a repeat delay of 500 ms one press every 30 ms, with
+/// the event loop's work between them (App::tick_held every 10 ms, the
+/// background results). Panics when an event would start or print
+/// anything.
+fn hold_enter(app: &mut App, repeats: u64) {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let ms = |m: u64| t0 + Duration::from_millis(m);
+    let enter = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    let ok = |o: Outcome, what: &str| {
+        assert!(matches!(o, Outcome::Continue), "{what}: {o:?}");
+    };
+    let mut times = vec![0];
+    times.extend((0..repeats).map(|i| 500 + i * 30));
+    let end = times.last().unwrap() + 1000;
+    times.push(end);
+    let mut clock = 0;
+    for (i, at) in times.iter().enumerate() {
+        while clock + 10 <= *at {
+            clock += 10;
+            ok(app.tick_held(ms(clock)), "a waiting enter");
+            ok(app.wait_jobs(), "a background result");
+        }
+        clock = *at;
+        if *at != end {
+            ok(
+                app.handle_event_at(enter.clone(), ms(*at)),
+                &format!("enter {i}"),
+            );
+            ok(app.wait_jobs(), "a background result");
+        }
+    }
+}
+
+/// After a held enter: nothing started, git hints as they were, and at
+/// most the one screen the first press opens.
+fn held_did_one_step(app: &mut App, fx: &Fx, depth: usize, trusted: bool, what: &str) {
+    assert!(
+        !fx.root.join("bin/log").exists(),
+        "{what}: deepsec was started: {:?}",
+        app.titles()
+    );
+    assert!(
+        app.depth() <= depth + 1,
+        "{what}: walked on to {:?}",
+        app.titles()
+    );
+    let now = crate::trust::TrustStore::new(&fx.root.join("config"))
+        .is_trusted(&fx.repo)
+        .unwrap();
+    assert_eq!(now, trusted, "{what}: git hints changed");
+}
+
+// Final gate item 3: from Home, from each recipe on the recipes screen,
+// from the hints list and from the trust dialog, enter held down (200
+// repeats) starts no command, paid or not, never turns git hints on, and
+// stops at the first screen it opens.
+#[test]
+fn held_enter_starts_nothing_anywhere() {
+    let Some((fx, ctx)) = fixture_or_skip("held_enter_starts_nothing_anywhere") else {
+        return;
+    };
+    change(&fx);
+    let mut app = home(ctx);
+    hold_enter(&mut app, 200);
+    held_did_one_step(&mut app, &fx, 1, true, "Home");
+
+    let listed = crate::deepsec::recipes()
+        .iter()
+        .filter(|r| r.listed)
+        .count();
+    assert!(listed > 3);
+    for i in 0..listed {
+        let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+        app = home(ctx);
+        app.push(Box::new(super::screens::recipes::RecipesScreen::new(
+            &app.ctx,
+        )));
+        app.wait_jobs();
+        key(&mut app, crossterm::event::KeyCode::Char('g'));
+        for _ in 0..i {
+            key(&mut app, crossterm::event::KeyCode::Down);
+        }
+        let depth = app.depth();
+        hold_enter(&mut app, 200);
+        held_did_one_step(&mut app, &fx, depth, true, &format!("recipe {i}"));
+    }
+
+    let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+    app = home(ctx);
+    press(&mut app, 'm');
+    app.wait_jobs();
+    assert_eq!(app.titles().last().unwrap(), "Hints");
+    hold_enter(&mut app, 200);
+    held_did_one_step(&mut app, &fx, 2, true, "hints list");
+
+    super::guidance::set_trust(&fx.root.join("config"), &fx.repo, false).unwrap();
+    let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+    app = home(ctx);
+    press(&mut app, 't');
+    app.wait_jobs();
+    let depth = app.depth();
+    assert_eq!(depth, 2, "{:?}", app.titles());
+    hold_enter(&mut app, 200);
+    // The dialog closes, and the held key stops on the screen under it.
+    assert_eq!(app.depth(), 1, "{:?}", app.titles());
+    held_did_one_step(&mut app, &fx, depth, false, "trust dialog");
+}
+
+// D3 (final gate): a refusal longer than the 3 rows of the context line at
+// 80x24 pages ("any key shows more") instead of ending in a cut word; the
+// keys that show the next rows do nothing else, and the whole reason is
+// read on the way.
+#[test]
+fn a_long_refusal_pages_at_80_columns() {
+    let Some((fx, ctx)) = fixture_or_skip("a_long_refusal_pages_at_80_columns") else {
+        return;
+    };
+    let out = fx
+        .root
+        .join("reports/a-rather-long-folder-name-for-the-export/findings-md");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("README.txt"), "mine").unwrap();
+    let d = export_draft(&out);
+    let mut app = home(ctx);
+    let form = super::screens::form::FormScreen::new(d.clone(), &app.ctx);
+    app.push(Box::new(form));
+    let r = super::screens::review::ReviewScreen::new(d, &app.ctx).opened_from_form();
+    app.push(Box::new(r));
+    app.wait_jobs();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    let mut seen = String::new();
+    for _ in 0..10 {
+        let rows = render(&mut app, 80, 24);
+        let context = rows[rows.len() - 4..rows.len() - 1].join(" ");
+        seen.push_str(&context);
+        seen.push(' ');
+        if !context.contains("any key shows more") {
+            break;
+        }
+        key(&mut app, crossterm::event::KeyCode::Enter);
+        assert_eq!(app.titles().last().unwrap(), "Review");
+    }
+    let words: String = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("Choose an empty or new folder. Nothing was started."),
+        "{words}"
+    );
+    std::fs::remove_file(out.join("README.txt")).unwrap();
+    next_enter_starts_nothing(&mut app, &fx);
+}
