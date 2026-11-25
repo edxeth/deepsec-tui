@@ -158,7 +158,7 @@ pub struct Draft {
     pub pin: ProviderPin,
     /// enrich: the git facts the user confirmed on the Review, set only on
     /// the draft the Review launches; the launch reads them again and
-    /// refuses a difference (review F3).
+    /// refuses a difference.
     pub git: Option<crate::app::git_scope::Confirmed>,
     /// Set when a recipe opened this draft. Such a launch is not recorded
     /// as last-used settings, and the recipe's own values never reach the
@@ -169,9 +169,9 @@ pub struct Draft {
     /// `names`.
     pub recipe_files: Option<RecipeFiles>,
     /// A file-set recipe: the files listed again in the background when
-    /// Run was pressed (\`crate::app::launch::list::check_job\`), set only
+    /// Run was pressed (`crate::app::launch::list::check_job`), set only
     /// on the draft the Review launches; the launch writes the list from
-    /// it and never lists on the interface thread (review F8).
+    /// it and never lists on the interface thread.
     pub files_checked: Option<Box<crate::app::launch::list::FilesChecked>>,
 }
 

@@ -510,8 +510,7 @@ impl Unfit {
 /// LineTerminator: tab, LF, VT, FF, CR, space, NBSP, U+1680,
 /// U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF; the set
 /// node's trim removes, checked over every code point). Not Rust's
-/// white space: U+0085 survives `trim`, so a name with it is passed
-/// (review F11).
+/// white space: U+0085 survives `trim`, so a name with it is passed.
 fn trims(c: char) -> bool {
     matches!(
         c,

@@ -257,7 +257,7 @@ fn parse_default_model_suffix_rules() {
 
 // --- regression tests, one per defect ---------------------------------------
 
-/// F10: with no models-store.json, Pi still offers its bundled baseline.
+/// With no models-store.json, Pi still offers its bundled baseline.
 #[test]
 fn f10_bundled_baseline_without_store() {
     let fx = fixture(
@@ -270,7 +270,7 @@ fn f10_bundled_baseline_without_store() {
     );
 }
 
-/// F10: a store catalog newer than the baseline is merged over it; an older
+/// A store catalog newer than the baseline is merged over it; an older
 /// one, or one without lastModified, is ignored (withRemoteCatalog).
 #[test]
 fn f10_store_overlays_only_newer_catalogs() {
@@ -296,7 +296,7 @@ fn f10_store_overlays_only_newer_catalogs() {
     );
 }
 
-/// F10: image and classifier models are not chat models.
+/// Image and classifier models are not chat models.
 #[test]
 fn f10_non_chat_models_excluded() {
     let store = json!({"openai": {"lastModified": 9_999_999_999_999u64, "models": [
@@ -312,7 +312,7 @@ fn f10_non_chat_models_excluded() {
     );
 }
 
-/// F10: loading can be deferred; an absent Pi setup is told apart from an
+/// Loading can be deferred; an absent Pi setup is told apart from an
 /// invalid one.
 #[test]
 fn f10_absent_config_is_not_found_not_invalid() {
@@ -328,7 +328,7 @@ fn f10_absent_config_is_not_found_not_invalid() {
     assert!(!err.is_not_found());
 }
 
-/// F11: overrides apply after models.json upserts, so a same-id entry keeps
+/// Overrides apply after models.json upserts, so a same-id entry keeps
 /// its override (Pi: composeModelProvider applies modelOverrides last).
 #[test]
 fn f11_override_applies_after_same_id_model() {
@@ -347,7 +347,7 @@ fn f11_override_applies_after_same_id_model() {
     assert_eq!(m.entry.name.as_deref(), Some("Overridden"));
 }
 
-/// F11: an override for an id that does not exist creates no model.
+/// An override for an id that does not exist creates no model.
 #[test]
 fn f11_override_for_unknown_id_creates_nothing() {
     let fx = fixture(
@@ -360,7 +360,7 @@ fn f11_override_for_unknown_id_creates_nothing() {
     assert_eq!(slugs(&fx.load().unwrap()), vec!["zai/glm-5.2"]);
 }
 
-/// F11: an override's thinkingLevelMap is merged per key.
+/// An override's thinkingLevelMap is merged per key.
 #[test]
 fn f11_thinking_level_map_merged_per_key() {
     let fx = fixture(
@@ -395,7 +395,7 @@ fn scoped(patterns: &[&str], ids: &[(&str, &str)]) -> Vec<String> {
         .collect()
 }
 
-/// F12: a `*` does not cross `/` (minimatch), so `p/*` misses id `a/b`.
+/// A `*` does not cross `/` (minimatch), so `p/*` misses id `a/b`.
 #[test]
 fn f12_star_does_not_cross_slash() {
     assert_eq!(
@@ -404,7 +404,7 @@ fn f12_star_does_not_cross_slash() {
     );
 }
 
-/// F12: an id with glob characters matches literally first.
+/// An id with glob characters matches literally first.
 #[test]
 fn f12_literal_bracket_id_matches() {
     assert_eq!(
@@ -413,7 +413,7 @@ fn f12_literal_bracket_id_matches() {
     );
 }
 
-/// F12: a plain pattern is a fuzzy reference.
+/// A plain pattern is a fuzzy reference.
 #[test]
 fn f12_fuzzy_reference_resolves() {
     assert_eq!(
@@ -422,13 +422,13 @@ fn f12_fuzzy_reference_resolves() {
     );
 }
 
-/// F12: an invalid thinking suffix on a glob stays part of the glob.
+/// An invalid thinking suffix on a glob stays part of the glob.
 #[test]
 fn f12_glob_with_invalid_suffix_not_broadened() {
     assert!(scoped(&["p/*:wrong"], &[("p", "plain")]).is_empty());
 }
 
-/// F12: the whole dialect agrees with Pi's minimatch on the corpus.
+/// The whole dialect agrees with Pi's minimatch on the corpus.
 #[test]
 fn glob_matches_pi_minimatch_corpus() {
     let corpus: serde_json::Value =
@@ -459,7 +459,7 @@ fn glob_matches_pi_minimatch_corpus() {
     );
 }
 
-/// F12: scope resolution (exact, suffix, fuzzy, ambiguity, globs) agrees
+/// Scope resolution (exact, suffix, fuzzy, ambiguity, globs) agrees
 /// with Pi's resolveModelScopeFromModels on the corpus.
 #[test]
 fn scope_matches_pi_resolver_corpus() {
@@ -536,7 +536,7 @@ fn scope_matches_pi_resolver_corpus() {
     );
 }
 
-/// F13: models.json may hold // comments and trailing commas, and any of
+/// models.json may hold // comments and trailing commas, and any of
 /// the files may start with a UTF-8 BOM.
 #[test]
 fn f13_comments_trailing_commas_and_bom_accepted() {
@@ -569,7 +569,7 @@ fn f13_comments_trailing_commas_and_bom_accepted() {
     assert_eq!(slugs(&fx.load().unwrap()), vec!["zai/glm-5.2", "zai/z2"]);
 }
 
-/// F13: a malformed entry names the file and the field and never echoes a
+/// A malformed entry names the file and the field and never echoes a
 /// credential.
 #[test]
 fn f13_malformed_entry_names_file_and_field_without_values() {
@@ -607,7 +607,7 @@ fn f13_malformed_entry_names_file_and_field_without_values() {
     );
 }
 
-/// F13: a provider Pi cannot compose keeps its built-in models and is
+/// A provider Pi cannot compose keeps its built-in models and is
 /// reported with the file and field (Pi: compositionErrors).
 #[test]
 fn f13_composition_error_is_a_warning_with_field() {
@@ -633,7 +633,7 @@ fn f13_composition_error_is_a_warning_with_field() {
     assert!(w.path.ends_with("models.json"));
 }
 
-/// F20: defaultProvider + defaultModel pick the saved model, also when
+/// defaultProvider + defaultModel pick the saved model, also when
 /// another provider has the same id.
 #[test]
 fn f20_default_provider_and_model_preselect() {
@@ -660,7 +660,7 @@ fn f20_default_provider_and_model_preselect() {
     assert_eq!(fx.load().unwrap().preselected(), None);
 }
 
-/// D18: a store provider without "models" fails only its own overlay.
+/// A store provider without "models" fails only its own overlay.
 #[test]
 fn d18_store_provider_without_models_does_not_fail_load() {
     let store = json!({
@@ -725,7 +725,7 @@ fn baseline_discovered_from_pi_on_path() {
     );
 }
 
-/// Launch-safety seam (audit finding 1): like the deepsec lookup, the
+/// Launch-safety seam: like the deepsec lookup, the
 /// fallback lookup of pi skips relative and empty PATH entries, which point
 /// into whatever folder deepsec-tui was started in.
 #[cfg(unix)]
@@ -838,7 +838,7 @@ fn holds_terminal_control(s: &str) -> bool {
 }
 
 // Warnings name the file and the field path, and a key, id or pattern
-// taken from the file reaches them only with its control characters escaped (audit 2).
+// taken from the file reaches them only with its control characters escaped.
 #[test]
 fn diagnostics_escape_keys_ids_and_patterns_from_the_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -880,7 +880,7 @@ fn diagnostics_escape_keys_ids_and_patterns_from_the_file() {
 }
 
 /// The localeCompare port agrees with Node (the corpus, generated
-/// with Pi's own call) on every pair it says it is sure of, and is sure of most (review F11).
+/// with Pi's own call) on every pair it says it is sure of, and is sure of most.
 #[test]
 fn locale_compare_matches_node_where_exact() {
     let corpus: serde_json::Value =
@@ -904,7 +904,7 @@ fn locale_compare_matches_node_where_exact() {
 }
 
 /// When a fuzzy pick is decided by characters the port does not
-/// know, the scope says so (Pi may pick another model; review F11).
+/// know, the scope says so (Pi may pick another model).
 #[test]
 fn f11_uncertain_non_ascii_tie_is_reported() {
     let models = [("p", "model-\u{3a9}"), ("p", "model-\u{4e2d}")];

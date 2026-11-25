@@ -701,7 +701,7 @@ fn the_hints_list_and_the_recipes_screen_read_the_facts_again() {
     assert!(!s.contains("1 file"), "recipes screen: {s}");
 }
 
-// Review round 2, Astra F2 (the rest): Home asks the one root function for the folder of its
+// Home asks the one root function for the folder of its
 // request, so the trust dialog offers the folder deepsec reads (the config's declared root),
 // not the one project.json names.
 #[test]
@@ -742,8 +742,7 @@ fn age(p: &Path) {
     std::fs::File::open(p).unwrap().set_modified(old).unwrap();
 }
 
-// Requirement (item 4 of the brief; the stop-test report measured about
-// 9 s): an edit to a clean tracked file shows on Home within about 3 s,
+// Requirement (the stop-test report measured about 9 s before): an edit to a clean tracked file shows on Home within about 3 s,
 // through the work tree stamp, while git hints are on.
 #[test]
 fn an_edit_to_a_tracked_file_shows_on_home_within_three_seconds() {

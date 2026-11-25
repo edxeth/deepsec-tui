@@ -29,7 +29,7 @@ pub fn deepsec_baseline(path_env: Option<&std::ffi::OsStr>) -> Baseline {
 }
 
 /// The catalog of the Pi copy bundled with this deepsec program (an
-/// absolute path, the one every launch starts; audit finding 1).
+/// absolute path, the one every launch starts).
 pub fn baseline_of(program: &Path) -> Baseline {
     // The program's folder alone as PATH finds exactly this program.
     program
@@ -39,13 +39,12 @@ pub fn baseline_of(program: &Path) -> Baseline {
         .map_or(Baseline::Discover, Baseline::Dir)
 }
 
-/// One message for stderr, cleaned of control characters (audit finding
-/// 2): text from the Pi config, presets or paths cannot drive the terminal.
+/// One message for stderr, cleaned of control characters: text from the Pi config, presets or paths cannot drive the terminal.
 pub fn err_line(prefix: &str, text: &str, ascii: bool) -> String {
     format!("{prefix}: {}", clean(text, ascii))
 }
 
-/// Write to stdout; a closed pipe is not an error (baseline D11).
+/// Write to stdout; a closed pipe is not an error.
 pub fn write_stdout(text: &str) -> i32 {
     let mut out = std::io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
@@ -111,7 +110,7 @@ pub fn run(cli: Cli) -> i32 {
             .unwrap_or_else(config::default_agent_dir),
     );
     // deepsec is resolved once, to an absolute path; launches, the bundled
-    // catalog and the existence check all use it (audit finding 1).
+    // catalog and the existence check all use it.
     let program = find_program(
         std::ffi::OsStr::new("deepsec"),
         path_env.as_deref(),
@@ -271,7 +270,7 @@ mod tests {
     }
 
     // A start-up warning or error from the Pi config reaches
-    // stderr without terminal controls (audit finding 2).
+    // stderr without terminal controls.
     #[test]
     fn stderr_messages_are_cleaned() {
         let w = "settings.json: No models match pattern \"a\u{1b}]52;c;Ww==\u{7}b\u{1b}[2J\"";
@@ -318,7 +317,7 @@ mod tests {
 
     // deepsec missing at start and installed later: the app's
     // next tick takes the absolute path by the start rule and reloads the
-    // Pi catalog from that program's bundled Pi (audit A1).
+    // Pi catalog from that program's bundled Pi.
     #[test]
     fn deepsec_found_later_is_adopted_with_its_catalog() {
         use crate::app::ctx::{Ctx, PiState};

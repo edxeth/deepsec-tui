@@ -369,7 +369,7 @@ fn each_recipe_opens_with_the_values_of_the_table() {
     );
 }
 
-// Recipes report and brief item 7: an undeclared project gets its code folder too (in direct
+// Recipes report: an undeclared project gets its code folder too (in direct
 // mode deepsec would otherwise take the workspace folder as its root, cli.mjs 74076-74077).
 #[test]
 fn an_undeclared_project_gets_its_code_folder() {
@@ -803,7 +803,7 @@ fn entry(marker: u64, tokens: u64, agent: &str, phase: &str) -> serde_json::Valu
         "reinvestigateMarker": marker})
 }
 
-// Review F2 (repro review_repro_r3, r3-wave-selection.js): deepsec's --reinvestigate N takes
+// deepsec's --reinvestigate N takes
 // every record without a productive entry of wave N by the same agent (outputTokens > 0, same
 // agentType, not a revalidation; cli.mjs 72737-72746). A pass is complete when no record is
 // left; until then the recipe continues it (same N), else it starts N + 1.
@@ -828,7 +828,7 @@ fn a_new_pass_continues_an_unfinished_pass() {
     assert_eq!((p.wave, p.continues, p.left, p.records), (2, false, 5, 5));
 }
 
-// Opus final review F20: Home's step for a stopped AI review (rerun-process) opens the run that
+// Home's step for a stopped AI review (rerun-process) opens the run that
 // stopped: a new-pass run (its own history entries carry marker N, cli.mjs 72935) again as pass
 // N, so the files it held are reviewed in that pass and not paid for again by the next pass run;
 // a plain one as a plain review; one with no finished file with a note that the tool cannot tell.
@@ -934,4 +934,37 @@ fn a_set_git_cannot_list_is_refused_with_its_own_reason() {
     let n = refused(prepare(ids::CHECK_UNPUSHED, Some(&g), Some(&disk), &ctx));
     assert!(n.text.contains("the branch has no upstream"), "{n:?}");
     assert!(!n.text.contains("for example"), "{n:?}");
+}
+
+// Requirement (the refresh, as on Home and the hints list): after an idle
+// spell the next key on the recipes screen looks for changes at once,
+// before the key's own action.
+#[test]
+fn an_idle_recipes_screen_catches_up_on_the_next_key() {
+    let ctx = Ctx::for_tests();
+    let shown = Guidance {
+        advice: Advice {
+            next: None,
+            reminders: Vec::new(),
+        },
+        files: FileSets::default(),
+        at: std::time::SystemTime::now(),
+        project: None,
+        root: None,
+        repo: None,
+        git: GitHints::Read,
+        stamp: guidance::watch::Stamp::default(),
+    };
+    let mut s = screen_with(&ctx, Some(shown), None);
+    s.watch.idle_for_tests();
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    let _ = s.on_key(KeyId::Move, &down, &ctx);
+    assert!(s.watch.busy(), "a key after an idle spell starts a look");
+    assert_eq!(s.cursor, 1, "the key still moves the cursor");
+    // The filter's typing is keys too.
+    let mut s = screen_with(&ctx, s.guidance.clone(), None);
+    s.watch.idle_for_tests();
+    s.typing = true;
+    let _ = s.on_text(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &ctx);
+    assert!(s.watch.busy(), "typing after an idle spell starts a look");
 }

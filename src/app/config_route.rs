@@ -1,4 +1,4 @@
-//! Whether a workspace config may set an AI route (review F4).
+//! Whether a workspace config may set an AI route.
 //!
 //! deepsec applies `config.ai` (the default export's own `ai` property)
 //! to process and revalidate (applyConfiguredModelRoute, cli.mjs
@@ -366,7 +366,7 @@ mod tests {
 
     // An ai key in any layout, shorthand, spread, an imported
     // config, another export form or text that does not lex is not shown
-    // free; plain configs, deepsec init's own too, are (review F4).
+    // free; plain configs, deepsec init's own too, are.
     #[test]
     fn only_configs_shown_free_of_an_ai_route_are_free() {
         let set = [

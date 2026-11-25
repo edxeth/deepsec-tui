@@ -79,7 +79,7 @@ pub struct App {
     /// The project list of the workspace is in ctx (Home's load arrived,
     /// or the app read it itself, see App::ensure_projects).
     projects_known: bool,
-    /// Run locks of resumed runs (review F7), each held for the screen
+    /// Run locks of resumed runs, each held for the screen
     /// that runs its child, until that screen leaves the stack or says its
     /// run is no longer going (the child has exited): see release_holds.
     holds: Vec<(ScreenId, launch::RunLock)>,
@@ -352,7 +352,7 @@ impl App {
     /// Ctx::program_lookup) finds it, the app uses that absolute path from
     /// then on and reloads the Pi catalog from the Pi copy bundled with that
     /// program (startup::baseline_of), as a start with deepsec present
-    /// would have. Script mode keeps what it printed with (audit A1).
+    /// would have. Script mode keeps what it printed with.
     pub fn adopt_program(&mut self) {
         if self.ctx.script.is_some() || self.ctx.program.as_encoded_bytes().contains(&b'/') {
             return;
@@ -972,7 +972,7 @@ fn handover_note(theme: &crate::ui::theme::Theme, plan: &LaunchPlan, exit: &Exit
 
 /// The words of a note as drawn. A note can quote outside text (a value,
 /// an OS error, a path), so it passes clean_line here, at the one place
-/// notes are drawn (DESIGN.md §6 Clean text; security audit finding 4).
+/// notes are drawn (DESIGN.md §6 Clean text).
 fn note_text(theme: &crate::ui::theme::Theme, n: &Note) -> String {
     clean_line(&theme.words(&n.text), theme.ascii).into_string()
 }

@@ -352,7 +352,7 @@ impl FindingsScreen {
                 _ => None,
             };
             let value: Span<'static> = if let Some(input) = editing {
-                // Clean text, and the cursor counted in it (F19).
+                // Clean text, and the cursor counted in it.
                 let (shown, x) = input.view_clean(value_w, t.ascii);
                 cursor_at = Some((i, 3 + label_w + x));
                 Span::styled(shown, t.input())

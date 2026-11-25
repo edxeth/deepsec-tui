@@ -30,7 +30,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 use super::models::smart_match;
-use crate::advice::{Rerun, RunState, rerun_of};
+use crate::advice::{Life, Rerun, RunState, rerun_of};
 use crate::app::ctx::Ctx;
 use crate::app::draft::RecipeRef;
 use crate::app::draft::{Draft, ModelChoice};
@@ -67,6 +67,9 @@ struct RunRow {
     /// A triage run (recorded as revalidate, agentType triage).
     triage: bool,
     state: State,
+    /// The phase as recorded: the re-check before a re-run asks
+    /// [RunState::of] again with it.
+    phase: Option<workspace::RunPhase>,
     pid: Option<u64>,
     hostname: Option<String>,
     /// The recorded host name, cleaned (for a run on another machine).
@@ -190,21 +193,30 @@ impl RunsScreen {
         }
         // The process may have started or ended since the list was read; a
         // run whose record says error may still be going (see the module).
-        if row.state != State::ElsewhereOld {
+        // The same rule as the State column, asked again now.
+        let now = RunState::of(row.phase.as_ref(), || {
             match run_life(row.pid, row.hostname.as_deref()) {
-                RunLife::Alive => {
-                    return Action::warn(
-                        "This run is still going in another terminal. Run it again once it stops.",
-                    );
-                }
-                RunLife::Elsewhere(host) if row.state != State::EndedEarly => {
-                    return Action::warn(format!(
-                        "This run is recorded as running on {}; deepsec-tui cannot check that machine. Look at it there.",
-                        clean_line(&host, ctx.theme.ascii)
-                    ));
-                }
-                _ => {}
+                RunLife::Alive => Life::Alive,
+                RunLife::Dead => Life::Dead,
+                // deepsec's hour does not run backwards: a run already
+                // past it stays past it.
+                RunLife::Elsewhere(_) if row.state == State::ElsewhereOld => Life::ElsewhereOld,
+                RunLife::Elsewhere(_) => Life::Elsewhere,
             }
+        });
+        match now {
+            State::Running => {
+                return Action::warn(
+                    "This run is still going in another terminal. Run it again once it stops.",
+                );
+            }
+            State::Elsewhere => {
+                return Action::warn(format!(
+                    "This run is recorded as running on {}; deepsec-tui cannot check that machine. Look at it there.",
+                    row.host
+                ));
+            }
+            _ => {}
         }
         let Some(project) = self.project.clone() else {
             return Action::None;
@@ -222,7 +234,7 @@ impl RunsScreen {
     }
 }
 
-/// What made a stopped re-check that run (review round 2 F15): its
+/// What made a stopped re-check that run: its
 /// severity floor, whether it re-checked findings that have a verdict
 /// (`--force`; without it deepsec skips them, cli.mjs 73127) and its path
 /// filter. A re-run keeps them when the stopped run's settings are known.
@@ -235,7 +247,7 @@ const RECHECK_NOT_KEPT: &str = "deepsec does not record the severity, the force 
 /// What made a stopped full process run that run and is kept by its re-run
 /// when the run's settings are known (the run view): the pass
 /// (`--reinvestigate`: without it the held files are reviewed outside the
-/// pass and the next pass run pays for them again, Opus final review F20),
+/// pass and the next pass run pays for them again),
 /// which files it takes (path filter, types, code folder) and its file
 /// limit. The recipe's limit stays when the stopped run had none.
 const PROCESS_KEEPS: [&str; 5] = [
@@ -281,7 +293,7 @@ pub(crate) fn rerun_process(
     }
 }
 
-/// What a recorded cost of 0 means (Opus final review F22).
+/// What a recorded cost of 0 means.
 const ZERO_MEANS: &str = "deepsec records 0 when the model reports no price, so the run may still have cost money, and --max-cost-usd cannot stop such a model";
 
 /// What the note says when a change check is run again.
@@ -746,6 +758,7 @@ fn to_row(
         scope: r.scope(),
         triage: r.is_triage(),
         state,
+        phase: r.phase.clone(),
         pid: r.pid,
         hostname: r.hostname.clone(),
         host: c(r.hostname.as_deref().unwrap_or_default()),
@@ -1471,7 +1484,7 @@ mod tests {
         assert!(s.contains("deepsec revalidate"), "{s}");
         assert!(s.contains("--min-severity HIGH"), "{s}");
         assert!(!s.contains("--run-id"), "{s}");
-        // Review round 2 F15: deepsec records neither the severity, the
+        // deepsec records neither the severity, the
         // force setting nor the filter of a re-check, so the narrower
         // re-run is said, not silent.
         let note = app.note().expect("a note on the re-run").text.clone();
@@ -1569,8 +1582,8 @@ mod tests {
         assert_eq!(app.titles(), vec!["Past runs", "Settings"]);
     }
 
-    // A record that says running but whose pid is gone was killed (item 7:
-    // deepsec marks every orderly end, so 'unfinished' said too little) and
+    // A record that says running but whose pid is gone was killed
+    // (deepsec marks every orderly end, so 'unfinished' said too little) and
     // can be run again.
     #[test]
     fn running_record_with_dead_pid_is_killed_and_can_run_again() {
@@ -1687,7 +1700,7 @@ mod tests {
         }
     }
 
-    // Item 7, with deepsec's phase flips (real run 4: running -> error on
+    // With deepsec's phase flips (real run 4: running -> error on
     // SIGINT -> done at the end; run 6: SIGINT then SIGKILL left error):
     // the process decides. A record that says error while its deepsec
     // process lives is running; one whose process is gone ended early; a
@@ -1759,7 +1772,7 @@ mod tests {
         }
     }
 
-    // Item 3: the real runs' costs ($0.0017 to $0.0035, run records of
+    // The real runs' costs ($0.0017 to $0.0035, run records of
     // 2026-11-25) are drawn with their digits, not as $0.00.
     #[test]
     fn small_costs_keep_their_digits() {
@@ -1789,7 +1802,7 @@ mod tests {
         assert!(!screen.contains("$0.00 "), "{screen}");
     }
 
-    // Opus final review F22: a recorded total of 0 (what deepsec writes for
+    // A recorded total of 0 (what deepsec writes for
     // a model that reports no price) is not drawn as $0.00; the row says
     // it was not reported and the context line says what that means.
     #[test]
@@ -1963,7 +1976,7 @@ mod tests {
     }
 
     // The thinking-level reread goes through a bounded, contained
-    // read: a FIFO never blocks it and a link to a file outside the data folder is not followed (closure review F16 / audit A3).
+    // read: a FIFO never blocks it and a link to a file outside the data folder is not followed.
     #[test]
     fn thinking_reread_is_bounded_and_stays_in_the_data_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2144,7 +2157,7 @@ mod tests {
         e
     }
 
-    // Opus final review F20 (repro R9): the real stop of a new-pass run
+    // The real stop of a new-pass run
     // (`process --reinvestigate 7 --limit 3`, run e86429d5e87464c4) kept
     // one file with marker 7 and held two more. deepsec's run record does
     // not say it was a pass (it holds no setting of the run), but the run's

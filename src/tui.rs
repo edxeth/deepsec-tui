@@ -36,7 +36,7 @@ pub fn restore() {
 }
 
 /// Owns the terminal setup; every step done is undone on drop, even when a
-/// later step failed (review F5, code map D14).
+/// later step failed.
 ///
 /// The Terminal is never dropped by ratatui at exit: its drop shows the
 /// cursor and, when that write fails (the terminal went away), reports it
@@ -138,8 +138,8 @@ fn install_signal_handlers() {
 /// Set while the event loop runs (the interface owns the terminal).
 static LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Where a monitored child's stdout is copied besides the log (review F5:
-/// stdout belongs to deepsec). Only while the event loop runs, and only
+/// Where a monitored child's stdout is copied besides the log
+/// (stdout belongs to deepsec). Only while the event loop runs, and only
 /// when the app's stdout is not a terminal (`deepsec-tui > out.json`): the
 /// interface is drawn on stderr, and nothing may be written to a terminal
 /// stdout while it is up, so there the bytes are only shown in the log.
@@ -398,8 +398,7 @@ const HANDOFF_GRACE: Duration = Duration::from_secs(5);
 
 /// The line echoed on stderr when a child takes the terminal. The command
 /// line can hold text from the Pi config or a preset, and the terminal is
-/// in cooked mode here, so it is cleaned like every text on screen (review
-/// F8, audit 2).
+/// in cooked mode here, so it is cleaned like every text on screen.
 fn handoff_echo(glyph: &str, command_line: &str, ascii: bool) -> String {
     format!(
         "{glyph} {}",
@@ -542,7 +541,7 @@ fn event_loop(mut app: App) -> io::Result<Exit> {
                     continue;
                 }
                 tui.suspend();
-                // stderr only: stdout belongs to deepsec (review F17). A
+                // stderr only: stdout belongs to deepsec. A
                 // failed write (the terminal went away) is no reason to
                 // panic, as eprintln would.
                 {
@@ -554,7 +553,7 @@ fn event_loop(mut app: App) -> io::Result<Exit> {
                 HANDING_OVER.store(true, Ordering::SeqCst);
                 // A SIGTERM or SIGHUP to the app goes on to the child's whole
                 // process group (the child leads its own group, the
-                // terminal's foreground group while it runs, review F10);
+                // terminal's foreground group while it runs);
                 // what is left of the group after HANDOFF_GRACE gets SIGKILL,
                 // and the child is reaped.
                 let stop = || match PENDING_SIGNAL.load(Ordering::SeqCst) {
@@ -591,7 +590,7 @@ mod tests {
 
     // The hand-over echo, printed while the terminal is
     // in cooked mode, carries no control characters from the command line
-    // (OSC title and clipboard writes, CSI, C1, bidi overrides; review F8 / audit 2).
+    // (OSC title and clipboard writes, CSI, C1, bidi overrides).
     #[test]
     fn handoff_echo_is_clean() {
         let hostile = "deepsec init --model 'evil\u{1b}]0;title\u{07}/m\u{1b}]52;c;QUJD\u{07}' \u{1b}[2J\u{9b}31m x\u{202E}y";

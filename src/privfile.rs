@@ -14,10 +14,13 @@
 //! - [write_private_atomic]: a fresh temp file (0600, exclusive, no link
 //!   followed) in the same folder, synced, renamed over the target, and the
 //!   folder synced.
+//! - [owned_private] and [try_lock]: the folder check and the lock without
+//!   waiting that the list files of a change check use
+//!   (`crate::app::launch::list`).
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,6 +131,42 @@ fn read_bounded(path: &Path, max: u64, extra: libc::c_int) -> io::Result<Option<
     Ok(Some(buf))
 }
 
+/// A folder this user owns that nobody else can write to and that is not
+/// a symbolic link; `m` is its metadata (taken without following a link,
+/// or from the open folder).
+pub fn owned_private(dir: &Path, m: &std::fs::Metadata) -> std::io::Result<()> {
+    // SAFETY: geteuid has no failure mode.
+    let me = unsafe { libc::geteuid() };
+    if !m.is_dir() || m.uid() != me {
+        return Err(std::io::Error::other(format!(
+            "{} is not a folder of this user",
+            dir.display()
+        )));
+    }
+    if m.mode() & 0o022 != 0 {
+        return Err(std::io::Error::other(format!(
+            "{} can be written by other users",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// An exclusive flock on f without waiting; false when another open file
+/// holds one.
+pub fn try_lock(f: &std::fs::File) -> bool {
+    loop {
+        // SAFETY: flock on a descriptor f owns; no memory is passed.
+        let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if r == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return false;
+        }
+    }
+}
+
 /// Replace path (in dir) with bytes atomically: a temp file named
 /// `.<file name>.tmp-<pid>-<n>` created exclusively with mode 0600 and
 /// without following a link, written and synced, renamed over path; then
@@ -192,7 +231,7 @@ mod tests {
         assert!(read_private(&d.join("p"), 10).is_err());
     }
 
-    // Requirement (Astra F21): a file read on the interface thread (the
+    // Requirement: a file read on the interface thread (the
     // workspace config) follows links but never waits on a FIFO, and is
     // bounded.
     #[test]

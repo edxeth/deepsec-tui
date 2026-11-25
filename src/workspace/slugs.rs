@@ -144,7 +144,7 @@ mod tests {
     }
 
     // A relative PATH entry (resolved against the child's
-    // folder, the workspace) never supplies the deepsec bundle (audit finding 1).
+    // folder, the workspace) never supplies the deepsec bundle.
     #[test]
     fn locate_skips_relative_path_entries() {
         let tmp = tempfile::TempDir::new().unwrap();

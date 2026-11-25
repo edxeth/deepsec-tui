@@ -601,6 +601,17 @@ impl Watch {
     pub fn busy(&self) -> bool {
         self.busy
     }
+
+    /// The watch as after an idle spell: the last key, look and full
+    /// reading one [IDLE_AFTER] and one [CHECK_EVERY] ago (tests of the
+    /// screens).
+    #[cfg(test)]
+    pub fn idle_for_tests(&mut self) {
+        let past = Instant::now()
+            .checked_sub(IDLE_AFTER + CHECK_EVERY)
+            .expect("the monotonic clock has run longer than IDLE_AFTER");
+        self.read_at(past);
+    }
 }
 
 /// A gathering that sends only its last update ([Gathered]): the screen
@@ -649,7 +660,7 @@ mod tests {
         d
     }
 
-    // Requirement (item 4 of the brief): with a work tree stamp git is read
+    // Requirement: with a work tree stamp git is read
     // in full only on a change or after GIT_EVERY; without one (above the
     // cap) after GIT_EVERY_UNSTAMPED; the look runs every CHECK_EVERY.
     #[test]
@@ -674,7 +685,7 @@ mod tests {
         assert_eq!(due(&mut w, Cause::Tick, &unstamped, s(60)), Due::Full);
     }
 
-    // Requirement (item 4 of the brief): without a key or focus for
+    // Requirement: without a key or focus for
     // IDLE_AFTER the look slows to IDLE_CHECK_EVERY and no timed full
     // reading runs; the next key catches up at once, a key while in use
     // starts nothing.
@@ -698,7 +709,7 @@ mod tests {
         assert_eq!(due(&mut w, Cause::Focus, &g, s(idle + 36)), Due::Look);
     }
 
-    // Requirement (Astra F23): a project data folder that is a link to
+    // Requirement: a project data folder that is a link to
     // another tree is not walked by the timer's look.
     #[test]
     fn the_look_does_not_walk_through_a_linked_data_folder() {

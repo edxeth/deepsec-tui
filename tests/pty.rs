@@ -328,7 +328,7 @@ fn child_pid(fx: &Fx) -> i32 {
     text.lines().next().unwrap().trim().parse().unwrap()
 }
 
-// F5 / D14: SIGTERM to the app restores the terminal and exits 128 + 15.
+// SIGTERM to the app restores the terminal and exits 128 + 15.
 #[test]
 fn sigterm_restores_the_terminal() {
     let fx = fixture(IDLE);
@@ -354,7 +354,7 @@ fn panic_restores_the_terminal() {
     assert!(output(&pty).contains("test panic"));
 }
 
-// F17: the interface is drawn on stderr; stdout holds only what the
+// The interface is drawn on stderr; stdout holds only what the
 // hand-over child printed.
 #[test]
 fn only_the_child_writes_to_stdout() {
@@ -393,7 +393,7 @@ const JSON_OUT: &str = "#!/bin/sh\necho noise-1 >&2\nprintf '{\"findings\": [\\n
 
 // Stdout belongs to deepsec. With the app's stdout redirected
 // to a file, a monitored run's stdout reaches the file byte for byte and
-// stderr does not; both still show in the log (review F5).
+// stderr does not; both still show in the log.
 #[test]
 fn monitored_child_stdout_reaches_a_redirected_stdout_exactly() {
     let fx = fixture(JSON_OUT);
@@ -424,7 +424,7 @@ fn monitored_child_stdout_reaches_a_redirected_stdout_exactly() {
 
 // With the app's stdout on a full disk (/dev/full) the copy of
 // a monitored run's stdout fails: the run view says so and the app exits
-// non-zero (74) although deepsec exited 0 (review F5).
+// non-zero (74) although deepsec exited 0.
 #[test]
 fn failed_stdout_copy_makes_the_app_exit_non_zero() {
     let fx = fixture(JSON_OUT);
@@ -502,7 +502,7 @@ const FOREGROUND: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\ntrap 'echo INT 
 // A hand-over child leads its own process group, which is the
 // terminal's foreground group while it runs; a Ctrl-C typed at the
 // keyboard reaches the child and not the app; afterwards the app takes the
-// terminal back, draws again and still restores it at exit (review F10).
+// terminal back, draws again and still restores it at exit.
 #[test]
 fn handover_child_owns_the_foreground_and_gets_ctrl_c() {
     let fx = fixture(FOREGROUND);
@@ -552,7 +552,7 @@ const TREE: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\nsh -c \"trap '' TERM 
 
 // A SIGTERM to the app during a hand-over ends
 // the child's whole process tree, also a grandchild that ignores SIGTERM
-// (SIGKILL to the group after the grace; review F10, validation 10).
+// (SIGKILL to the group after the grace).
 #[test]
 fn sigterm_during_handover_ends_the_whole_tree() {
     let fx = fixture(TREE);
@@ -584,7 +584,7 @@ const SELF_STOP: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\nkill -TSTP $$\ne
 // A hand-over child in its own foreground group that is
 // stopped (Ctrl-Z) does not leave the app waiting for good: the app stops
 // its own job (here an orphaned group, which ignores that), then gives the
-// terminal back to the child and continues it (review F10).
+// terminal back to the child and continues it.
 #[test]
 fn stopped_handover_child_is_continued() {
     let fx = fixture(SELF_STOP);
@@ -612,7 +612,7 @@ const STUBBORN: &str = "#!/bin/sh\ntrap '' TERM HUP\necho $$ > \"$DEEPSEC_LOG\"\
 
 // A hand-over child that ignores the SIGTERM
 // passed on to it is killed after a bounded wait and reaped; the app then
-// restores the terminal and exits 143. Without /proc (works on macOS; review F10, validation D6).
+// restores the terminal and exits 143. Without /proc (works on macOS).
 #[test]
 fn sigterm_during_handover_kills_a_child_that_ignores_it() {
     let fx = fixture(STUBBORN);
@@ -658,7 +658,7 @@ const GOES_ON: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\ntrap 'echo INT >> 
 // An app killed with SIGKILL (no handler, no destructor) does not leave its
 // monitored child running, also when the child, as deepsec with the Pi
 // agent, answers SIGTERM by marking its record and going on: the parent-death
-// signal of a monitored child is SIGKILL (Linux; validation D6, owner's
+// signal of a monitored child is SIGKILL (Linux; owner's
 // decision 2026-11-25). This test used to expect TERM from a fake that exits
 // on it; that premise was wrong for the real deepsec.
 #[test]

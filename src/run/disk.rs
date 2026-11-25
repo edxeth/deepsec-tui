@@ -19,13 +19,13 @@
 //! watcher reads on for as long as its caller polls; the caller stops once
 //! the child has exited (the process is the authority, not the phase).
 //!
-//! Records are untrusted files (audit 3): a run id read from a record must
+//! Records are untrusted files: a run id read from a record must
 //! have deepsec's run id format and be the record's own file name before
 //! it is used; the folders below the data root must be real folders, not
 //! symlinks; a record is opened without following a symlink and without
 //! blocking, read only when it is a regular file, and at most
 //! [`MAX_RECORD_BYTES`]. The open walks from the data root one component
-//! at a time with `openat` and `O_NOFOLLOW` (review F16), so a folder
+//! at a time with `openat` and `O_NOFOLLOW`, so a folder
 //! swapped for a symlink between the check and the open is refused too.
 //!
 //! The serde structs here hold only the fields this watcher needs. A full
@@ -55,7 +55,7 @@ pub struct DiskWatchConfig {
     /// A resume (`--run-id`): the run to watch. deepsec keeps the run's
     /// record (and the pid in it) and writes no new one when it resumes
     /// (cli.mjs 72664-72674), so the watcher reads `runs/<id>.json` at once
-    /// instead of waiting for a record with `pid` (review F20). None: a
+    /// instead of waiting for a record with `pid`. None: a
     /// fresh run, found by `pid`.
     pub resume_run_id: Option<String>,
 }
@@ -269,8 +269,8 @@ struct WatchedRun {
     resumed_from: Option<Option<String>>,
 }
 
-/// What a file contributes minus what it contributed when a resume began
-/// (review F20): the counts and the cost of this resume only.
+/// What a file contributes minus what it contributed when a resume began:
+/// the counts and the cost of this resume only.
 fn since(cur: &Contribution, base: Option<&Contribution>) -> Contribution {
     let Some(b) = base else {
         return cur.clone();
@@ -318,8 +318,8 @@ fn real_dir(path: &Path) -> bool {
 }
 
 /// Reads a record below the data root `root`: opened by walking from the
-/// root one component at a time without following a symlink (review F16,
-/// crate::workspace::open_record), read only when it is a regular file of
+/// root one component at a time without following a symlink
+/// (crate::workspace::open_record), read only when it is a regular file of
 /// at most MAX_RECORD_BYTES.
 fn read_record(root: &Path, path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
     let (file, meta) = crate::workspace::open_record(root, path)?;

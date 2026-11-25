@@ -35,7 +35,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-pub use facts::{DiskFacts, failed_set};
+pub use facts::DiskFacts;
 pub(crate) use open::rerun_check_draft;
 pub use open::{Blocked, check_base, check_files, prepare};
 
@@ -124,10 +124,10 @@ impl RecipesScreen {
         Action::Batch(out)
     }
 
-    /// The look of the refresh, on a tick or on focus. A gathering it
-    /// starts reads the guidance only; the workspace facts follow when it
-    /// saw a change.
-    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+    /// The look of the refresh, on a tick, a focus report or a key. A
+    /// gathering it starts reads the guidance only; the workspace facts
+    /// follow when it saw a change.
+    fn look(&mut self, ctx: &Ctx, how: guidance::watch::Cause) -> Action {
         let shown = self
             .guidance
             .as_ref()
@@ -143,12 +143,7 @@ impl RecipesScreen {
                 gather.next(ctx)
             }
         };
-        let a = if focus {
-            self.watch.focus(self.guidance.as_ref(), make)
-        } else {
-            self.watch.tick(self.guidance.as_ref(), make)
-        };
-        match a {
+        match self.watch.on(how, self.guidance.as_ref(), make) {
             Some(job) if full => self.with_disk(job, ctx),
             Some(job) => job,
             None => Action::None,
@@ -300,7 +295,7 @@ impl RecipesScreen {
     }
 }
 
-/// Which pass a new-pass run takes, in words (review F2).
+/// Which pass a new-pass run takes, in words.
 fn pass_words(p: &facts::Pass) -> String {
     if p.continues {
         format!(
@@ -354,11 +349,11 @@ impl Screen for RecipesScreen {
     }
 
     fn on_tick(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, false)
+        self.look(ctx, guidance::watch::Cause::Tick)
     }
 
     fn on_focus(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, true)
+        self.look(ctx, guidance::watch::Cause::Focus)
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
@@ -400,7 +395,9 @@ impl Screen for RecipesScreen {
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
-        match key {
+        // A key after an idle spell catches the refresh up first.
+        let caught = self.look(ctx, guidance::watch::Cause::Key);
+        let a = match key {
             KeyId::Move => {
                 self.move_cursor(ev);
                 Action::None
@@ -420,10 +417,16 @@ impl Screen for RecipesScreen {
             }
             KeyId::Back => Action::Pop,
             _ => Action::None,
+        };
+        match caught {
+            Action::None => a,
+            c => Action::Batch(vec![c, a]),
         }
     }
 
-    fn on_text(&mut self, ev: &KeyEvent, _ctx: &Ctx) -> Action {
+    fn on_text(&mut self, ev: &KeyEvent, ctx: &Ctx) -> Action {
+        // Typing in the filter is keys too (see on_key).
+        let caught = self.look(ctx, guidance::watch::Cause::Key);
         match ev.code {
             KeyCode::Esc => {
                 self.filter.clear();
@@ -443,7 +446,7 @@ impl Screen for RecipesScreen {
             }
             _ => {}
         }
-        Action::None
+        caught
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {

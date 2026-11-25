@@ -402,7 +402,7 @@ mod tests {
         assert!(fixes[1].contains("enter continues"), "{fixes:?}");
     }
 
-    // Launch-safety seam (audit finding 1): when deepsec is only reachable through a
+    // Launch-safety seam: when deepsec is only reachable through a
     // relative PATH entry, the start error says so and names the fix, instead of
     // claiming deepsec is not installed.
     #[test]

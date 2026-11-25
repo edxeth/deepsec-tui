@@ -156,8 +156,8 @@ pub struct Facts {
     pub batch_cost: Option<f64>,
     pub disk_run_id: Option<String>,
     pub run_record: Option<RunRecordStats>,
-    /// How the copy of deepsec's stdout to the app's stdout stopped early
-    /// (review F5); None when there was no copy or it completed.
+    /// How the copy of deepsec's stdout to the app's stdout stopped early;
+    /// None when there was no copy or it completed.
     pub copy: Option<CopyEnd>,
 }
 
@@ -497,7 +497,7 @@ pub fn copy_line(end: &CopyEnd, ascii: bool) -> LogLine {
 }
 
 /// The exit code of deepsec-tui after a run that exited with `code`: an
-/// incomplete copy of deepsec's stdout (review F5) turns a success into 74
+/// incomplete copy of deepsec's stdout turns a success into 74
 /// (EX_IOERR of sysexits.h); a failure keeps deepsec's own code.
 pub fn quit_code_after(code: i32, copy: Option<&CopyEnd>) -> i32 {
     match copy {
@@ -577,7 +577,7 @@ pub enum Again {
 }
 
 /// How a stopped change check gets its list for the new check
-/// ([crate::advice::Rerun]); the cost differs (review round 2 F13).
+/// ([crate::advice::Rerun]); the cost differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckAgain {
     /// The recipe makes the list again now, without the files reviewed in

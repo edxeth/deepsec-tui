@@ -95,12 +95,12 @@ fn pid_alive(pid: u32) -> bool {
 
 // Requirement: stdout and stderr lines arrive in order, raw keeps ANSI,
 // known lines are followed by their parsed progress, Exit comes last.
-// The two streams are separate pipes (review F5), so their relative order
+// The two streams are separate pipes, so their relative order
 // is only defined for writes that do not land between the same two polls:
 // the stderr line is written with a pause on both sides.
 // With a stdout copy, the child's stdout bytes reach it
 // unchanged (ANSI, invalid UTF-8, no final newline, a line longer than one
-// read) and stderr does not; the log still gets the lines of both (review F5).
+// read) and stderr does not; the log still gets the lines of both.
 #[test]
 fn stdout_copy_gets_the_exact_stdout_bytes_and_no_stderr() {
     let dir = tempfile::tempdir().unwrap();
@@ -135,7 +135,7 @@ fn copy_end(events: &[RunEvent]) -> Option<CopyEnd> {
 
 // A write error of the stdout copy (a full disk: /dev/full) is
 // reported as CopyEnded(Failed) before Exit, not taken for a closed reader;
-// the child still runs to its end and its lines reach the log (review F5).
+// the child still runs to its end and its lines reach the log.
 #[test]
 fn stdout_copy_write_error_is_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -158,7 +158,7 @@ fn stdout_copy_write_error_is_reported() {
 
 // A reader that closes early (broken pipe) stops the copy and is
 // told apart from a write error; the child runs to its end, every line
-// still reaches the log (review F5).
+// still reaches the log.
 #[test]
 fn stdout_copy_reader_closed_stops_copying() {
     let dir = tempfile::tempdir().unwrap();
@@ -181,7 +181,7 @@ fn stdout_copy_reader_closed_stops_copying() {
 
 // A stdout copy whose reader does not read blocks only the
 // child's stdout (back-pressure); stderr keeps draining, so its lines
-// arrive meanwhile. Once the reader reads, every byte arrives (review F5).
+// arrive meanwhile. Once the reader reads, every byte arrives.
 #[test]
 fn blocked_stdout_copy_keeps_stderr_draining() {
     let dir = tempfile::tempdir().unwrap();
@@ -235,7 +235,7 @@ fn blocked_stdout_copy_keeps_stderr_draining() {
 
 // When the run is reported as ended while the copy still waits
 // for its reader (here a grandchild holds stdout open and nobody reads the
-// copy), the copy is reported as unfinished, so it is not taken for complete (review F5).
+// copy), the copy is reported as unfinished, so it is not taken for complete.
 #[test]
 fn unfinished_stdout_copy_is_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -257,7 +257,7 @@ fn unfinished_stdout_copy_is_reported() {
 
 // A hand-over child gets the signal that stop names; one that
 // ignores it is killed after the grace and reaped. Only kill and waitpid,
-// no /proc. stop names the signal once the script set its trap (review F10).
+// no /proc. stop names the signal once the script set its trap.
 #[test]
 fn handoff_until_passes_the_signal_on_and_escalates_to_sigkill() {
     let dir = tempfile::tempdir().unwrap();
@@ -286,7 +286,7 @@ fn handoff_until_passes_the_signal_on_and_escalates_to_sigkill() {
 // A SIGTERM passed on to a hand-over child
 // reaches its whole process tree. The child starts a grandchild that
 // ignores SIGTERM and itself exits on SIGTERM; after run_handoff_until
-// returns, no process of the tree is left (review F10, validation 10).
+// returns, no process of the tree is left.
 #[test]
 fn handoff_until_ends_the_whole_process_tree() {
     let dir = tempfile::tempdir().unwrap();
@@ -516,7 +516,7 @@ fn interrupt_kills_untrapped_child_by_signal() {
     assert!(!out.success());
 }
 
-// Requirement (F7): a child that kills itself with SIGTERM is not success,
+// Requirement: a child that kills itself with SIGTERM is not success,
 // in both modes.
 #[test]
 fn self_sigterm_is_143_not_success() {
@@ -682,7 +682,7 @@ fn pid_file(dir: &Path, name: &str) -> u32 {
     }
 }
 
-// Astra post-run review F16: the stop ends the whole process group, not
+// The stop ends the whole process group, not
 // only its leader. Here the leader exits on SIGINT at once while a member
 // of its group ignores SIGINT: the stop must still send SIGKILL to the
 // group (the old wait ended with the leader and sent none), confirm that
@@ -724,7 +724,7 @@ fn the_stop_ends_a_member_that_outlives_its_leader() {
     assert!(c.ended());
 }
 
-// Astra post-run review F16: the exited leader is kept unreaped while a
+// The exited leader is kept unreaped while a
 // member of its group runs (its pid, the group id, cannot be reused while
 // the group is signalled) and reaped once the group is empty.
 #[cfg(target_os = "linux")]
@@ -758,7 +758,7 @@ fn the_leader_stays_unreaped_while_its_group_runs() {
     );
 }
 
-// Astra post-run review F16: a process that left the group (setsid) cannot
+// A process that left the group (setsid) cannot
 // be reached by a group signal; the stop names it instead of claiming the
 // run ended.
 #[cfg(target_os = "linux")]

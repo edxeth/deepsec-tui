@@ -1,6 +1,5 @@
-//! Regression tests for the defects this module replaces (review F1, F2,
-//! F3, F15, F16; code map D2, D3, D5, D7, D9) and for the rules taken from
-//! deepsec's source.
+//! Regression tests for the defects this module replaces and for the
+//! rules taken from deepsec's source.
 
 use std::ffi::OsString;
 
@@ -38,7 +37,7 @@ fn has_pair(argv: &[String], flag: &str, value: &str) -> bool {
     argv.windows(2).any(|w| w[0] == flag && w[1] == value)
 }
 
-// F1 / D3: a fractional spend cap was parsed as u32, failed, became "no cap"
+// A fractional spend cap was parsed as u32, failed, became "no cap"
 // and the flag was dropped. deepsec accepts positive fractions
 // (parsePositiveNumber, cli.mjs 85795).
 #[test]
@@ -49,7 +48,7 @@ fn f1_fractional_spend_cap_is_emitted_as_given() {
     assert!(has_pair(&a, "--max-cost-usd", "12.75"), "{a:?}");
 }
 
-// F1 / D3: empty, zero, typo and fractional input on numeric rows silently
+// Empty, zero, typo and fractional input on numeric rows silently
 // became "unlimited" (or 0). Each must be an error on that field instead.
 #[test]
 fn f1_invalid_numbers_are_errors_not_unlimited() {
@@ -78,7 +77,7 @@ fn f1_invalid_numbers_are_errors_not_unlimited() {
     }
 }
 
-// F1: values above the old UI maximum were clamped. Accepted values are
+// Values above the old UI maximum were clamped. Accepted values are
 // passed through unchanged.
 #[test]
 fn f1_large_values_are_not_clamped() {
@@ -97,7 +96,7 @@ fn f1_large_values_are_not_clamped() {
     assert!(has_pair(&a, "--limit", "9007199254740991"), "{a:?}");
 }
 
-// F2 / D2: the command was joined into a string and split on whitespace,
+// The command was joined into a string and split on whitespace,
 // so a filter with a space became several arguments, one of them --force.
 #[test]
 fn f2_value_with_spaces_stays_one_argv_item() {
@@ -117,14 +116,14 @@ fn f2_value_with_spaces_stays_one_argv_item() {
     assert_eq!(a, vec!["export", "--out", "../my findings.json"]);
 }
 
-// F2: a model id with whitespace must not be split into two arguments.
+// A model id with whitespace must not be split into two arguments.
 #[test]
 fn f2_model_with_space_is_refused() {
     let fields = error_fields(CommandId::Process, Some("zai/glm 5"), &[]);
     assert_eq!(fields, vec![MODEL_ID.to_string()]);
 }
 
-// F2: the preview interpolated raw text, so copying it into a shell could
+// The preview interpolated raw text, so copying it into a shell could
 // run `$(...)`. The display line is single-quoted.
 #[test]
 fn f2_display_quotes_shell_metacharacters() {
@@ -140,7 +139,7 @@ fn f2_display_quotes_shell_metacharacters() {
     assert_eq!(display(&plain), "status --project-id my-app");
 }
 
-// F3 / D9: the UI offered "off" (which launched xhigh), mapped max to xhigh
+// The UI offered "off" (which launched xhigh), mapped max to xhigh
 // and passed custom levels through. Only the five deepsec levels the model
 // supports are offered, after a "deepsec default" row that emits no flag.
 #[test]
@@ -163,7 +162,7 @@ fn f3_thinking_choices_offer_only_deepsec_levels() {
     assert_eq!(unsupported, vec!["off", "max", "ultra"]);
 }
 
-// D9 / F3: no Pi level string becomes a deepsec level except an exact match.
+// No Pi level string becomes a deepsec level except an exact match.
 #[test]
 fn d9_only_exact_deepsec_levels_parse() {
     for raw in ["off", "max", "ultra", "XHIGH", " high", ""] {
@@ -174,7 +173,7 @@ fn d9_only_exact_deepsec_levels_parse() {
     }
 }
 
-// F3: the default row emits no --thinking-level; a chosen level is emitted
+// The default row emits no --thinking-level; a chosen level is emitted
 // verbatim.
 #[test]
 fn f3_default_thinking_emits_no_flag() {
@@ -192,7 +191,7 @@ fn f3_default_thinking_emits_no_flag() {
     assert!(has_pair(&a, "--thinking-level", "xhigh"), "{a:?}");
 }
 
-// F15 / D5: a typed diff ref kept winning over a later preset choice. Here
+// A typed diff ref kept winning over a later preset choice. Here
 // two direct-mode inputs at once are an error, never a silent preference.
 #[test]
 fn f15_typed_ref_and_preset_together_is_an_error() {
@@ -212,7 +211,7 @@ fn f15_typed_ref_and_preset_together_is_an_error() {
     assert!(has_pair(&a, "--diff", "HEAD~22"), "{a:?}");
 }
 
-// D7: export --format md-dir without --out is rejected by deepsec
+// export --format md-dir without --out is rejected by deepsec
 // (cli.mjs 74363). It must be a validation error on the output path.
 #[test]
 fn d7_md_dir_without_out_is_an_error() {
@@ -231,7 +230,7 @@ fn d7_md_dir_without_out_is_an_error() {
     args(CommandId::Export, None, None, &[("format", "json")]);
 }
 
-// F16: export settings opened the model picker; enrich was not scriptable;
+// Export settings opened the model picker; enrich was not scriptable;
 // an unknown format was accepted. Commands without a model build their argv
 // without one, refuse one, and reject values outside their choices.
 #[test]
@@ -695,7 +694,7 @@ fn table_is_consistent() {
 
 // A base URL cannot carry a credential (user:password@). Node's fetch
 // refuses such a URL ("Request cannot be constructed from a URL that includes
-// credentials"), and a credential there would be saved in presets (review F9).
+// credentials"), and a credential there would be saved in presets.
 #[test]
 fn f9_base_url_with_credentials_is_an_error() {
     for url in [
@@ -721,7 +720,7 @@ fn f9_base_url_with_credentials_is_an_error() {
 
 // The shown/scripted command line (display, --format deepsec) is
 // POSIX-quoted so that sh splits it back into exactly the same values, control
-// characters included (ESC, BEL, newline, DEL, a C1 CSI, quotes; audit 2).
+// characters included (ESC, BEL, newline, DEL, a C1 CSI, quotes).
 #[test]
 fn display_round_trips_control_characters_through_sh() {
     let items: Vec<OsString> = [
@@ -757,7 +756,7 @@ fn display_round_trips_control_characters_through_sh() {
 
 // A value with a control character (C0 other than the newline a
 // list of lines uses, DEL, C1) is refused with a message that names the field, so
-// no argv, command line or script output can carry one (audit 2 and 4).
+// no argv, command line or script output can carry one.
 #[test]
 fn control_characters_in_values_are_errors_naming_the_field() {
     let cases: &[(CommandId, &str, &str)] = &[

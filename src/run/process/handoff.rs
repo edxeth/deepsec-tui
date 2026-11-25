@@ -1,4 +1,4 @@
-//! The process tree of a hand-over child (review F10): its own process
+//! The process tree of a hand-over child: its own process
 //! group, made the terminal's foreground group while it runs, signalled as a
 //! whole, and the terminal taken back afterwards.
 //!

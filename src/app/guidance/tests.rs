@@ -650,7 +650,7 @@ fn repo_commands(fx: &Fx) -> usize {
         .count()
 }
 
-// Requirement (Astra F17): hints turned off while git is read stop the
+// Requirement: hints turned off while git is read stop the
 // reading at the next command, and nothing of it is shown.
 #[test]
 fn trust_withdrawn_during_a_reading_stops_it_and_shows_nothing() {
@@ -693,7 +693,7 @@ fn trust_withdrawn_during_a_reading_stops_it_and_shows_nothing() {
     assert_eq!(all[0].guidance.git, GitHints::Loading);
 }
 
-// Requirement (Astra F17): a newer request (another project, hints turned
+// Requirement: a newer request (another project, hints turned
 // off on the screen) and a screen that is gone give the cancel signal of
 // the readings asked before.
 #[test]
@@ -725,7 +725,7 @@ fn fifo(p: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-// Requirement (Astra F21): a workspace config replaced by a FIFO refuses
+// Requirement: a workspace config replaced by a FIFO refuses
 // at once instead of stalling the interface (a request is made on it).
 #[test]
 fn a_config_that_is_a_fifo_refuses_without_waiting() {
@@ -754,7 +754,7 @@ fn age(p: &Path) {
     std::fs::File::open(p).unwrap().set_modified(old).unwrap();
 }
 
-// Requirement (item 4 of the brief): the cheap look sees an edit to a
+// Requirement: the cheap look sees an edit to a
 // clean tracked file, and a new file in a tracked folder, without git
 // (the work tree stamp); a file written while the facts were read makes
 // the next look gather again.
@@ -884,7 +884,7 @@ fn scanned_again_files_are_offered_as_unknown() {
     );
 }
 
-// Owner decision (brief item 5): a change check passes at most 50 files, in a stable order; the
+// Owner decision: a change check passes at most 50 files, in a stable order; the
 // set keeps the full count. Reviewed files drop out of the set, so the next run takes the next 50.
 #[test]
 fn a_check_passes_at_most_50_and_the_next_run_takes_the_next() {
@@ -946,7 +946,7 @@ fn workspace_files_inside_the_code_folder_are_not_changes() {
     assert_eq!(unc.files, [PathBuf::from("b.ts")]);
 }
 
-// Requirement (Astra F22): the workspace's own files, which sort first, do
+// Requirement: the workspace's own files, which sort first, do
 // not take the content check's window from a real source file.
 #[test]
 fn workspace_files_do_not_take_the_check_window() {
@@ -1171,7 +1171,8 @@ fn failed_files_pass_the_same_eligibility_check() {
             "analysisHistory": []}),
     );
     let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
-    let s = failed_set(&ws, "app").unwrap();
+    let summary = crate::workspace::summarize_files(&ws, "app").unwrap();
+    let s = failed_from_summary(&ws, "app", &summary).unwrap();
     assert_eq!(to_check_names(&s), ["ok.ts"]);
     assert_eq!(s.deleted, 1, "{s:?}");
     let left: Vec<String> = s
@@ -1202,7 +1203,7 @@ fn phases_with(last: Option<(&str, &str)>) -> Value {
     Value::Object(m)
 }
 
-// Review F1 (a), repro review_repro_r1: a setup that stopped inside its AI review (cost limit:
+// A setup that stopped inside its AI review (cost limit:
 // failPhase writes status error and lastError code "SetupProtocolError", cli.mjs 76579-76589;
 // a kill leaves status running and no lock) has passed its coverage gate. The advice names the
 // review of the waiting files (process), never continue-setup, whose --through coverage returns
@@ -1234,7 +1235,7 @@ fn a_setup_stopped_in_its_ai_review_gives_the_waiting_files() {
     }
 }
 
-// Review F1 (b): paused at the coverage gate (lastError code NO_SCAN_CANDIDATES or
+// Paused at the coverage gate (lastError code NO_SCAN_CANDIDATES or
 // SCAN_COVERAGE_INSUFFICIENT, cli.mjs 77278-77304): a free step that sends the user to read why;
 // and once a full scan or a process run is newer than the stop, the user has moved on and the
 // setup rule no longer holds the next step.
@@ -1264,7 +1265,7 @@ fn a_paused_coverage_gate_is_free_and_ends_when_the_user_moves_on() {
     assert_eq!(next.id, STEP_PROCESS_WAITING, "{next:?}");
 }
 
-// Review F4 (repro review_repro_r4): a stopped change check holds the next step only while the
+// A stopped change check holds the next step only while the
 // check that makes its list again would pass files; once they are committed, the files the run
 // left wait (their locks are reclaimable, cli.mjs 72703-72717) and a plain review takes them.
 #[test]
@@ -1297,7 +1298,7 @@ fn a_stopped_check_ends_when_its_files_are_committed() {
     assert_eq!(next.id, advice::STEP_RERUN_DIRECT, "{next:?}");
 }
 
-// Review round 2 F12 (repro R5): a setup killed during its own scan (SIGKILL, SIGTERM, a closed
+// A setup killed during its own scan (SIGKILL, SIGTERM, a closed
 // terminal) leaves the phase running and no lastError; the scan it started already wrote a
 // full-scan run record a moment after the phase's updatedAt (startPhase 76560-76569, scan
 // 66626-66633), still "running". That record is setup's own, not the user moving on: the advice
@@ -1369,7 +1370,7 @@ fn a_setup_killed_in_its_own_scan_still_says_continue_setup() {
     assert_eq!(next.id, STEP_PROCESS_WAITING, "{next:?}");
 }
 
-// Review round 2 F14 (repro R7): deepsec stamps a process run's files once, when it takes them
+// deepsec stamps a process run's files once, when it takes them
 // (lockedAt, cli.mjs 72801-72827), and revalidate and triage take no file at all (73058-73150).
 // So an hour-old stamp says when the run took its files, not that it went quiet or stopped. After
 // the hour (owner decision) the re-run of a process run may be offered, with words that say what
@@ -1420,7 +1421,7 @@ fn a_run_on_another_machine_is_never_called_stopped() {
     assert!(next.words.contains("check that machine first"), "{next:?}");
 }
 
-// Review (Astra) round 2 F2: the failed-files check lists and launches against one folder. A
+// The failed-files check lists and launches against one folder. A
 // request (the launch's) that names another folder than the one deepsec reads the project in is
 // refused, also when that folder holds files of the same names; the folder deepsec reads gives the
 // list.

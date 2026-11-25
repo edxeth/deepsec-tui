@@ -665,7 +665,7 @@ fn context_line(app: &mut App) -> String {
 }
 
 // The pull-request comment asked for without a path goes to the cache
-// folder under a name new for the run (review F9: no file of another run
+// folder under a name new for the run (no file of another run
 // or project is shared or removed): the Review shows that path, and the
 // run view's end state names the written file or says none was written. (The check-uncommitted set stands in for the
 // branch set, which needs an origin; the comment rule does not depend on

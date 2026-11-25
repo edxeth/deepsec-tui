@@ -12,7 +12,7 @@ use crate::workspace::{self, Workspace};
 pub struct DiskFacts {
     /// The project these facts are about.
     pub project: String,
-    /// The failed files ([failed_set]).
+    /// The failed files ([crate::app::guidance::failed_from_summary]).
     pub failed: Result<SetList, String>,
     /// The pass a new-pass recipe runs ([workspace::Passes::next]).
     pub pass: Result<Pass, String>,
@@ -45,11 +45,10 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
     }
 }
 
-pub use crate::app::guidance::failed_set;
 pub use crate::workspace::Pass;
 
 /// The pass a new-pass recipe runs: continue the newest pass while a
-/// record is left in it, else the next one (review F2; deepsec's selection,
+/// record is left in it, else the next one (deepsec's selection,
 /// cli.mjs 72737-72746).
 #[cfg(test)]
 pub fn next_pass(ws: &Workspace, project: &str) -> Result<Pass, String> {

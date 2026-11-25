@@ -14,7 +14,7 @@ pub const UNKNOWN: &str = "unknown";
 
 /// A recorded cost of exactly zero. deepsec records 0 when the model
 /// reports no price (cli.mjs 70411-70415, 72900), so a zero does not say
-/// the run was free (Opus final review F22).
+/// the run was free.
 pub const NONE_REPORTED: &str = "no cost reported";
 
 /// [NONE_REPORTED] in a table column.
@@ -75,7 +75,7 @@ mod tests {
     }
 
     /// Positive amounts across the magnitudes the formatter exists for
-    /// (Opus final review F21: a uniform draw from 1e-12..1e6 almost never
+    /// (a uniform draw from 1e-12..1e6 almost never
     /// reached a sub-cent amount): a log scale from 1e-7 to 1e4, plus
     /// amounts just around one cent and around the smallest shown amount.
     fn amount() -> impl Strategy<Value = f64> {

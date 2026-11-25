@@ -553,8 +553,8 @@ impl FormScreen {
     }
 
     /// The values a choice or toggle row steps through: the default first.
-    /// A choice equal to the default is not offered apart from it
-    /// (validation D7): it would set a flag that changes nothing.
+    /// A choice equal to the default is not offered apart from it:
+    /// it would set a flag that changes nothing.
     fn steps(f: &FieldSpec) -> Vec<Option<String>> {
         match f.kind {
             Kind::Choice(opts) => std::iter::once(None)
@@ -833,7 +833,7 @@ impl FormScreen {
                             // Typed, pasted or preset text is drawn
                             // clean (validation refuses control characters,
                             // but the box shows the value before that); the
-                            // cursor counts the cleaned cells (closure review F19; audit 4).
+                            // cursor counts the cleaned cells.
                             let (shown_text, x) = e.input.view_clean(room - 1, t.ascii);
                             cursor_pos = Some((out.len(), VALUE_X + width(&prefix) + x));
                             spans.push(Span::raw(prefix));
@@ -984,7 +984,7 @@ impl FormScreen {
         let mut lines = Vec::new();
         match launch::resolve(&self.draft, ctx) {
             Ok((argv, _)) => {
-                // The same exact rows as the Review (validation D1).
+                // The same exact rows as the Review.
                 for l in launch::command_rows(&argv, cells, 2, t.g.broken, t.ascii) {
                     lines.push(Line::raw(l));
                 }
@@ -1783,7 +1783,7 @@ mod tests {
     }
 
     // The edit box draws its text through clean: an escape sequence in a
-    // value (from a preset or a paste) shows as one mark, never as its letters (audit 4).
+    // value (from a preset or a paste) shows as one mark, never as its letters.
     #[test]
     fn edit_box_draws_clean_text() {
         let ctx = Ctx::for_tests();
@@ -1836,7 +1836,7 @@ mod tests {
     // Stepping from the default never lands on a value equal to the
     // default (export Format json, init Output format human, triage Severity
     // MEDIUM): the first step picks the next real choice, and stepping back to the
-    // default leaves the field unset (no flag, no changed mark; validation D7).
+    // default leaves the field unset (no flag, no changed mark).
     #[test]
     fn choice_equal_to_default_is_never_set() {
         let ctx = Ctx::for_tests();
@@ -1906,7 +1906,7 @@ mod tests {
 
     // The wide 'Command line' box shows every argument byte for byte, as the
     // Review does (launch::command_rows): two spaces in a value stay two
-    // spaces (validation D1, for the form).
+    // spaces (for the form).
     #[test]
     fn command_box_keeps_every_byte_of_an_argument() {
         let tmp = tempfile::TempDir::new().unwrap();

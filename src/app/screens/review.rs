@@ -49,7 +49,7 @@ pub enum Focus {
 }
 
 /// What git will do from the workspace data folder, as established when
-/// the Review opens (DESIGN.md §7; review F2, F3).
+/// the Review opens (DESIGN.md §7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Remote {
     Checking,
@@ -118,14 +118,14 @@ pub struct ReviewScreen {
 
 /// How many times a background file check that came back too old to pass
 /// on (launch::list::CHECK_FRESH) is asked again before the Review stops
-/// and says so (GLM final review F20: a reading that always takes longer
+/// and says so (a reading that always takes longer
 /// would otherwise say "checking the files" for ever).
 const STALE_CHECKS: u8 = 2;
 
 use crate::app::git_scope::{self, GitFacts, GitRead, env_file_additions};
 pub use crate::app::git_scope::{data_branch, env_file_keys, strip_credentials};
 
-/// The visible part of an input, cleaned for the screen (review F19), and
+/// The visible part of an input, cleaned for the screen, and
 /// the cursor column in it: the text before and after the cursor are
 /// cleaned apart, so the cursor stays between the same characters; a mark
 /// that cleaning adds may push the tail out of the cells.
@@ -157,7 +157,7 @@ fn clean_view(input: &LineInput, cells: usize, t: &crate::ui::theme::Theme) -> (
 }
 
 /// What the Review shows from [git_scope::read], and the facts the user
-/// confirms (review F3).
+/// confirms.
 fn read_remote(data: &Path, ws_dir: &Path, ascii: bool) -> (Remote, Option<GitFacts>) {
     match git_scope::read(data, ws_dir, ascii) {
         GitRead::Facts(f) => (
@@ -174,7 +174,7 @@ fn read_remote(data: &Path, ws_dir: &Path, ascii: bool) -> (Remote, Option<GitFa
     }
 }
 
-/// Where deepsec sends a Pi model run (review F4), from installed deepsec
+/// Where deepsec sends a Pi model run, from installed deepsec
 /// 2.3.16 cli.mjs `resolvePiModel` (lines 70261-70289),
 /// `resolvePiModelWithDynamicGateway` (70290-70301), `isUsingAiGateway`
 /// (67718-67725) and `buildAgentConfig` (73828-73855).
@@ -307,7 +307,7 @@ fn route_facts(ctx: &Ctx, provider: &str, id: &str) -> RouteFacts {
 }
 
 /// Who pays for a Pi model run: the one source for the Review's paid block
-/// and the model detail box (review F4).
+/// and the model detail box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Payer {
     /// The provider's own account in the Pi config (cleaned id).
@@ -443,15 +443,18 @@ fn unchecked_argv(draft: &Draft) -> Vec<OsString> {
     out
 }
 
-/// A file-set recipe's pull-request comment under a generated name that a
-/// run already wrote (or that cannot be checked) is asked for again without
-/// a path, so [launch::with_recipe_list] makes a fresh name for the next run
-/// (GLM final review F14). The written file is left where it is (the launch
-/// never removes one, [launch::list::clear_old_comment]); a path the user
-/// chose is kept.
+/// A file-set recipe's pull-request comment under a generated name
+/// ([launch::list::generated_comment]) that a run already wrote (or that
+/// cannot be checked) is asked for again without a path, so
+/// [launch::with_recipe_list] makes a fresh name for the next run. The
+/// written file is left where it is (the launch never removes one,
+/// [launch::list::clear_old_comment]); a path the user chose is kept.
 fn fresh_comment(mut draft: Draft, ctx: &Ctx) -> Draft {
     let file_set = draft.recipe.as_ref().is_some_and(|r| r.file_set.is_some());
-    if file_set && launch::list::clear_old_comment(&draft, ctx).is_err() {
+    let written = launch::list::generated_comment(&draft, ctx).is_some_and(|p| {
+        !matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    });
+    if file_set && written {
         draft.values.insert("comment-out".into(), String::new());
     }
     draft
@@ -604,7 +607,7 @@ impl ReviewScreen {
                 Some(why) => Action::err(format!("{}{}.", why[..1].to_uppercase(), &why[1..])),
                 None => {
                     // enrich: the launch reads the confirmed git facts
-                    // again and refuses a difference (review F3).
+                    // again and refuses a difference.
                     let mut d = self.draft.clone();
                     if self.is_enrich(ctx)
                         && let (Some(facts), Ok(branch)) = (&self.git, &self.branch)
@@ -630,7 +633,7 @@ impl ReviewScreen {
     }
 
     /// The argv the command line shows (launch::resolve; in script mode
-    /// the one the selection prints, review F12).
+    /// the one the selection prints).
     fn command_argv(&self, ctx: &Ctx) -> Result<Vec<OsString>, String> {
         match launch::resolve(&self.draft, ctx) {
             Ok((argv, _)) => Ok(argv),
@@ -656,7 +659,7 @@ impl ReviewScreen {
         match self.command_argv(ctx) {
             // Every argument byte for byte (launch::shown_arg escapes what a
             // terminal cannot show); breaks only between arguments or with
-            // the glyph (validation D1).
+            // the glyph.
             Ok(argv) => lines.extend(
                 launch::command_rows(&argv, w, 2, t.g.broken, a)
                     .into_iter()
@@ -689,8 +692,8 @@ impl ReviewScreen {
             .model
             .as_ref()
             .map(|m| clean_line(&m.provider, a).into_string());
-        // Who bills the run (the same source as the model detail box;
-        // review F4): the head names it, and a line says why and
+        // Who bills the run (the same source as the model detail box):
+        // the head names it, and a line says why and
         // what the user can do.
         let fix = |p: &str| {
             spec.field("ai-provider").map(|f| {
@@ -855,8 +858,8 @@ impl ReviewScreen {
                     }
                 }
                 Remote::Url(urls) => {
-                    // Where git push origin really sends (its push URLs,
-                    // review F3), one row or more each.
+                    // Where git push origin really sends (its push URLs),
+                    // one row or more each.
                     let room = w.saturating_sub(2 + GIT_LABEL_W);
                     for (k, url) in urls.iter().enumerate() {
                         let text = format!("origin {url}");
@@ -920,7 +923,7 @@ impl ReviewScreen {
                         2,
                     );
                     // Git settings that are set but do not change this
-                    // push (review F14); the others refuse enrich.
+                    // push; the others refuse enrich.
                     for n in self.git.iter().flat_map(|g| &g.notes) {
                         push_wrapped(&mut lines, &clean_line(n, a), 2);
                     }
@@ -1037,7 +1040,7 @@ impl ReviewScreen {
         // The command is in the header and the command line; Details does
         // not name it again.
         if ctx.script.is_none() {
-            // The program every launch starts (audit finding 1).
+            // The program every launch starts.
             match &self.program {
                 Ok(p) => path_row("Program", p, &mut lines),
                 Err(e) => row("Program", e, &mut lines),
@@ -1246,7 +1249,7 @@ impl Screen for ReviewScreen {
             }
         }
         let spec = self.draft.command.spec();
-        // The AI route (review F4): the environment and two small files,
+        // The AI route: the environment and two small files,
         // read here once.
         self.route = route_for(&self.draft, ctx);
         if spec.costs_money
@@ -1311,7 +1314,7 @@ impl Screen for ReviewScreen {
                         // count a suspend; the launch checks each file
                         // again at the write anyway). Checked again in the
                         // background a few times, the Review saying
-                        // "checking the files" (review F8); then it stops
+                        // "checking the files"; then it stops
                         // and says so.
                         if done.stale() {
                             if self.stale_checks >= STALE_CHECKS {
@@ -1534,7 +1537,7 @@ impl Screen for ReviewScreen {
                 let room = (rows.width as usize)
                     .saturating_sub(3 + width(label) + 1)
                     .clamp(1, 20);
-                // Drawn clean; the typed bytes stay as typed (review F19).
+                // Drawn clean; the typed bytes stay as typed.
                 let (shown, x) = clean_view(&self.confirm, room, t);
                 let cursor = if sel {
                     Span::styled(t.g.sel.to_string(), t.strong())
@@ -1599,7 +1602,7 @@ impl Screen for ReviewScreen {
             line.spans.push(Span::raw(format!(" {LIST_WRITTEN}")));
         }
         // Where the copy is offered (the buttons) and a $'...'
-        // form is on screen, say which shells read it (review F18).
+        // form is on screen, say which shells read it.
         if self.focus != Focus::Confirm
             && self
                 .command_argv(ctx)
@@ -1680,8 +1683,7 @@ mod tests {
         render(&mut app, 120, 36)
     }
 
-    // GLM final review F14 (repro_run_again_after_a_comment_keeps_the_written_name):
-    // after a run wrote its pull-request comment under a generated name,
+    // After a run wrote its pull-request comment under a generated name,
     // a new Review of the same draft (the run view's r) and the Review the
     // user goes back to both get a fresh generated name, so the launch's
     // check (clear_old_comment, which refuses an existing generated file and
@@ -1737,7 +1739,7 @@ mod tests {
         assert_eq!(name(&mine), own.display().to_string());
     }
 
-    // GLM final review F20: a background file check that comes back too old
+    // A background file check that comes back too old
     // to pass on (CHECK_FRESH) is asked again a bounded number of times;
     // then the Review stops checking, says so and offers to try again (Run),
     // instead of saying "checking the files" for ever.
@@ -1784,7 +1786,7 @@ mod tests {
     }
 
     // Two spaces, a tab and a trailing space are shown as
-    // they run, not collapsed (validation D1).
+    // they run, not collapsed.
     #[test]
     fn review_shows_white_space_exactly() {
         let mut ctx = Ctx::for_tests();
@@ -1797,7 +1799,7 @@ mod tests {
 
     // Where the copy is offered and a $'...' form is on screen,
     // the context line (and the copy note) says it needs bash or zsh; a
-    // command line without that form says nothing about shells (review F18).
+    // command line without that form says nothing about shells.
     #[test]
     fn dollar_quote_form_names_its_shells() {
         for (filter, shown) in [("a\tb", true), ("a b", false)] {
@@ -1824,7 +1826,7 @@ mod tests {
     // The enrich confirmation input is drawn clean (a bidi
     // override and a strike-through overlay do not reach the buffer) while
     // the typed text keeps its bytes and the cursor sits after the cleaned
-    // text before it (review F19).
+    // text before it.
     #[test]
     fn confirm_input_is_drawn_clean() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1934,7 +1936,7 @@ mod tests {
     }
 
     // --for review shows the printed command
-    // without a workspace (review F12, validation D4).
+    // without a workspace.
     #[test]
     fn script_review_needs_no_workspace() {
         let mut ctx = Ctx::for_tests();
@@ -1949,7 +1951,7 @@ mod tests {
 
     // With a gateway copy of the chosen model in the catalog,
     // the paid review says deepsec sends the run through Vercel AI Gateway
-    // and names the fix (review F4).
+    // and names the fix.
     #[test]
     fn paid_review_names_the_gateway_route() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2070,8 +2072,8 @@ mod tests {
     }
 
     // A data folder inside another work tree is refused (git
-    // add -A would stage the outer tree); review F3: the push URLs are
-    // shown, not the fetch URL, without credentials (review F2).
+    // add -A would stage the outer tree); the push URLs are
+    // shown, not the fetch URL, without credentials.
     #[test]
     fn enrich_git_scope_and_push_urls() {
         if crate::gitfacts::testgit::git_or_skip("enrich_git_scope_and_push_urls").is_none() {
@@ -2171,7 +2173,7 @@ mod tests {
         );
     }
 
-    // The route follows resolvePiModel (cli.mjs 70261-70289; review F4).
+    // The route follows resolvePiModel (cli.mjs 70261-70289).
     #[test]
     fn pi_route_follows_deepsec() {
         let mut v = deepsec::Values::new();
@@ -2230,7 +2232,7 @@ mod tests {
             "export default { ai: { mode: \"gateway\" } }"
         ));
         assert!(sets_ai_route("{ \"ai\": {} }"));
-        // Only an exported config is shown free of a route (review F4).
+        // Only an exported config is shown free of a route.
         assert!(!sets_ai_route(
             "export default { projects: [], openai: 1, aim: 2, said: 3 }"
         ));
@@ -2240,7 +2242,7 @@ mod tests {
     // A workspace config that cannot be shown free of an ai
     // route (the reviewer's multiline, shorthand and spread examples) gets
     // no provider pin, and the paid block says the route is decided by that
-    // config, naming the file (review F4).
+    // config, naming the file.
     #[test]
     fn config_route_blocks_the_pin_and_is_named() {
         for config in [

@@ -197,19 +197,21 @@ pub enum RunState {
 
 impl RunState {
     /// The state of a run whose record says `phase`; `life` is asked
-    /// only for a record that says running or error.
+    /// only for an open record ([RunPhase::life_if_open], the one liveness
+    /// rule).
     pub fn of(phase: Option<&RunPhase>, life: impl FnOnce() -> Life) -> RunState {
-        match phase {
-            Some(RunPhase::Done) => RunState::Done,
-            Some(p @ (RunPhase::Running | RunPhase::Error)) => match (life(), p) {
-                (Life::Alive, _) => RunState::Running,
-                (Life::Elsewhere, _) => RunState::Elsewhere,
-                (Life::ElsewhereOld, _) => RunState::ElsewhereOld,
-                (Life::Dead, RunPhase::Error) => RunState::EndedEarly,
-                (Life::Dead, _) => RunState::Killed,
+        match RunPhase::life_if_open(phase, life) {
+            Some(Life::Alive) => RunState::Running,
+            Some(Life::Elsewhere) => RunState::Elsewhere,
+            Some(Life::ElsewhereOld) => RunState::ElsewhereOld,
+            Some(Life::Dead) if matches!(phase, Some(RunPhase::Error)) => RunState::EndedEarly,
+            Some(Life::Dead) => RunState::Killed,
+            // Not open: the record decides.
+            None => match phase {
+                Some(RunPhase::Done) => RunState::Done,
+                Some(RunPhase::Other(p)) => RunState::Other(p.clone()),
+                _ => RunState::Unknown,
             },
-            Some(RunPhase::Other(p)) => RunState::Other(p.clone()),
-            None => RunState::Unknown,
         }
     }
 
@@ -248,7 +250,7 @@ pub struct GitSummary {
     pub uncommitted: Fact<Uncommitted>,
     /// The staged files on their own, read independently of the unstaged
     /// and new files: when those cannot be listed, the staged ones still
-    /// get their line (review round 2, Astra F10).
+    /// get their line.
     pub staged: Fact<FileSet>,
     pub upstream: Upstream,
     pub branch: BranchVsDefault,
@@ -700,7 +702,7 @@ fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
         // interruption): the coverage gate was passed, and what is left is
         // the review of the waiting and failed files, which the later rules
         // name. Continue-setup (--through coverage, cli.mjs 77308) returns
-        // before that phase and could not finish it (review F1).
+        // before that phase and could not finish it.
         SetupFact::Stopped {
             at: Some(SetupPhase::Process),
             ..
@@ -833,7 +835,7 @@ fn source_words(source: Option<&str>) -> String {
 /// would pass files now. Otherwise (the files were committed or reviewed
 /// since, deepsec kept no list) the files the run left are waiting, and the
 /// later rules name them: their locks are reclaimable once the run ended
-/// (isReclaimableLock, cli.mjs 72703-72717) (review F4).
+/// (isReclaimableLock, cli.mjs 72703-72717).
 fn rerun_holds(i: &Interrupted) -> bool {
     match i {
         Interrupted::Direct {
@@ -888,7 +890,7 @@ fn rerun_step(i: &Interrupted) -> Step {
 /// The step for an unfinished run that is recorded as running on another
 /// machine past deepsec's hour ([Life::ElsewhereOld]). Only what is known
 /// is said: where and when it started, and that deepsec-tui cannot see
-/// whether it still runs (review round 2 F14). A process run may be run
+/// whether it still runs. A process run may be run
 /// again (owner decision: deepsec's hour); deepsec then takes its files
 /// back even if that machine still works on them. A re-check or triage
 /// takes no file, so deepsec never takes one back: a free step that says
@@ -977,7 +979,7 @@ fn reminder_step(facts: &Facts, r: &Reminder) -> Option<Step> {
         ),
         _ => return None,
     };
-    // Never call an unknown file "not reviewed" (review F3).
+    // Never call an unknown file "not reviewed".
     let mut parts = Vec::new();
     match tally_of(facts, r.id) {
         Some(t) => {
@@ -1033,7 +1035,7 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
     match &git.uncommitted {
         Fact::Unknown(why) => {
             // The staged files were read on their own: they keep their
-            // line (review round 2, Astra F10).
+            // line.
             let staged = match &git.staged {
                 Fact::Known(s) => Some(s),
                 Fact::Unknown(_) => None,
@@ -1255,8 +1257,8 @@ fn counted(
             }
             if n == 0 {
                 // Nothing a check can pass: a plain line when some files
-                // were left out or could not be checked (review round 2
-                // F16 a), else nothing.
+                // were left out or could not be checked, else
+                // nothing.
                 if left == 0 {
                     return None;
                 }
@@ -1266,7 +1268,7 @@ fn counted(
         }
         // Git listed only part of the set: a check refuses such a list
         // (SetList::complete), so no count and no paid mark; say how to
-        // narrow it (review round 2 F16 b).
+        // narrow it.
         Fact::Unknown(why) if !set.complete => {
             return Some(info(
                 id,

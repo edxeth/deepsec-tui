@@ -710,6 +710,28 @@ pub fn check_paths(
     check_paths_in(ws, project_id, project_root, paths, limits, None)
 }
 
+/// The one liveness rule of a run record (the waiting-files count, the
+/// resume check, the refresh's process list and `advice::RunState::of`,
+/// which Past runs' re-check before a re-run calls too): a record that
+/// says `running` or `error` is open, and its process decides while it
+/// lives (deepsec writes `error` into the record of an interrupted run
+/// before its process ends, and `done` later). An inherent impl here,
+/// next to its first user.
+impl RunPhase {
+    /// `Some(life())` for an open record (running or error; `life` is
+    /// asked only then), None for any other phase or none.
+    pub fn life_if_open<L>(phase: Option<&RunPhase>, life: impl FnOnce() -> L) -> Option<L> {
+        match phase {
+            Some(RunPhase::Running | RunPhase::Error) => Some(life()),
+            _ => None,
+        }
+    }
+}
+
+/// How many windows of records [check_paths_in] reads ahead for its order
+/// when no versions are given.
+pub const PRELOAD_PER_WINDOW: usize = 4;
+
 /// [`check_paths`] with the records' versions already read
 /// ([`FileSummary::versions`]); `None` reads each record.
 ///
@@ -729,27 +751,6 @@ pub fn check_paths(
 /// most [PRELOAD_PER_WINDOW] times the window are read for the order (in
 /// byte order of the names); a file past them is ordered as one that may
 /// need a review and its record is read only when it falls in the window.
-/// The one liveness rule of a run record (the waiting-files count, the
-/// resume check, the refresh's process list; `advice::RunState::of` can
-/// call it too): a record that says `running` or `error` is open, and
-/// its process decides while it lives (deepsec writes `error` into the
-/// record of an interrupted run before its process ends, and `done`
-/// later). An inherent impl here, next to its first user.
-impl RunPhase {
-    /// `Some(life())` for an open record (running or error; `life` is
-    /// asked only then), None for any other phase or none.
-    pub fn life_if_open<L>(phase: Option<&RunPhase>, life: impl FnOnce() -> L) -> Option<L> {
-        match phase {
-            Some(RunPhase::Running | RunPhase::Error) => Some(life()),
-            _ => None,
-        }
-    }
-}
-
-/// How many windows of records [check_paths_in] reads ahead for its order
-/// when no versions are given.
-pub const PRELOAD_PER_WINDOW: usize = 4;
-
 pub fn check_paths_in(
     ws: &Workspace,
     project_id: &str,

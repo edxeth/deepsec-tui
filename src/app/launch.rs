@@ -214,7 +214,7 @@ pub fn resolve(draft: &Draft, ctx: &Ctx) -> Result<(Vec<OsString>, PathBuf), Lau
 }
 
 /// The command line as shown and copied: `deepsec` and every argument,
-/// each one exactly (validation D1). See [shown_arg]; ascii is the theme's
+/// each one exactly. See [shown_arg]; ascii is the theme's
 /// ASCII mode.
 pub fn command_line(argv: &[OsString], ascii: bool) -> String {
     command_tokens(argv, ascii).join(" ")
@@ -254,7 +254,7 @@ fn invisible(c: char) -> bool {
 /// in the `$'...'` form of bash, zsh and POSIX.1-2024 sh with `\t`, `\n`
 /// or `\xHH` escapes (an invisible non-ASCII character as its UTF-8
 /// bytes; also the byte after an ESC), so nothing is hidden or collapsed and
-/// the copied line passes the same bytes in any locale (review F18; never
+/// the copied line passes the same bytes in any locale (never
 /// `\u`, which the shell reads in its locale). Spaces are kept as they are.
 /// Shells without `$'...'` (dash, older sh) cannot read this form; the
 /// Review says so where it shows or copies one ([needs_bash]).
@@ -318,7 +318,7 @@ pub const NEEDS_BASH: &str = "The $'...' form in the command line needs bash or 
 /// space, a line break only between two arguments; an argument longer than
 /// a row is broken with broken (`↩`) at the end of each piece. Rows after
 /// the first start with indent spaces. White space inside an argument is
-/// never changed (validation D1). ascii as in [shown_arg].
+/// never changed. ascii as in [shown_arg].
 pub fn command_rows(
     argv: &[OsString],
     cells: usize,
@@ -425,9 +425,9 @@ pub fn config_route_file(ctx: &Ctx) -> Option<PathBuf> {
 
 /// Whether deepsec-tui must leave the provider pin off: the value callers
 /// pass to Draft::sync_provider_pin (the name is kept for them). True in
-/// script mode (--for; review F17: the pin is for the interactive app only,
+/// script mode (--for: the pin is for the interactive app only,
 /// so a script prints what it printed before the pin existed), and when the
-/// workspace config may set an AI route (review F4, [config_route_file]), which
+/// workspace config may set an AI route ([config_route_file]), which
 /// deepsec applies to process and revalidate when neither --ai-api-key-env
 /// nor --ai-base-url is given (applyConfiguredModelRoute, cli.mjs
 /// 75472-75485).
@@ -895,7 +895,7 @@ pub(crate) mod tests {
     use crate::deepsec::CommandId;
 
     // Two spaces, a tab and a trailing space survive in
-    // the shown command line, and the shell reads it back to the same argv (validation D1).
+    // the shown command line, and the shell reads it back to the same argv.
     #[test]
     fn command_line_keeps_every_byte_of_an_argument() {
         let v = "a  b\tc ";

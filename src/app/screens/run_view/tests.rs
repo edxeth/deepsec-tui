@@ -248,7 +248,7 @@ fn process_run_shows_counts_from_output_and_disk_and_ends_with_findings() {
 // A resume (--run-id) is watched from its run id although
 // deepsec keeps the old record with the old pid; the counts and the cost
 // shown are those of this resume (the work recorded before it is left out),
-// and the old phase is not taken for the end (review F20).
+// and the old phase is not taken for the end.
 #[test]
 fn resumed_run_shows_the_disk_counts_and_cost_of_this_resume() {
     let script = format!(
@@ -301,7 +301,7 @@ fn unknown_cost_is_not_shown_as_zero() {
     assert!(!t.contains("$0.00"), "{t}");
 }
 
-// Opus final review F22: deepsec records a cost of 0 for a model that reports
+// deepsec records a cost of 0 for a model that reports
 // no price (cli.mjs 70411-70415, 72900), so a recorded zero is not drawn as
 // $0.00, as if the run were known to be free; the file records' sum and the
 // run record's total say the same.
@@ -435,7 +435,7 @@ exit 1
 // For every command but init and setup, deepsec exits 2 or
 // 3 only on a failure (printFatal of a non-setup error is 1, Node's own
 // codes are failures); the run view says so instead of 'needs input' or
-// 'limit reached' (validation D5).
+// 'limit reached'.
 #[test]
 fn exit_2_and_3_outside_init_and_setup_are_failures() {
     for cmd in [CommandId::Scan, CommandId::Process, CommandId::Export] {
@@ -472,7 +472,7 @@ fn killed_by_a_signal_is_failed_with_its_name() {
 // A failed copy of deepsec's stdout to the app's redirected
 // stdout (a full disk: /dev/full) shows as an error line, the end state
 // says the output is incomplete, and quitting after the run exits non-zero
-// although deepsec itself exited 0 (review F5).
+// although deepsec itself exited 0.
 #[test]
 fn failed_stdout_copy_is_an_error_and_a_non_zero_exit() {
     let (fx, ctx) = fixture("#!/bin/sh\necho '{\"findings\": []}'\nexit 0\n");
@@ -497,7 +497,7 @@ fn failed_stdout_copy_is_an_error_and_a_non_zero_exit() {
 }
 
 // A reader of the copy that left early (broken pipe) is said
-// as such, and the exit code stays deepsec's own (review F5).
+// as such, and the exit code stays deepsec's own.
 #[test]
 fn closed_stdout_reader_is_said_and_keeps_the_exit_code() {
     let (fx, ctx) = fixture("#!/bin/sh\necho '{\"findings\": []}'\nexit 0\n");
@@ -594,7 +594,7 @@ fn log_rows(app: &mut App, w: u16, h: u16) -> (String, Vec<String>) {
 
 // Up/k and Down/j scroll the log by one visual row also
 // when the top line is a wrapped line taller than one row (cut or not),
-// and the header leaves 'following newest' on the first scroll (validation D2).
+// and the header leaves 'following newest' on the first scroll.
 #[test]
 fn log_scrolls_by_rows_through_wrapped_lines() {
     // 60 unbroken 150-character tokens: two rows each at 120 columns.
@@ -804,7 +804,7 @@ exit 0
     )
 }
 
-// Item 2: the live counts follow the run until the child exits, past the
+// The live counts follow the run until the child exits, past the
 // record's early `error` mark: the severities of the 3 new findings and
 // the batch's cost are shown at the end (the real run showed 0 everywhere
 // and $0.00 beside '3 new findings').
@@ -821,16 +821,16 @@ fn counts_follow_the_run_past_an_early_error_mark() {
     assert!(t.contains("■ MED 1"), "{t}");
     assert!(t.contains("○ BUG 1"), "{t}");
     assert!(t.contains("◆ CRIT 0"), "{t}");
-    // Item 5: new and total, as the file had 3 findings before.
+    // New and total, as the file had 3 findings before.
     assert!(
         t.contains("Done. 3 new findings, 6 in all in the 1 file it reviewed."),
         "{t}"
     );
-    // Item 3: the batch's $0.0017 is not drawn as $0.00.
+    // The batch's $0.0017 is not drawn as $0.00.
     assert!(t.contains("Cost      $0.0017 "), "{t}");
 }
 
-// Item 4: a direct check says how many files it reads before its first
+// A direct check says how many files it reads before its first
 // batch, and a long batch shows the agent's turn and tool calls (real
 // lines of the change check of 2026-11-25, 06-tui-stdout.txt).
 #[test]
@@ -859,7 +859,7 @@ while :; do sleep 0.1; done
     wait_for(&mut app, "1 running, agent turn 1, 2 tool calls");
 }
 
-// Real run 4 (item 1): deepsec does not stop on SIGINT; the stop must end
+// Real run 4: deepsec does not stop on SIGINT; the stop must end
 // it anyway, soon, and keep deepsec's own end mark (`error`) in the run
 // record, which lets a new run take the held file back (isReclaimableLock,
 // cli.mjs 72703-72716). The dialog must not promise that deepsec finishes
@@ -1651,7 +1651,7 @@ echo '1 batch(es) errored — exiting 1 (agent failure, not a clean review).'
 exit 1
 ";
 
-// F7: a stopped full process run is run again as a new run through the
+// A stopped full process run is run again as a new run through the
 // re-run recipe Past runs uses (rerun-process: limit 50, the run's model
 // and level), never as a resume by run id; the words say the finished
 // batches are kept and point to no resume in Past runs.
@@ -1702,7 +1702,7 @@ while :; do sleep 0.1; done
     assert!(s.contains("Finish an AI review that stopped"), "{s}");
 }
 
-// Opus final review F20 (repro R9b): a stopped new-pass run (`process
+// A stopped new-pass run (`process
 // --reinvestigate 7`) is run again as that pass. A plain `process` would
 // review the files the pass held without marker 7 (cli.mjs 72935), so they
 // stay in pass 7 (72737-72746) and the next pass run pays for them again.
@@ -1739,7 +1739,7 @@ fn a_stopped_pass_runs_again_as_the_same_pass() {
     assert!(!s.contains("--reinvestigate 7"), "{s}");
 }
 
-// F7: after an out-of-credits stop the words say what to do first (add
+// After an out-of-credits stop the words say what to do first (add
 // credits), and r opens the same new run, without a run id.
 #[test]
 fn out_of_credits_says_what_to_do_first_and_runs_again_without_a_run_id() {
@@ -1765,7 +1765,7 @@ exit 1
     assert!(s.contains("--limit 50"), "{s}");
 }
 
-// F7: a failed revalidate or triage run opens a new run of its own re-run
+// A failed revalidate or triage run opens a new run of its own re-run
 // recipe, as in Past runs (rerun-revalidate, rerun-triage), without a run id.
 #[test]
 fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
@@ -1777,11 +1777,11 @@ fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
     let s = screen(&mut app, 200, 50).join("\n");
     assert!(s.contains("deepsec revalidate"), "{s}");
     // The stopped run had no severity floor (all severities): the new one
-    // keeps that (review round 2 F15), instead of the recipe's HIGH.
+    // keeps that, instead of the recipe's HIGH.
     assert!(!s.contains("--min-severity"), "{s}");
     assert!(!s.contains("--run-id"), "{s}");
 
-    // Review round 2 F15: the re-run keeps what made the stopped re-check
+    // The re-run keeps what made the stopped re-check
     // that run. With --force deepsec re-checks findings that have a verdict
     // (cli.mjs 73127), so without it an after-fix re-check would check
     // nothing; the words say that it checks them again, not "what is left".
@@ -1817,10 +1817,9 @@ fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
     assert!(s.contains("Finish a triage that stopped"), "{s}");
 }
 
-// F7: a stopped change check offers the matching check as Past runs does:
+// A stopped change check offers the matching check as Past runs does:
 // a list made again now (uncommitted), deepsec's own diff again (--diff
-// <ref>), or the settings when no list is known. Review round 2 F13 (repro
-// R6): its words state the cost of each kind. A list made again leaves out
+// <ref>), or the settings when no list is known. Its words state the cost of each kind. A list made again leaves out
 // the files the stopped run finished (they have a review newer than the
 // direct-mode scan, scanFiles 66816 then 72921-72940); only deepsec's own
 // --diff <ref> claims every file again (72741-72752, 72802-72816).
@@ -1863,7 +1862,7 @@ fn a_stopped_change_check_offers_the_matching_check() {
     assert!(app.note().unwrap().text.contains("kept no list"));
 }
 
-// F7: the stop dialog of a change check says that running it again reads
+// The stop dialog of a change check says that running it again reads
 // all its files again, and sends nobody to Past runs.
 #[test]
 fn stop_dialog_of_a_change_check_says_its_files_are_read_again() {
@@ -1960,7 +1959,7 @@ fn dialog_text(app: &mut App) -> String {
         .join(" ")
 }
 
-// Stop run of 2026-11-25 (item 1): the dialog does not pause the run, and
+// Stop run of 2026-11-25: the dialog does not pause the run, and
 // the batch running when it opened finished before the confirm and was
 // kept. The dialog says what happens at the confirm, shows the live batch
 // line so a batch is seen to finish, and claims nothing about cost it
@@ -2004,7 +2003,7 @@ fn stop_dialog_speaks_of_the_moment_of_confirming_and_shows_the_live_batches() {
     wait_for(&mut app, &format!("{} stopped", G.stopped));
 }
 
-// Stop run of 2026-11-25 (item 3): one frame showed '$0.002 so far' (the
+// Stop run of 2026-11-25: one frame showed '$0.002 so far' (the
 // agent's cost line) beside 0 findings, because the batch line had counted
 // 5 findings that the file records, the source of the severities, did not
 // hold yet. A frame never shows the cost of a batch whose findings are not
@@ -2039,7 +2038,7 @@ fn a_frame_never_shows_a_cost_ahead_of_its_findings() {
     assert!(t.contains("$0.0023 so far"), "{t}");
 }
 
-// Stop run of 2026-11-25 (item 2): the stopped run's end state shows the
+// Stop run of 2026-11-25: the stopped run's end state shows the
 // cost the file records hold for its kept batch and says that the lost
 // batch's cost is not in it; the sentence claims nothing it cannot know.
 #[test]

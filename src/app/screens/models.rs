@@ -727,7 +727,7 @@ mod tests {
         assert!(n.contains("deepsec.config.ts"), "{n}");
     }
 
-    // Model ids sort naturally (-2 before -10; interface review F15).
+    // Model ids sort naturally (-2 before -10).
     #[test]
     fn natural_sort() {
         let mut v = vec!["m-10", "m-2", "m-1", "m-1b"];

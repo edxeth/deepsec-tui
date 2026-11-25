@@ -249,8 +249,8 @@ impl RunViewScreen {
             .and_then(|m| m.modified())
             .is_ok_and(|t| t >= self.started_wall - Duration::from_secs(1));
         Some(if written {
-            // One run reads at most 50 files of a check (review round 2
-            // F18): its comment covers those.
+            // One run reads at most 50 files of a check: its
+            // comment covers those.
             if self.draft.recipe_lists_files() {
                 format!(
                     "Pull-request comment: {path}. It covers the files of this run only; a later run of the same check writes a new comment."
@@ -363,7 +363,7 @@ impl RunViewScreen {
             not_before: self.started_wall,
             interval: DISK_INTERVAL,
             // A resume is watched from its run id (deepsec
-            // keeps the old record and pid); a fresh run by the pid (review F20).
+            // keeps the old record and pid); a fresh run by the pid.
             resume_run_id: self
                 .draft
                 .values
@@ -463,7 +463,7 @@ impl RunViewScreen {
         })
     }
 
-    /// Moves the top of the log by visual rows (validation D2: a wrapped
+    /// Moves the top of the log by visual rows (a wrapped
     /// line is passed one row at a time). Leaves 'following newest' as soon
     /// as the view moves; scrolling down to the end follows again.
     fn scroll(&mut self, ev: &KeyEvent) {

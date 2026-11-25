@@ -1,6 +1,6 @@
 //! `String.prototype.localeCompare` as Pi calls it (`bestFuzzyMatch`,
 //! model-resolver.js: `b.id.localeCompare(a.id)`), ported for the strings a
-//! model id can hold (review F11).
+//! model id can hold.
 //!
 //! What the port covers exactly: Node's ICU collation for the default locale
 //! (root / en; checked against Node in `testdata/pi_corpus.json`) at the

@@ -555,7 +555,7 @@ fn unknown_lines_are_not_parsed() {
         "   ",
         "  Agent: pi (zai/glm-5.2)",
         "  Root: /src",
-        // A 'tool:' line is a known form since item 4 (ToolCall).
+        // A 'tool:' line is a known form (ToolCall).
         "      Turn 3 (12s, 4 tool calls)",
         "Batch x/2: Processing batch",
         "Batch 1/2 complete: lots",
@@ -803,7 +803,7 @@ proptest! {
     }
 }
 
-// Item 4: real lines of deepsec 2.3.16 with the Pi agent (evidence of
+// Real lines of deepsec 2.3.16 with the Pi agent (evidence of
 // 2026-11-25: 06-tui-stdout.txt, 13-revalidate.raw; shortened, ANSI kept).
 // The lines the run view uses are parsed: the direct check's file total,
 // the agent's turns and its tool calls. The rest stay unmatched on purpose

@@ -91,7 +91,7 @@ fn valid_value(kind: Kind) -> BoxedStrategy<String> {
         .boxed(),
         Kind::Choice(list) => prop::sample::select(list).prop_map(String::from).boxed(),
         Kind::Toggle => Just("true".to_string()).boxed(),
-        // Valid values hold no control character (C0, DEL, C1; audit 2).
+        // Valid values hold no control character (C0, DEL, C1).
         Kind::Text(TextRule::Plain) | Kind::Path => "[^\\x00-\\x1f\\x7f-\\x9f]{1,16}"
             .prop_filter("- alone is refused", |s| s != "-")
             .boxed(),

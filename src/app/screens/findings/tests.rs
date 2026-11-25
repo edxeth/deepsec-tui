@@ -355,7 +355,7 @@ fn x_removes_every_filter_and_restores_the_list() {
     assert_eq!(finding_rows(&s).len(), 12);
 }
 
-// enter never opens a finding the filter hides (review F14 pattern).
+// enter never opens a finding the filter hides.
 #[test]
 fn enter_never_opens_a_hidden_finding() {
     let (fx, ctx) = fixture();

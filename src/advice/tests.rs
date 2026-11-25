@@ -160,7 +160,7 @@ fn rule_table() {
             true,
             Answer::Recipe(RECIPE_CONTINUE_SETUP),
         ),
-        // Review F1 (b): at the coverage gate, setup again retries up to two
+        // At the coverage gate, setup again retries up to two
         // paid matcher proposals (cli.mjs 77124-77140); the step is free and
         // sends the user to read why first.
         (
@@ -176,7 +176,7 @@ fn rule_table() {
             // The guide at its setup section.
             Answer::Screen(SCREEN_GUIDE_SETUP),
         ),
-        // Review F1 (a): a setup that stopped inside its AI review (limit,
+        // A setup that stopped inside its AI review (limit,
         // failure, interruption) has passed the coverage gate; what is left
         // is the review of the waiting files, which process does
         // (continue-setup's --through coverage returns before it, 77308).
@@ -234,7 +234,7 @@ fn rule_table() {
             true,
             Answer::Recipe(RECIPE_RERUN_DIRECT),
         ),
-        // Review F4 (repro review_repro_r4): the stopped check's list
+        // The stopped check's list
         // cannot be made again (its files were committed, or deepsec kept
         // no list): the files it left wait, and a plain review takes them
         // (their locks are reclaimable, cli.mjs 72703-72717).
@@ -559,7 +559,7 @@ fn reminder_table() {
     assert!(r[0].words.contains("not a git repository"));
 }
 
-// Review F3 (repro review_repro_r2): after a full scan every earlier review is unknown; the
+// After a full scan every earlier review is unknown; the
 // next step must not call those files "not reviewed", and its words agree with the reminder.
 #[test]
 fn step_never_calls_unknown_files_not_reviewed() {
@@ -805,7 +805,7 @@ const GIT_REMINDERS: [&str; 11] = [
 /// Every rule the advice must never break; returns the first broken one.
 fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     let s = a.next.as_ref().ok_or("no next step")?;
-    // Brief (recipes screen, item 3): every recipe the advice opens is in
+    // Every recipe the advice opens is in
     // the recipe table.
     let answers = std::iter::once(s.answer).chain(a.reminders.iter().map(|r| r.answer));
     for answer in answers {
@@ -858,7 +858,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if s.id == "recheck-serious" && !matches!(p.unchecked_serious, Fact::Known(n) if n > 0) {
             return Err("recheck without known unchecked findings".into());
         }
-        // Review F1: continue-setup runs setup --through coverage, which
+        // Continue-setup runs setup --through coverage, which
         // returns before the AI review (cli.mjs 77308) and, at a failed
         // coverage gate, pays for new matcher proposals again (77124-77140):
         // it cannot finish a setup stopped in its AI review, and is not the
@@ -877,7 +877,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         {
             return Err(format!("continue-setup for {:?}", p.setup));
         }
-        // Review F4: a stopped check is run again only when its list can be
+        // A stopped check is run again only when its list can be
         // made again with files in it (or deepsec lists them itself from a
         // ref); else that step could not complete and would hide the rest.
         if s.id == "rerun-direct"
@@ -892,7 +892,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if s.id.starts_with("rerun-") && !known_runs.is_some_and(|r| r.interrupted.is_some()) {
             return Err(format!("{} without an interrupted run", s.id));
         }
-        // Review round 2 F14: a run recorded as running on another machine
+        // A run recorded as running on another machine
         // is never called stopped or quiet (deepsec stamps a process run's
         // files once, cli.mjs 72801-72827); a re-check or triage there,
         // which takes no file (73058-73150), gets no paid re-run.
@@ -913,8 +913,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         }
         if s.id == "all-checked" {
             let setup_done = match &p.setup {
-                // Past the coverage gate: what is left are its files
-                // (review F1).
+                // Past the coverage gate: what is left are its files.
                 SetupFact::Complete
                 | SetupFact::Stopped {
                     at: Some(SetupPhase::Process),
@@ -966,7 +965,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if !f.git_trusted && GIT_REMINDERS.contains(&r.id) {
             return Err(format!("{} without trust", r.id));
         }
-        // Review round 2 F16 b: a check refuses a set git listed only in
+        // A check refuses a set git listed only in
         // part, so nothing offers one.
         if matches!(r.answer, Answer::Recipe(_)) && set_of(f, r.id).is_some_and(|s| !s.complete) {
             return Err(format!(
@@ -992,7 +991,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     if present.windows(2).any(|w| w[0] > w[1]) {
         return Err("reminders out of order".into());
     }
-    // Review F3: a step's "n ... not reviewed" never exceeds the files known
+    // A step's "n ... not reviewed" never exceeds the files known
     // to be not reviewed in the set it checks.
     for (rid, step) in [
         ("uncommitted", "check-uncommitted"),
@@ -1309,7 +1308,7 @@ fn oracle_rejects_bad_advice() {
     assert!(oracle(&f, &unknown).is_err(), "a recipe outside the table");
 }
 
-// Brief (recipes screen, item 3): one source of truth for recipe ids;
+// One source of truth for recipe ids;
 // every id the advice can name is a recipe of the table.
 #[test]
 fn every_recipe_the_advice_names_is_in_the_table() {
@@ -1345,7 +1344,7 @@ fn rerun_follows_the_source_label() {
     assert_eq!(rerun_of(Some(&ours)), Rerun::Recipe(RECIPE_CHECK_BRANCH));
 }
 
-// Review round 2 F16 (a) and (b), repro R8. (a) A set whose every file is left out (a symbolic
+// (a) A set whose every file is left out (a symbolic
 // link, over 8 MiB, a name deepsec cannot read) still shows its line with how many and that m
 // lists why, as the guide says; it is a plain line, since a check would pass nothing. (b) A set
 // git listed only in part (more files than its list cap) cannot be checked: the recipe refuses it,
@@ -1399,7 +1398,7 @@ fn sets_at_their_limits_get_lines_that_fit() {
     assert_ne!(s.id, STEP_CHECK_BRANCH, "{s:?}");
 }
 
-// Review (Astra) round 2 F10, advice side: a reading that failed for one fact does not hide another
+// Advice side: a reading that failed for one fact does not hide another
 // fact that was read. When the unstaged or new files cannot be listed but the staged ones can, the
 // staged files get their own counted line and check; no-remote and no-upstream are said as they are.
 #[test]

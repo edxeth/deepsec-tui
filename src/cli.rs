@@ -209,7 +209,10 @@ On Home:
   one, your uncommitted changes, what you are about to push); each opens with
   its settings filled in, and nothing runs before you confirm on its review.
   The guide explains how deepsec works, step by step. Home reads the project
-  again by itself when something changes (it looks every 2 seconds).
+  again by itself while it is on top: every 2 seconds it looks for a change
+  without running git; with git hints on, git runs on a change and at least
+  every 2 minutes. After 5 minutes without a key or a focus report it looks
+  every 30 seconds and runs git only on a change.
   Git hints (reminders about changed files deepsec has not reviewed, and the
   recipes that check them) are off until you trust a project's code folder
   with t on Home. The trust list is trusted.json in the presets folder. Only
@@ -222,8 +225,10 @@ Stopping a run:
   on with its batches after an interrupt. A batch that finishes before the
   SIGKILL is kept; a batch still running then is lost, also one deepsec
   started in those 2 seconds. deepsec records no cost for a lost batch; the
-  provider may still charge for the part it did. A SIGTERM or SIGHUP to
-  deepsec-tui during a run ends it the same way.
+  provider may still charge for the part it did. The stop reaches every
+  process of deepsec's process group; one it could not end is named with
+  its process id. A SIGTERM or SIGHUP to deepsec-tui during a run ends it
+  the same way.
 
 Options:
 {options}
@@ -255,7 +260,8 @@ Environment:
   XDG_CACHE_HOME       The file lists that recipes pass to deepsec are written to
                        $XDG_CACHE_HOME/deepsec-tui/lists (an absolute path),
                        else ~/.cache/deepsec-tui/lists; each is removed after
-                       its run. Pull-request comments without a path of your
+                       its run. The cache folder may be a link to a folder of
+                       your own; it is resolved once for each list. Pull-request comments without a path of your
                        own go to pr-comment-*.md files in that cache folder,
                        one per run; they are never removed, so delete them
                        when you no longer need them.
@@ -390,7 +396,7 @@ mod tests {
         parse(args.iter().map(OsString::from))
     }
 
-    // --help, -h and --version were "unknown argument" (exit 2; baseline D11).
+    // --help, -h and --version were "unknown argument" (exit 2).
     #[test]
     fn help_and_version_are_modes() {
         assert_eq!(p(&["--help"]).unwrap().mode, Mode::Help);
@@ -398,7 +404,7 @@ mod tests {
         assert_eq!(p(&["--version"]).unwrap().mode, Mode::Version);
     }
 
-    // An unknown --format was silently treated as human (review F16 / baseline D10).
+    // An unknown --format was silently treated as human.
     #[test]
     fn unknown_format_is_refused() {
         let e = p(&["--format", "xml"]).unwrap_err();
@@ -406,7 +412,7 @@ mod tests {
         assert_eq!(p(&["--format", "json"]).unwrap().format, Format::Json);
     }
 
-    // --for accepts every command with a form (enrich was refused), and slug needs a model (review F16).
+    // --for accepts every command with a form (enrich was refused), and slug needs a model.
     #[test]
     fn for_accepts_every_form_command() {
         for c in CommandId::ALL {

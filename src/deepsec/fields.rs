@@ -129,8 +129,7 @@ impl FieldSpec {
     /// The choice that means the same as leaving the field empty, for a choice
     /// field whose default is one of its values: the default text is that value,
     /// alone or followed by ` (` and an explanation (`LOW (everything)`). A form
-    /// never sets this value: it would emit a flag that changes nothing
-    /// (validation D7).
+    /// never sets this value: it would emit a flag that changes nothing.
     pub fn default_choice(&self) -> Option<&'static str> {
         let Kind::Choice(opts) = self.kind else {
             return None;
@@ -209,7 +208,7 @@ fn check_value(kind: Kind, raw: &str) -> Result<(), String> {
     }
     // No control character reaches argv, the shown command line or
     // script output. Line breaks are left to the checks below (a list of lines
-    // uses \n as its separator; every other kind says "single line") (audit 2 and 4).
+    // uses \n as its separator; every other kind says "single line").
     if let Some(c) = raw
         .chars()
         .find(|c| is_control_char(*c) && !matches!(c, '\n' | '\r'))

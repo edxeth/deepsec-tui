@@ -367,7 +367,7 @@ fn no_upstream_no_remote_no_origin_head() {
     fx.commit_all(&r, "base");
     write(&r.join("b.txt"), "b\n");
     let f = fx.reader().read(&r);
-    // Review F10: no remote at all is told apart from a branch without an
+    // No remote at all is told apart from a branch without an
     // upstream and from a remote that is not origin.
     assert_eq!(f.upstream, Err(NotAvailable::NoRemote));
     assert_eq!(f.default_branch, Err(NotAvailable::NoRemote));
@@ -903,7 +903,7 @@ fn part_of(f: &Fact<Repo>) -> Option<&'static str> {
     }
 }
 
-// Review F3: git must read the repository of the saved grant, compared
+// Git must read the repository of the saved grant, compared
 // with what git reports (work tree, git folder, shared git folder), not
 // with a fresh look at the folder; a repository replaced after the grant,
 // or during the reading, is refused and the message names the part.
@@ -1058,7 +1058,7 @@ fn all_cancelled(f: &Facts) -> bool {
         && f.since_default_base.as_ref().err().is_some_and(c)
 }
 
-// Requirement (Astra F17): a cancel signal given during a reading starts
+// Requirement: a cancel signal given during a reading starts
 // no further command, and nothing read before it is returned.
 #[test]
 fn a_cancelled_reading_starts_no_command_after_the_signal() {
@@ -1103,7 +1103,7 @@ fn a_cancelled_reading_starts_no_command_after_the_signal() {
     assert!(commands_in(&log).is_empty(), "{:?}", commands_in(&log));
 }
 
-// Requirement (Astra F17): a command running when the signal is given is
+// Requirement: a command running when the signal is given is
 // ended with its process group, at once, not at its timeout.
 #[test]
 fn a_cancel_kills_the_running_command_and_its_group() {
@@ -1153,7 +1153,7 @@ fn a_cancel_kills_the_running_command_and_its_group() {
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "sleep {pid} still lives");
 }
 
-// Requirement (Astra F17): the repository is checked before every command;
+// Requirement: the repository is checked before every command;
 // one replaced in the middle of a reading gets no further command.
 #[test]
 fn a_repository_replaced_mid_read_gets_no_further_command() {
@@ -1194,7 +1194,7 @@ fn a_repository_replaced_mid_read_gets_no_further_command() {
     );
 }
 
-// Requirement (Astra F24): the filter and hook inventory is bounded: many
+// Requirement: the filter and hook inventory is bounded: many
 // distinct drivers refuse the reading quickly, before any other command,
 // without running a helper.
 #[test]
@@ -1223,7 +1223,7 @@ fn a_huge_driver_inventory_refuses_the_reading() {
     assert!(m.ran().is_empty(), "{:?}", m.ran());
 }
 
-// Requirement (Astra F24): a driver configured during a reading is seen at
+// Requirement: a driver configured during a reading is seen at
 // its end (the inventory is read again) and the reading is made again
 // with it neutralised; no helper runs.
 #[test]
@@ -1283,7 +1283,7 @@ fn once_late(hook: impl FnOnce() + 'static) {
     });
 }
 
-// Review F7 and GLM F10: the consistency check covers what the facts come
+// The consistency check covers what the facts come
 // from through any ref backend: HEAD moved in a reftable repository (no
 // watched file changes) and an upstream ref moved by a fetch are seen, and
 // the facts are read again, never a mix of two moments.
@@ -1366,7 +1366,7 @@ fn snapshot_bytes(dir: &Path) -> Vec<(PathBuf, u64, u64, SystemTime)> {
 
 // A full reading of a repository with a split index,
 // an untracked cache and an fsmonitor setting, an upstream and a default
-// branch to compare with (review F6: the history comparison opened the
+// branch to compare with (the history comparison opened the
 // index too), leaves every file under .git byte-identical, with the same
 // times; the facts that need the index say why they are not available,
 // the others are read.

@@ -178,7 +178,7 @@ pub fn check_files(
         .filter(|p| list_line_unfit(p.as_os_str().as_encoded_bytes()).is_none())
         .count();
     if set.to_check.is_empty() {
-        // Worded by its cause (review F4): never a false "reviewed".
+        // Worded by its cause: never a false "reviewed".
         let long = if set.files.is_empty() && list.set == FileSet::Failed {
             "Nothing to check: no file failed.".to_string()
         } else if set.files.is_empty() {
@@ -270,8 +270,8 @@ pub fn prepare(
     let files = set.as_ref().map(RecipeFiles::of);
     let mut draft = load(&settings, context_values, link, files, ctx).map_err(Action::err)?;
     if recipe.id == ids::RERUN_PROCESS {
-        // The run that stopped, as its history entries tell (Opus final
-        // review F20): a new-pass run is run again as that pass.
+        // The run that stopped, as its history entries tell:
+        // a new-pass run is run again as that pass.
         match disk.map(|d| &d.stopped_pass) {
             Some(Ok(Some(pass))) => {
                 crate::app::screens::runs::rerun_process(&mut draft, None, *pass);
@@ -366,7 +366,7 @@ fn context(recipe: &Recipe, disk: Option<&DiskFacts>, ctx: &Ctx) -> Result<Recip
             }
             Input::CodeFolder => {
                 // The folder the list is made against, passed as --root
-                // for every project (guidance::list_root, brief item 7).
+                // for every project (guidance::list_root).
                 let (Some(ws), Some(p)) = (ws, &ctx.project) else {
                     continue;
                 };

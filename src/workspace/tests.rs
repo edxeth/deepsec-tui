@@ -784,7 +784,7 @@ fn installed_bundle_slugs_are_read() {
     assert!(!slugs.is_empty());
 }
 
-// ---------- hostile data (audit 3) ----------
+// ---------- hostile data ----------
 
 /// Runs f on another thread and fails when it does not finish within 5 s (a FIFO
 /// read would block for ever).
@@ -804,7 +804,7 @@ fn mkfifo(path: &Path) {
 }
 
 // A record or project file that is not a regular file (here a FIFO) is
-// skipped with a warning naming it; the load never blocks (audit 3).
+// skipped with a warning naming it; the load never blocks.
 #[test]
 fn hostile_fifo_records_are_skipped_with_a_warning() {
     let (tmp, ws) = workspace(ONE_PROJECT_CONFIG);
@@ -843,10 +843,10 @@ fn hostile_fifo_records_are_skipped_with_a_warning() {
     drop(tmp);
 }
 
-// A symlink that leads outside the data root is not followed (warning; audit 3).
+// A symlink that leads outside the data root is not followed (warning).
 // One that stays inside is not followed either: no symlink below the data root
 // is followed (a link that leads inside now could be swapped for one that
-// leads outside), so it is a warning as well (review F16).
+// leads outside), so it is a warning as well.
 #[test]
 fn hostile_symlinks_outside_the_data_root_are_not_followed() {
     let (tmp, ws) = workspace(ONE_PROJECT_CONFIG);
@@ -917,7 +917,7 @@ fn hostile_symlinks_outside_the_data_root_are_not_followed() {
 }
 
 // A record larger than the cap is skipped with a warning that states the cap;
-// JSON nested deeper than the limit is a warning, not a crash (audit 3).
+// JSON nested deeper than the limit is a warning, not a crash.
 #[test]
 fn hostile_oversized_and_deeply_nested_records_are_warnings() {
     let (_tmp, ws) = workspace(ONE_PROJECT_CONFIG);
@@ -947,7 +947,7 @@ fn hostile_oversized_and_deeply_nested_records_are_warnings() {
 
 // A run id or project id read from data that does not have its format is
 // never used (no path can be built from it): such records and folders are skipped
-// with a warning (audit 3).
+// with a warning.
 #[test]
 fn hostile_ids_from_data_are_never_used() {
     let (_tmp, ws) = workspace(ONE_PROJECT_CONFIG);

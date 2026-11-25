@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::deepsec::{self, FieldError};
 use crate::ui::clean::clean_line;
 
-// Two audiences (review F8, audit 2):
+// Two audiences:
 // - people and terminals: --list text and --format human. Every provider,
 //   model and name string, and the shown command line, goes through ui::clean,
 //   so no terminal control from a Pi config reaches the terminal.
@@ -357,7 +357,7 @@ mod tests {
     }
 
     // --list text is for terminals: no provider, model id or name
-    // reaches it with a control character or escape sequence (review F8, audit 2).
+    // reaches it with a control character or escape sequence.
     #[test]
     fn list_text_is_cleaned() {
         let (_tmp, cfg) = hostile_config();
@@ -367,7 +367,7 @@ mod tests {
     }
 
     // --json is for programs: the exact strings come back from the parser, and
-    // the output holds no raw control character (C0, DEL and C1 are escaped; audit 2).
+    // the output holds no raw control character (C0, DEL and C1 are escaped).
     #[test]
     fn list_json_is_exact_and_escaped() {
         let (_tmp, cfg) = hostile_config();
@@ -384,7 +384,7 @@ mod tests {
 
     // --format human is for people: model strings are cleaned; slug
     // refuses a control character (machine_formats_are_exact_or_refused);
-    // --format json keeps them exact (escaped; review F8).
+    // --format json keeps them exact (escaped).
     #[test]
     fn human_and_slug_are_cleaned_json_is_exact() {
         let mut d = draft(CommandId::Process, Some(ThinkingLevel::High), &[]);
@@ -444,7 +444,7 @@ mod tests {
 
     // The automatic provider pin is for the interactive app only;
     // --for process prints what it printed before the pin existed, in every
-    // format: no --ai-provider and no ai-provider value (review F17).
+    // format: no --ai-provider and no ai-provider value.
     #[test]
     fn script_mode_never_gets_the_provider_pin() {
         for format in [Format::Deepsec, Format::Json, Format::Human] {
@@ -479,7 +479,7 @@ mod tests {
     // --format slug, deepsec and json are for programs and print the
     // exact model id, invisible characters included; an id with a control
     // character is refused (an error, which startup prints to stderr with exit
-    // 2), never rewritten. Only human is cleaned (review F8).
+    // 2), never rewritten. Only human is cleaned.
     #[test]
     fn machine_formats_are_exact_or_refused() {
         let mut d = draft(CommandId::Process, Some(ThinkingLevel::High), &[]);
@@ -510,7 +510,7 @@ mod tests {
         assert!(format_selection(&d, Format::Slug).is_err());
     }
 
-    // Values with spaces or shell characters are quoted in script output, never split (review F2).
+    // Values with spaces or shell characters are quoted in script output, never split.
     #[test]
     fn script_output_is_shell_quoted() {
         let mut d = draft(

@@ -82,7 +82,7 @@ fn progress_of(events: &[DiskEvent]) -> Option<DiskProgress> {
 // keeps the old record (old pid, old phase) and writes no new one. The work
 // recorded before the resume is left out (the counts and the cost are those
 // of this resume), the old phase is not taken for the end, and the record's
-// stats (whose scope after a resume is not known) are left out of the end (review F20).
+// stats (whose scope after a resume is not known) are left out of the end.
 #[test]
 fn resumed_run_is_watched_from_its_run_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -176,7 +176,7 @@ fn resumed_run_is_watched_from_its_run_id() {
 }
 
 // A resume id that is not a run id, or whose record is missing
-// or names another run, is not watched (review F20).
+// or names another run, is not watched.
 #[test]
 fn resume_of_an_invalid_or_missing_run_is_not_watched() {
     let dir = tempfile::tempdir().unwrap();
@@ -252,7 +252,7 @@ fn poll_events(c: DiskWatchConfig) -> (Vec<DiskEvent>, Option<String>) {
 
 // A run id read from a record must have deepsec's run id format
 // before it names a file: an id that walks out of the data root, or is
-// absolute, is never joined into a path; the record is skipped (audit 3).
+// absolute, is never joined into a path; the record is skipped.
 #[test]
 fn run_id_that_is_a_path_is_skipped() {
     let dir = tempfile::tempdir().unwrap();
@@ -274,7 +274,7 @@ fn run_id_that_is_a_path_is_skipped() {
 }
 
 // A record that names another run's file is skipped: the run id
-// must be the record's own file name, so a sibling symlink cannot stand in (audit 3).
+// must be the record's own file name, so a sibling symlink cannot stand in.
 #[test]
 fn run_record_named_after_another_run_is_skipped() {
     let dir = tempfile::tempdir().unwrap();
@@ -296,7 +296,7 @@ fn run_record_named_after_another_run_is_skipped() {
 
 // The watcher does not follow a symlink out of the data root
 // (record file or runs folder) and skips a record that is not a regular
-// file (a FIFO would block the read for good; audit 3).
+// file (a FIFO would block the read for good).
 #[test]
 fn symlinked_or_special_run_records_are_skipped() {
     let dir = tempfile::tempdir().unwrap();
@@ -322,7 +322,7 @@ fn symlinked_or_special_run_records_are_skipped() {
 
 // The watcher reads a record by walking from the data root
 // without following a symlink, so a folder on the way that is (or was
-// swapped for) a symlink is refused, also one that leads back inside (review F16).
+// swapped for) a symlink is refused, also one that leads back inside.
 #[test]
 fn records_behind_a_symlinked_folder_are_not_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -487,7 +487,7 @@ fn run_end_mark_is_reported_once() {
     assert_eq!(w.poll(), vec![]);
 }
 
-// Item 2 (real run 20261125163121-9d97a809e7f4d44b, timeline run2 16:31:22
+// Real run 20261125163121-9d97a809e7f4d44b, timeline run2 16:31:22
 // -> 16:31:37): deepsec wrote phase `error` on the stop's SIGINT, went on,
 // then wrote the file record with 3 new findings and phase `done`. The
 // watcher must keep reading after the first end mark, so the severities
@@ -578,7 +578,7 @@ fn watcher_reads_on_after_an_early_error_mark() {
     let p = progress_of(&events).expect("progress after the error mark");
     assert_eq!(p.findings(), 3, "{p:?}");
     assert_eq!(p.findings_by_severity.get("HIGH"), Some(&1));
-    // Item 5: the file's older findings count in the total.
+    // The file's older findings count in the total.
     assert_eq!(p.findings_in_analyzed_files, 6, "{p:?}");
     let cost = p.cost_usd.expect("cost of the batch");
     assert!((cost - 0.001724325).abs() < 1e-12, "{cost}");

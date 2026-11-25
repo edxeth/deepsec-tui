@@ -316,7 +316,7 @@ fn node_resolve(from: &Path, name: &str) -> Option<PathBuf> {
 /// `dist/providers/data` from its `node_modules` or from next to it.
 pub fn discover_baseline(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
     // Only absolute entries: a relative or empty one points into whatever
-    // folder deepsec-tui was started in (security audit finding 1).
+    // folder deepsec-tui was started in.
     let exe = std::env::split_paths(path_var)
         .filter(|d| d.is_absolute())
         .map(|d| d.join("pi"))
@@ -411,7 +411,7 @@ fn read_settings(path: &Path) -> Result<Settings, LoadError> {
 
 /// Load the effective Pi chat catalog for `agent_dir`.
 ///
-/// Diagnostics (audit 2): every warning and error names the file and the field
+/// Diagnostics: every warning and error names the file and the field
 /// path. Keys, ids and patterns from the files can appear in them, but only
 /// through [`escape_text`]: a control or invisible formatting character is shown
 /// as `\u{..}`, so a diagnostic printed to a terminal cannot carry an escape

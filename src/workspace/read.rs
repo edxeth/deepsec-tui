@@ -1,13 +1,13 @@
 //! Reading the data files of a workspace (records, project files, run records)
-//! without trusting the data folder (audit 3):
+//! without trusting the data folder:
 //!
 //! - Only regular files are read. A FIFO, socket or device is skipped with a
 //!   warning; files are opened with `O_NONBLOCK`, so even a file swapped for a
 //!   FIFO after the check cannot block the load.
 //! - A file is opened by walking from an open descriptor of the data root,
 //!   one path component at a time, with `openat`: `O_NOFOLLOW | O_DIRECTORY`
-//!   for each folder, `O_NOFOLLOW | O_NONBLOCK` for the file, then `fstat`
-//!   (review F16). No symbolic link below the data root is followed, so a
+//!   for each folder, `O_NOFOLLOW | O_NONBLOCK` for the file, then `fstat`.
+//!   No symbolic link below the data root is followed, so a
 //!   folder swapped for a link while a read is going cannot lead outside.
 //!   The data root itself may be reached through a link (the user chose it).
 //! - A file larger than [`MAX_RECORD_BYTES`] (64 MiB) is skipped; the read
@@ -86,7 +86,7 @@ fn warning(e: &io::Error) -> String {
 }
 
 /// Opens the regular file `path` below the data root `root` without
-/// following any symbolic link below the root (review F16): walks from an
+/// following any symbolic link below the root: walks from an
 /// open descriptor of `root` one component at a time with `openat`
 /// (`O_NOFOLLOW | O_DIRECTORY` for folders, `O_NOFOLLOW | O_NONBLOCK` for the
 /// file), then checks with `fstat` that it is a regular file of at most
@@ -233,8 +233,8 @@ mod tests {
 
     // A folder on the way that is (or was swapped for) a symlink is never
     // followed, also when it leads back inside the data root, so no swap
-    // between a check and the open can lead outside (review F16; the
-    // reviewer's directory swap made deterministic).
+    // between a check and the open can lead outside (a directory
+    // swap made deterministic).
     #[test]
     fn a_symlink_in_the_middle_of_the_path_is_not_followed() {
         let (tmp, root) = fixture();
@@ -254,7 +254,7 @@ mod tests {
     }
 
     // The project folder swapped for a symlink (the reviewer's
-    // repro exchanges data/demo with a link to a folder outside) (review F16).
+    // repro exchanges data/demo with a link to a folder outside).
     #[test]
     fn a_project_folder_that_is_a_symlink_is_not_followed() {
         let (tmp, root) = fixture();
@@ -266,7 +266,7 @@ mod tests {
     }
 
     // A path that is not below the data root, or climbs out of
-    // it with '..', is refused without being opened (review F16).
+    // it with '..', is refused without being opened.
     #[test]
     fn paths_outside_the_root_are_refused() {
         let (tmp, root) = fixture();
@@ -280,7 +280,7 @@ mod tests {
     }
 
     // A FIFO is skipped without blocking; the root itself may
-    // be reached through a symlink (it is the user's choice; audit 3 kept).
+    // be reached through a symlink (it is the user's choice).
     #[test]
     fn fifo_is_skipped_and_a_symlinked_root_is_fine() {
         let (tmp, root) = fixture();

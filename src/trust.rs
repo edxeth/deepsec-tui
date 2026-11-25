@@ -960,7 +960,7 @@ mod tests {
         (gd, cd.to_str().unwrap().to_string())
     }
 
-    // Requirement (item 1): saving trust stores exactly what the dialog
+    // Requirement: saving trust stores exactly what the dialog
     // showed; a repository replaced while the dialog was open is not
     // trusted, nothing is stored, and the error says so.
     #[test]
@@ -998,7 +998,7 @@ mod tests {
         assert!(!s.is_trusted(&b).unwrap());
     }
 
-    // Requirement (item 1): a linked work tree is bound to its own git
+    // Requirement: a linked work tree is bound to its own git
     // folder and to the shared one; both are what git uses; replacing the
     // shared folder is a change.
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
         assert_eq!(state_name(&s.check(&wt).unwrap()), "changed");
     }
 
-    // Requirement (item 1): a .git file is read as git reads it (a name
+    // Requirement: a .git file is read as git reads it (a name
     // ending in a space is kept); a submodule is bound to its folder in the
     // superproject's modules; both agree with git.
     #[test]
@@ -1093,7 +1093,7 @@ mod tests {
         assert!(id.git_dir.ends_with(".git/modules/lib"));
     }
 
-    // Requirement (item 1): two projects in one repository share its git
+    // Requirement: two projects in one repository share its git
     // folder but are trusted one by one; a moved repository is not trusted
     // at its new path; a sub-folder project follows the repository.
     #[test]
@@ -1116,7 +1116,7 @@ mod tests {
         assert!(!s.is_trusted(&fx.base.join("moved/a")).unwrap());
     }
 
-    // Requirement (item 1): what git would not accept, or what could make
+    // Requirement: what git would not accept, or what could make
     // git use another folder, is refused, never bound: a .git folder that
     // is not a git folder (bad HEAD), a .git file naming nothing; a HEAD
     // that is a FIFO does not hang.
@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(v["trusted"][0]["note"], "kept too");
     }
 
-    // Review F4 (through the shared helper): a store that others can write,
+    // A store that others can write,
     // or that is a symbolic link, is not believed; every check fails.
     #[test]
     fn a_store_others_could_have_written_is_refused() {

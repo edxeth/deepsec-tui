@@ -1024,7 +1024,7 @@ fn outside_text_never_reaches_the_buffer_raw() {
 
 // DESIGN.md §3: with the ASCII glyph set (--ascii, DEEPSEC_TUI_ASCII, a non-UTF-8 or CJK locale)
 // no cell of any screen or state holds a non-ASCII character, program text and data alike
-// (validation D3 found an em dash in Past runs).
+// (an em dash was once found in Past runs).
 #[test]
 fn ascii_theme_draws_only_ascii_everywhere() {
     if crate::gitfacts::testgit::git_or_skip("ascii_theme_draws_only_ascii_everywhere").is_none() {
@@ -1559,7 +1559,31 @@ fn save_home_renderings() {
         ch(a, 'g');
         key(a, KeyCode::Enter);
     }));
+    // The paid Review of a change check: the recipe opened from the recipes screen.
+    all.push(("review-check-git-full", |a| {
+        trusted(a);
+        ch(a, 'g');
+        key(a, KeyCode::Enter);
+        ch(a, '/');
+        for c in "uncommitted".chars() {
+            ch(a, c);
+        }
+        key(a, KeyCode::Enter);
+        key(a, KeyCode::Enter);
+        for _ in 0..3 {
+            let top = a.titles().last().cloned().unwrap_or_default();
+            if top.starts_with("Review") {
+                break;
+            }
+            if top.starts_with("Settings") {
+                ch(a, 'r');
+            } else {
+                key(a, KeyCode::Enter);
+            }
+        }
+    }));
     for (file, state) in [
+        ("review-paid-check", "review-check-git-full"),
         ("recipes-untrusted", "recipes-stub-empty"),
         ("recipes-full", "recipes-git-full"),
         ("review-paid-process", "review-process"),

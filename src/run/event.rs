@@ -11,7 +11,7 @@ pub enum RunEvent {
     Line(OutputLine),
     Progress(Progress),
     /// The copy of the child's stdout (`RunPlan::stdout_copy`) ended before
-    /// all of it was copied (review F5). At most one per run, before Exit.
+    /// all of it was copied. At most one per run, before Exit.
     /// A copy that completed sends nothing.
     CopyEnded(CopyEnd),
     Exit(ExitOutcome),
@@ -293,7 +293,7 @@ pub enum ExitMeaning {
 mod tests {
     use super::*;
 
-    // Requirement (F7): a signal death is never success and maps to 128 + signal.
+    // Requirement: a signal death is never success and maps to 128 + signal.
     #[test]
     fn signal_death_is_128_plus_signal_and_not_success() {
         let out = ExitOutcome {
@@ -307,7 +307,7 @@ mod tests {
 
     // Requirement: deepsec exit codes 0, 1 and 130 have their documented
     // meaning; 2 and 3 mean needs input and limit reached only for init and
-    // setup (validation D5).
+    // setup.
     #[test]
     fn exit_codes_have_deepsec_meanings() {
         let out = |c| ExitOutcome {

@@ -98,7 +98,7 @@ pub use liveness::{STALE_LOCK_SECS, life_of, now_secs};
 pub use request::{Gather, Request, Update};
 use root::checked_root;
 pub use root::{list_root, request_root};
-pub use sets::{FileSets, SetList, failed_from_summary, failed_set, set_of_reminder};
+pub use sets::{FileSets, SetList, failed_from_summary, set_of_reminder};
 use sets::{Judged, failed_in, own_folders};
 
 /// Where git hints stand for the current project.
@@ -724,8 +724,7 @@ pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, S
     let id = req.project.as_deref().ok_or("no project is chosen")?;
     if set == F::Failed {
         // The folder the launch passes as --root, checked against the one
-        // deepsec reads the project in, like a git set (review round 2,
-        // Astra F2): the list is made and launched against one folder.
+        // deepsec reads the project in, like a git set: the list is made and launched against one folder.
         let root = req
             .root
             .as_deref()

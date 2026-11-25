@@ -435,7 +435,7 @@ pub fn resolve_scope(patterns: &[String], models: &[Candidate]) -> Scope {
         if result.uncertain
             && let Res::Resolved(i) = result.res
         {
-            // The port of localeCompare is not sure here (review F11).
+            // The port of localeCompare is not sure here.
             scope.diagnostics.push(Diagnostic {
                 code: "collation-uncertain",
                 message: format!(

@@ -551,7 +551,7 @@ impl PresetsScreen {
         };
         match &row {
             Row::Save => {
-                // The real file (XDG_CONFIG_HOME is honoured; validation D8).
+                // The real file (XDG_CONFIG_HOME is honoured).
                 // The path is on rows of its own, broken after a '/'
                 // (validation 2 defect 8).
                 let saves =
@@ -740,7 +740,7 @@ impl PresetsScreen {
         let input_w = w.saturating_sub(NAME_W + 1).max(1);
         if d.has_input() {
             input_row = Some(lines.len());
-            // Drawn clean; the input keeps the typed bytes (closure review F19).
+            // Drawn clean; the input keeps the typed bytes.
             let (shown, _) = d.input.view_clean(input_w, t.ascii);
             lines.push(Line::from(vec![
                 Span::raw(pad("Name", NAME_W, t)),
@@ -1480,7 +1480,7 @@ mod tests {
     }
 
     // Run-id and project-id (context) and ai-header (may hold a
-    // credential) are never written: not as last-used settings, not as a named preset (review F6 and F9).
+    // credential) are never written: not as last-used settings, not as a named preset.
     #[test]
     fn context_and_credential_values_are_never_written() {
         let (fx, ctx) = fixture();
@@ -1511,7 +1511,7 @@ mod tests {
     }
 
     // Such values in a file from an older version are not restored;
-    // the form keeps its own, and opening the presets removes them from the file (review F6 and F9).
+    // the form keeps its own, and opening the presets removes them from the file.
     #[test]
     fn context_and_credential_values_are_never_restored() {
         let (fx, ctx) = fixture();
@@ -1768,7 +1768,7 @@ mod tests {
 
     // The name being typed is drawn through clean: a pasted overlay mark or
     // escape sequence never reaches a cell, the typed bytes are what is saved, and the cursor
-    // sits after the cleaned text (closure review F19).
+    // sits after the cleaned text.
     #[test]
     fn typed_preset_name_is_drawn_clean_and_saved_as_typed() {
         let (fx, ctx) = fixture();
@@ -1983,7 +1983,7 @@ mod tests {
         }
     }
 
-    // The presets screen names the real presets file (validation D8).
+    // The presets screen names the real presets file.
     #[test]
     fn save_row_names_the_real_presets_path() {
         let (fx, ctx) = fixture();

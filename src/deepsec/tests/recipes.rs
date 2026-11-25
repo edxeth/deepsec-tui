@@ -144,8 +144,7 @@ fn paid_recipes_carry_careful_values() {
             // A bound on the first audit; a stopped setup continues the
             // same bounded setup (inferred: plan B "Continue a setup that
             // stopped"). The bound is the phase: a spend cap alone never
-            // stops a Pi model that reports no cost (guide, mistake 10;
-            // review round 2 F17).
+            // stops a Pi model that reports no cost (guide, mistake 10).
             CommandId::Init | CommandId::Setup => assert!(
                 get("through").is_some_and(|p| BEFORE_PROCESS.contains(&p)),
                 "{}: setup without a phase bound: {v:?}",

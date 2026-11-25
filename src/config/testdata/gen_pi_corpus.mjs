@@ -32,7 +32,7 @@ const models = [
   ['dup1', 'shared', null],
   ['dup2', 'shared', null],
   ['dup2', 'Shared-Two', null],
-  // A fuzzy tie decided by localeCompare on a non-ASCII letter (review F11).
+  // A fuzzy tie decided by localeCompare on a non-ASCII letter.
   ['p', 'model-z', null],
   ['p', 'model-é', null],
   ['q', 'model-Ä', null],

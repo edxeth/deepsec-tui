@@ -63,7 +63,7 @@ pub fn list_projects(ws: &Workspace) -> Result<ProjectList, WorkspaceError> {
                 let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
                 let project_json = entry.path().join("project.json");
                 // symlink_metadata: a dangling or hostile link still counts as
-                // present, and the reader decides (audit 3).
+                // present, and the reader decides.
                 if !is_dir || fs::symlink_metadata(&project_json).is_err() {
                     continue;
                 }
@@ -72,7 +72,7 @@ pub fn list_projects(ws: &Workspace) -> Result<ProjectList, WorkspaceError> {
                 summary.has_project_json = true;
                 // A folder name that is not a project id is listed (so
                 // the user sees it) but nothing is read through it, and it is
-                // never joined into a path; deepsec refuses such an id too (audit 3).
+                // never joined into a path; deepsec refuses such an id too.
                 if !is_valid_project_id(&dir_name) {
                     warnings.push(LoadWarning {
                         path: entry.path(),

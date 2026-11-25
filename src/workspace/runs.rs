@@ -47,7 +47,7 @@ pub fn list_runs(ws: &Workspace, project_id: &str) -> Result<RunList, WorkspaceE
             continue;
         };
         // A run id is used as --run-id and as a file name; one that
-        // does not have the run-id shape is never used (audit 3).
+        // does not have the run-id shape is never used.
         if !is_valid_run_id(stem) {
             list.warnings.push(LoadWarning {
                 path: entry.path(),
@@ -174,8 +174,8 @@ fn read_run(
     Some(run)
 }
 
-/// What the file records hold for one run (Past runs, item 2 of the stop
-/// run of 2026-11-25): deepsec writes a run's totals only at its end, so a
+/// What the file records hold for one run (Past runs; stop run of
+/// 2026-11-25): deepsec writes a run's totals only at its end, so a
 /// run that ended early or was killed has none, while the batches it
 /// finished are in the file records. The cost leaves out a batch lost at
 /// the stop: deepsec records nothing for it.

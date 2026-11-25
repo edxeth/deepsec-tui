@@ -184,7 +184,7 @@ fn ran(fx: &Fx, app: &mut App, o: Outcome) -> String {
     std::fs::read_to_string(fx.root.join("bin/log")).unwrap()
 }
 
-// The filter narrows models; enter never picks a hidden model (review F14 / code map D11).
+// The filter narrows models; enter never picks a hidden model.
 #[test]
 fn filter_narrows_models_and_enter_never_picks_hidden() {
     let Some((fx, ctx)) = fixture_or_skip("filter_narrows_models_and_enter_never_picks_hidden")
@@ -213,7 +213,7 @@ fn filter_narrows_models_and_enter_never_picks_hidden() {
     assert!(log.contains("[--model] [beta/b1]"), "{log}");
 }
 
-// deepsec default plus supported levels, no 'off', cursor on the Pi default by value (review F3 / code map D12).
+// deepsec default plus supported levels, no 'off', cursor on the Pi default by value.
 #[test]
 fn thinking_offers_real_levels_and_starts_on_pi_default() {
     let Some((fx, ctx)) = fixture_or_skip("thinking_offers_real_levels_and_starts_on_pi_default")
@@ -235,7 +235,7 @@ fn thinking_offers_real_levels_and_starts_on_pi_default() {
     assert!(log.contains("[--thinking-level] [high]"), "{log}");
 }
 
-// esc in export settings goes back to Home (code map D1 / baseline D6 / interface F2).
+// esc in export settings goes back to Home.
 #[test]
 fn export_esc_returns_home() {
     let Some((_fx, ctx)) = fixture_or_skip("export_esc_returns_home") else {
@@ -252,7 +252,7 @@ fn export_esc_returns_home() {
     assert!(app.note().unwrap().text.contains("first screen"));
 }
 
-// Help opens on Home, keys do not leak, esc closes it (code map D6, D13 / interface F3).
+// Help opens on Home, keys do not leak, esc closes it.
 #[test]
 fn help_opens_on_home_and_does_not_leak() {
     let Some((_fx, ctx)) = fixture_or_skip("help_opens_on_home_and_does_not_leak") else {
@@ -271,7 +271,7 @@ fn help_opens_on_home_and_does_not_leak() {
     assert!(!app.help_open());
 }
 
-// Value keys on the button row never panic (review F6).
+// Value keys on the button row never panic.
 #[test]
 fn keys_on_button_row_do_not_panic() {
     let Some((_fx, ctx)) = fixture_or_skip("keys_on_button_row_do_not_panic") else {
@@ -293,7 +293,7 @@ fn keys_on_button_row_do_not_panic() {
     assert_eq!(app.titles(), vec!["Home", "Settings"]);
 }
 
-// Too small shows its screen and ignores action keys (review F18 / baseline D8).
+// Too small shows its screen and ignores action keys.
 #[test]
 fn too_small_blocks_action_keys() {
     let Some((_fx, ctx)) = fixture_or_skip("too_small_blocks_action_keys") else {
@@ -351,7 +351,7 @@ fn frame_layout_at_sizes() {
     assert!(line.contains("Value very-long-folder-name/"), "{line}");
 }
 
-// In script mode the steps depend on the command, not on the format (review F16 / baseline D10).
+// In script mode the steps depend on the command, not on the format.
 #[test]
 fn script_steps_do_not_depend_on_format() {
     for format in [Format::Json, Format::Human, Format::Deepsec] {
@@ -367,7 +367,7 @@ fn script_steps_do_not_depend_on_format() {
     }
 }
 
-// An invalid value shows an error and r does not leave the form (review F1, form).
+// An invalid value shows an error and r does not leave the form.
 #[test]
 fn invalid_value_blocks_review() {
     let Some((_fx, ctx)) = fixture_or_skip("invalid_value_blocks_review") else {
@@ -546,7 +546,7 @@ fn run_fake(fx: &Fx, plan: &super::launch::LaunchPlan) -> String {
 }
 
 // Setup runs in the workspace found from the repo root, the agent dir reaches the
-// child, relative paths resolve against the start folder, argv is never split (review F8, F9, F2).
+// child, relative paths resolve against the start folder, argv is never split.
 #[test]
 fn launch_reaches_child_with_cwd_agent_dir_and_paths() {
     let Some((fx, ctx)) = fixture_or_skip("launch_reaches_child_with_cwd_agent_dir_and_paths")
@@ -598,7 +598,7 @@ fn launch_reaches_child_with_cwd_agent_dir_and_paths() {
 
 // A hand-over returns to Home with the true result; a
 // signal death is never success. Only init and setup hand over, so the signal case uses setup,
-// not export, which runs in the live run view (review F7 / code map D10 / DESIGN.md §8.1).
+// not export, which runs in the live run view (DESIGN.md §8.1).
 #[test]
 fn after_handoff_exit_codes() {
     let Some((_fx, ctx)) = fixture_or_skip("after_handoff_exit_codes") else {
@@ -654,7 +654,7 @@ fn after_handoff_exit_codes() {
     );
 }
 
-// Process-control seam (validation D5): init and setup exit 2 when they need input
+// Process-control seam: init and setup exit 2 when they need input
 // and 3 at a cost or time limit (setupErrorExitCode, cli.mjs 74603); the hand-over
 // result says so instead of the generic exit-code sentence.
 #[test]
@@ -695,7 +695,7 @@ fn handover_words_setup_exits_2_and_3() {
     assert!(four.contains("stopped with exit code 4"), "{four}");
 }
 
-// A missing Pi config blocks only model commands; a missing workspace does not block init (review F10, app).
+// A missing Pi config blocks only model commands; a missing workspace does not block init.
 #[test]
 fn missing_pi_or_workspace_blocks_only_what_needs_it() {
     let Some((_fx, mut ctx)) = fixture_or_skip("missing_pi_or_workspace_blocks_only_what_needs_it")
@@ -2022,7 +2022,7 @@ fn review_last_cost_comes_from_the_newest_run_with_a_cost() {
     );
 }
 
-// Item 3 (real run records of 2026-11-25): the newest process run was
+// Real run records of 2026-11-25: the newest process run was
 // killed and recorded no cost, the one before cost $0.0035; a recorded 0 is
 // skipped too. The line names that run's start and draws $0.0035, not $0.00.
 #[test]
@@ -2136,7 +2136,7 @@ fn review_paths_break_after_a_slash() {
 
 // The run lock of a resume is held while the run view's child
 // runs (a second launch of the run is refused) and dropped once the child
-// has exited (review F7).
+// has exited.
 #[test]
 fn resume_lock_lives_as_long_as_the_child() {
     let Some((fx, ctx)) = fixture_or_skip("resume_lock_lives_as_long_as_the_child") else {
@@ -2200,7 +2200,7 @@ fn a_resume_waits_for_a_live_process_whose_record_says_error() {
 
 // A resume whose child cannot start (the program's interpreter is
 // missing, so the spawn fails after the lock was taken) releases the run lock
-// at once: the Review comes back and the run can be launched again (review F7).
+// at once: the Review comes back and the run can be launched again.
 #[test]
 fn resume_lock_goes_when_the_child_never_starts() {
     let Some((fx, ctx)) = fixture_or_skip("resume_lock_goes_when_the_child_never_starts") else {
@@ -2232,7 +2232,7 @@ fn resume_lock_goes_when_the_child_never_starts() {
 
 // A lock held for a hand-over is released by after_handoff, when
 // the child has exited and when it could not start. Only init and setup hand
-// over today and neither resumes, so the lock is placed directly here (review F7).
+// over today and neither resumes, so the lock is placed directly here.
 #[test]
 fn handover_lock_goes_when_the_child_has_ended_or_never_started() {
     let Some((fx, ctx)) =
@@ -2266,7 +2266,7 @@ fn handover_lock_goes_when_the_child_has_ended_or_never_started() {
 
 // The git facts confirmed on the enrich Review are read again at
 // the launch; a push URL changed after the review refuses it and nothing
-// starts. A draft that never passed the Review is refused too (review F3).
+// starts. A draft that never passed the Review is refused too.
 #[test]
 fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     let Some((fx, ctx)) =

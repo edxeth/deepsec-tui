@@ -3,7 +3,7 @@
 //! -A`, `git commit`, `git pull --rebase origin <branch>` and `git push
 //! origin HEAD:<branch>`. The Review reads these facts and shows them
 //! (DESIGN.md §7, §8.6); the launch reads them again and
-//! refuses when anything differs from what the user confirmed (F3).
+//! refuses when anything differs from what the user confirmed.
 //!
 //! What cannot be guaranteed after the launch: deepsec pushes only when
 //! enrich has finished, minutes later, from its own process. Between the
@@ -28,7 +28,7 @@ pub struct GitFacts {
     /// such as pushInsteadOf applied by git). Shown without credentials.
     pub push_urls: Vec<String>,
     /// Settings that are set but do not change this push, one plain line
-    /// each, for the git block (F14).
+    /// each, for the git block.
     pub notes: Vec<String>,
     /// A digest of every effective setting with its value (`git config
     /// -z --list`, all scopes, includes followed): a value changed under
@@ -479,9 +479,9 @@ pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, S
 
 /// Read what git will do when deepsec runs `git add -A`, `commit`,
 /// `pull` and `push origin` in data: refused unless data is the top of
-/// its own work tree (else `git add -A` stages the whole outer work tree,
-/// review F2), the workspace .env files leave git's environment alone, and
-/// no setting widens the push (F14); then the push URLs of origin (F3).
+/// its own work tree (else `git add -A` stages the whole outer work tree),
+/// the workspace .env files leave git's environment alone, and
+/// no setting widens the push; then the push URLs of origin.
 pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
     let shown = clean_line(&tilde(data), ascii);
     if let Some((file, key)) = env_file_additions(ws_dir)
@@ -842,7 +842,7 @@ mod tests {
         assert!(e.contains("gone since the review"), "{e}");
     }
 
-    // Requirement (Astra F19): the hooks folder is the exact path git
+    // Requirement: the hooks folder is the exact path git
     // prints (raw bytes, one line end removed): a name ending in CR or one
     // that is not UTF-8 is listed there (the hooks are never run); a
     // hooks path that is not a folder (core.hooksPath=/dev/null) holds
@@ -882,7 +882,7 @@ mod tests {
         );
     }
 
-    // Requirement (Astra F20): signing as git reads it (a commit.gpgSign
+    // Requirement: signing as git reads it (a commit.gpgSign
     // without a value is on; push.gpgSign may be if-asked), and a value
     // changed under an unchanged key since the review refuses the launch.
     #[test]

@@ -382,7 +382,7 @@ fn describe_run(r: &RunRecord) -> String {
     // is measured from the record's createdAt, which life_of uses for a run
     // that holds no files (deepsec stamps a run's locks once, at its start,
     // cli.mjs 72801-72827): "not known" after the hour, as in Past runs,
-    // never "running" for ever (Opus final review F25).
+    // never "running" for ever.
     let no_locks = workspace::FileSummary::default();
     let state = crate::advice::RunState::of(r.phase.as_ref(), || {
         crate::app::guidance::life_of(r, Some(&no_locks), crate::app::guidance::now_secs())
@@ -1139,7 +1139,7 @@ mod tests {
         assert!(killed.contains(", killed"), "{killed}");
     }
 
-    // Opus final review F25: a run recorded as running on another machine is "running" within
+    // A run recorded as running on another machine is "running" within
     // deepsec's hour and "not known" after it, the words of Past runs; the picker reads no file
     // records, so the hour is measured from the record's createdAt (deepsec stamps a run's file
     // locks once, when it starts).

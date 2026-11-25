@@ -63,7 +63,7 @@ pub enum RunMode {
 }
 
 /// Where a monitored child's stdout is copied, byte for byte and in order,
-/// besides becoming log lines (review F5: stdout belongs to deepsec).
+/// besides becoming log lines (stdout belongs to deepsec).
 #[derive(Debug, Clone)]
 pub struct StdoutCopy(Arc<File>);
 
@@ -191,7 +191,7 @@ impl RunPlan {
     ///
     /// The child gets the inherited stdin, stdout and stderr and leads its
     /// own process group, which becomes the foreground group of the
-    /// controlling terminal while it runs (review F10): a Ctrl-C or Ctrl-Z
+    /// controlling terminal while it runs: a Ctrl-C or Ctrl-Z
     /// at the keyboard reaches the child's tree and not the app, and the app
     /// takes the terminal back once the child ended. Without a controlling
     /// terminal the child still leads its own group.
@@ -294,7 +294,7 @@ impl RunPlan {
         let (tx, rx) = mpsc::channel::<RunEvent>();
 
         // The copy to the app's stdout has its own thread, so a
-        // slow or failing copy never stops the pipes from being read (review F5).
+        // slow or failing copy never stops the pipes from being read.
         let queue = match self.stdout_copy.clone() {
             Some(copy) => {
                 let (qtx, qrx) = mpsc::sync_channel::<Vec<u8>>(COPY_QUEUE_CHUNKS);
@@ -408,7 +408,7 @@ pub struct RunControl {
 
 /// The child's state, shared by the waiter and every [RunControl].
 ///
-/// Why the leader stays unreaped (Astra post-run review F16): the group id
+/// Why the leader stays unreaped: the group id
 /// is the leader's pid, and a pid number stays taken while its process
 /// exists, also as a zombie. So while the leader is unreaped, a signal to
 /// the group reaches this group (or nobody), never a group that reused the
@@ -692,7 +692,7 @@ impl RunControl {
 }
 
 /// The child gets `sig` when this process dies, also by SIGKILL, which
-/// runs no handler and no destructor (validation D6). Every orderly exit of
+/// runs no handler and no destructor. Every orderly exit of
 /// the app ends the child itself (the run view's stop, src/tui.rs), so this
 /// is the case of an app killed with SIGKILL only.
 ///
@@ -881,7 +881,7 @@ impl Pipe {
 /// writes came first when both happened between two polls, so that order
 /// is as close to the child's as two pipes allow. Keeps reading after the
 /// consumer is gone so the child never blocks on a full pipe, except on
-/// stdout while the copier's queue is full (review F5: back-pressure on
+/// stdout while the copier's queue is full (back-pressure on
 /// stdout only; stderr keeps draining).
 fn read_pipes(
     stdout: io::PipeReader,

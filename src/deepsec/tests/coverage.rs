@@ -70,7 +70,7 @@ pub(super) fn deepsec_on_path() -> bool {
 }
 
 /// Whether program runs: `<program> --help`, the only real deepsec
-/// invocation these tests may make (review F13).
+/// invocation these tests may make.
 fn probe(program: &std::ffi::OsStr) -> bool {
     Command::new(program)
         .arg("--help")
@@ -78,7 +78,7 @@ fn probe(program: &std::ffi::OsStr) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-// The availability probe passes only --help to the program (review F13).
+// The availability probe passes only --help to the program.
 #[cfg(unix)]
 #[test]
 fn availability_probe_only_asks_for_help() {

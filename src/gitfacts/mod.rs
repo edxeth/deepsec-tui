@@ -1152,7 +1152,7 @@ impl Run<'_> {
         same(upstream, self.upstream_ref(head)) && same(default, self.default_ref())
     }
 
-    /// Whether any remote is configured (a \`remote.<name>.*\` key in any
+    /// Whether any remote is configured (a `remote.<name>.*` key in any
     /// scope; key names only, no URL is read).
     fn has_remote(&self) -> Result<bool, GitError> {
         let args: Vec<&OsStr> = ["config", "-z", "--name-only", "--get-regexp", r"^remote\."]

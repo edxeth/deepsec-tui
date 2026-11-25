@@ -58,7 +58,7 @@ pub fn discover(start: &Path) -> Result<Workspace, WorkspaceError> {
 /// 2. its `.deepsec/` child when that holds a config file or a `data/`
 ///    directory (a repository's workspace, which deepsec's own search
 ///    misses). So a sub-folder of a repository finds the repository's
-///    `.deepsec` (validation D8).
+///    `.deepsec`.
 ///
 /// deepsec reads `DEEPSEC_DATA_ROOT || "data"` relative to its working
 /// directory; an empty value counts as unset, as in JavaScript.
@@ -132,7 +132,7 @@ mod tests {
     use super::*;
 
     // From a sub-folder of a repository (repo/src/app) the
-    // repository's .deepsec is found, also when it has data but no config (validation D8).
+    // repository's .deepsec is found, also when it has data but no config.
     #[test]
     fn a_sub_folder_finds_the_repository_dot_deepsec() {
         let tmp = tempfile::TempDir::new().unwrap();

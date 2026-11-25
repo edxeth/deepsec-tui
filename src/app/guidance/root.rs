@@ -86,7 +86,7 @@ pub fn list_root(ws: &Workspace, project: &str) -> Result<PathBuf, String> {
 /// (the folder deepsec reads and the git sets are made against), else the
 /// folder the project summary names (`summary_root`, project.json's
 /// rootPath), so that trust and the git facts can say why that one is not
-/// used (review round 2, Astra F2: Home, its project picker and
+/// used (Home, its project picker and
 /// [Request::new] all ask this one function).
 pub fn request_root(
     ws: &Workspace,

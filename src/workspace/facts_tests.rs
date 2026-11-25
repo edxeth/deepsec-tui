@@ -564,7 +564,7 @@ fn version(content: &[u8], status: &str, review_at: Option<&str>) -> RecordVersi
 }
 
 // "not reviewed in its current version" from the record's
-// hash, status and times (review F1: a scan never resets analyzed).
+// hash, status and times (a scan never resets analyzed).
 #[test]
 fn reviewed_in_current_version_cases() {
     let (tmp, _ws) = workspace();
@@ -689,7 +689,7 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
     assert!(got.refused[0].1.contains("larger than"), "{got:?}");
 }
 
-// Requirement (Astra F22): names that need no reading (refused, skipped by
+// Requirement: names that need no reading (refused, skipped by
 // deepsec) take no place in the check window, so a real source sorting
 // after them is still checked.
 #[test]
@@ -762,7 +762,7 @@ fn check_paths_counts_and_caps() {
     // The window is taken in byte order of the names (every file here was
     // written after its review time, so none looks reviewed): changed.ts
     // and deleted.ts fit; notes.md, which deepsec skips, takes no place in
-    // it (Astra F22) and is counted as skipped.
+    // it and is counted as skipped.
     let got = check_paths(&ws, "demo", &root, &paths, few);
     assert_eq!(
         (
@@ -821,7 +821,7 @@ proptest! {
     }
 }
 
-// Review round 2 F16 (c): a set larger than the content check's window. Each run reviews the first
+// A set larger than the content check's window. Each run reviews the first
 // files the cut takes (here 2, as a check takes 50); the window (here 4 files) must reach the
 // files past it on later runs, so repeated runs review the whole set. With the window always
 // taking the same first files, the run after the second finds nothing to do while 8 files were

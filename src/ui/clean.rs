@@ -70,7 +70,7 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Invisible format characters (audit 4): zero-width space and joiners, LRM
+/// Invisible format characters: zero-width space and joiners, LRM
 /// and RLM, the Arabic letter mark, word joiner and invisible operators, BOM,
 /// soft hyphen, Mongolian vowel separator, interlinear annotation marks, tag
 /// characters, and the line and paragraph separators. Dropped silently,
@@ -314,7 +314,7 @@ mod tests {
     }
 
     // An unterminated CSI ends at a newline; the newline and the next line
-    // stay (audit, informational).
+    // stay.
     #[test]
     fn unterminated_csi_keeps_the_next_line() {
         assert_eq!(
@@ -328,7 +328,7 @@ mod tests {
     }
 
     // Invisible format characters (zero-width, BOM, soft hyphen, word
-    // joiner, tags, line separators) are dropped like bidi controls (audit 4).
+    // joiner, tags, line separators) are dropped like bidi controls.
     #[test]
     fn invisible_format_characters_are_dropped() {
         assert_eq!(
@@ -343,7 +343,7 @@ mod tests {
 
     // Marks that overlay or enclose (strike-through, circle) and wide
     // blank fillers can disguise a path or a severity: they show as a mark.
-    // Ordinary accents stay, at most two on one letter (audit 4).
+    // Ordinary accents stay, at most two on one letter.
     #[test]
     fn spoofing_marks_and_fillers_are_marked() {
         assert_eq!(clean("HIGH\u{0338}", false).as_str(), "HIGH\u{FFFD}");

@@ -127,8 +127,8 @@ impl LineInput {
         }
     }
 
-    /// Like [Self::view], but of the cleaned text (DESIGN.md §6 Clean text;
-    /// closure review F19): typed or pasted control characters, escape
+    /// Like [Self::view], but of the cleaned text (DESIGN.md §6 Clean text):
+    /// typed or pasted control characters, escape
     /// sequences and overlay marks are drawn as clean_line draws them, while
     /// the input keeps the typed bytes. The cursor column is counted in the
     /// cleaned text, so it sits after what was typed before it.
@@ -155,8 +155,7 @@ impl LineInput {
     }
 
     /// The part of the text to show in cells columns and the cursor column
-    /// inside it. Long text scrolls so the cursor is always visible
-    /// (baseline D12).
+    /// inside it. Long text scrolls so the cursor is always visible.
     pub fn view(&self, cells: usize) -> (String, usize) {
         let cells = cells.max(1);
         let before = &self.text[..self.cursor];
@@ -208,7 +207,7 @@ mod tests {
     }
 
     // The shown slice is clean (no control character, escape text or overlay
-    // mark), the typed bytes stay, and the cursor column counts the cleaned cells before it (closure review F19).
+    // mark), the typed bytes stay, and the cursor column counts the cleaned cells before it.
     #[test]
     fn clean_view_keeps_bytes_and_places_the_cursor() {
         let raw = "a\u{1b}[31mb\u{20DD}c\td";
@@ -236,7 +235,7 @@ mod tests {
         );
     }
 
-    // While typing a long value, the end of the text and the cursor stay visible (baseline D12).
+    // While typing a long value, the end of the text and the cursor stay visible.
     #[test]
     fn long_text_keeps_cursor_visible() {
         let i = LineInput::new("abcdefghijklmnopqrstuvwxyz");
