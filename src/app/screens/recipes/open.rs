@@ -166,7 +166,7 @@ pub fn check_files(
         return Err(blocked(
             "list incomplete",
             format!(
-                "Git listed only part of these files ({} more), so this check cannot know them all. Choose the files in the settings of process instead.",
+                "Git listed only part of these files ({} more), so this check cannot know them all. Narrow it, for example with a process run and a path filter on one folder.",
                 set.more
             ),
         ));

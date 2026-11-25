@@ -143,11 +143,12 @@ fn paid_recipes_carry_careful_values() {
         match r.command {
             // A bound on the first audit; a stopped setup continues the
             // same bounded setup (inferred: plan B "Continue a setup that
-            // stopped").
+            // stopped"). The bound is the phase: a spend cap alone never
+            // stops a Pi model that reports no cost (guide, mistake 10;
+            // review round 2 F17).
             CommandId::Init | CommandId::Setup => assert!(
-                get("through").is_some_and(|p| BEFORE_PROCESS.contains(&p))
-                    || get("max-cost-usd").is_some(),
-                "{}: setup without a bound: {v:?}",
+                get("through").is_some_and(|p| BEFORE_PROCESS.contains(&p)),
+                "{}: setup without a phase bound: {v:?}",
                 r.id
             ),
             // A change check (a file list, direct mode): deepsec ignores

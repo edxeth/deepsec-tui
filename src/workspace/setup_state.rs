@@ -6,7 +6,8 @@
 //! `failPhase`): `version` (1), `projectId`, `phases` (phase name ->
 //! `{status: running|complete|error, startedAt, completedAt?}`),
 //! `currentPhase` (set while a phase runs, cleared when it ends),
-//! `lastError` (`{phase, code, message, at}`), `processRunId`. deepsec
+//! `lastError` (`{phase, code, message, at}`), `processRunId`,
+//! `baselineScanRunId`, `finalScanRunId`. deepsec
 //! ignores a file whose `version` is not 1, whose `projectId` differs or
 //! that has no `phases` object (`readSetupState`) and then starts setup from
 //! the beginning; this reader reports such a file as unreadable, not as
@@ -48,6 +49,10 @@ pub struct SetupState {
     pub current_phase: Option<SetupPhase>,
     pub last_error: Option<SetupError>,
     pub process_run_id: Option<String>,
+    /// `baselineScanRunId` and `finalScanRunId`: the scans setup ran
+    /// itself, written once each scan finished (cli.mjs 77078, 77183).
+    pub baseline_scan_run_id: Option<String>,
+    pub final_scan_run_id: Option<String>,
     pub updated_at: Option<String>,
 }
 
@@ -244,6 +249,8 @@ pub fn read_setup_state(
         .string("currentPhase", false)
         .map(|p| SetupPhase::parse(&p));
     state.process_run_id = f.string("processRunId", false);
+    state.baseline_scan_run_id = f.string("baselineScanRunId", false);
+    state.final_scan_run_id = f.string("finalScanRunId", false);
     state.updated_at = f.string("updatedAt", false);
     if let Some(err) = f.object("lastError", false) {
         let text = |k: &str| err.get(k).and_then(Value::as_str).map(str::to_string);

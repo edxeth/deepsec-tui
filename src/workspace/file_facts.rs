@@ -703,6 +703,16 @@ pub fn check_paths(
 
 /// [`check_paths`] with the records' versions already read
 /// ([`FileSummary::versions`]); `None` reads each record.
+///
+/// The window (`limits`) is taken in a stable order that lets repeated
+/// runs work through a set larger than it (review round 2 F16 c): first the
+/// files that may need a review, then those that look reviewed (the record
+/// says analyzed, its review is not older than its scan, and the file was
+/// not modified after that review); each group in byte order of the
+/// names, the order of the 50-file cut. A file a run reviewed moves to the
+/// second group, so the files past the window come into it on later runs.
+/// The order only decides which files fit; every file in the window is
+/// still judged by its content.
 pub fn check_paths_in(
     ws: &Workspace,
     project_id: &str,
@@ -712,13 +722,39 @@ pub fn check_paths_in(
     versions: Option<&BTreeMap<String, Result<RecordVersion, String>>>,
 ) -> ReviewCounts {
     let mut out = ReviewCounts::default();
-    let mut seen = std::collections::BTreeSet::new();
+    let unique: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut read_versions = BTreeMap::new();
+    let versions = match versions {
+        Some(v) => v,
+        None => {
+            for p in &unique {
+                let Ok(rel) = checked_relative(p) else {
+                    continue;
+                };
+                match read_record_version(ws, project_id, p) {
+                    Ok(Some(v)) => {
+                        read_versions.insert(rel, Ok(v));
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        read_versions.insert(rel, Err(e));
+                    }
+                }
+            }
+            &read_versions
+        }
+    };
+    let mut ordered: Vec<(bool, &str)> = unique
+        .into_iter()
+        .map(|p| (looks_reviewed(project_root, p, versions), p))
+        .collect();
+    // bool false (may need a review) first; then byte order (BTreeSet
+    // order of str is byte order).
+    ordered.sort();
     let mut bytes_used = 0u64;
     let mut checked = 0usize;
-    for path in paths {
-        if !seen.insert(path.as_str()) {
-            continue;
-        }
+    for (_, path) in ordered {
+        let path = &path.to_string();
         out.total += 1;
         if checked >= limits.max_files {
             out.over_limit += 1;
@@ -727,12 +763,9 @@ pub fn check_paths_in(
             continue;
         }
         checked += 1;
-        let looked_up = match versions {
-            Some(v) => match checked_relative(path) {
-                Ok(rel) => v.get(&rel).cloned().transpose(),
-                Err(why) => Err(why),
-            },
-            None => read_record_version(ws, project_id, path),
+        let looked_up = match checked_relative(path) {
+            Ok(rel) => versions.get(&rel).cloned().transpose(),
+            Err(why) => Err(why),
         };
         let record = match looked_up {
             Ok(r) => r,
@@ -767,6 +800,37 @@ pub fn check_paths_in(
         }
     }
     out
+}
+
+/// Whether the record says the file was reviewed and the file was not
+/// modified after that review: such a file most likely needs nothing and
+/// goes to the end of the window ([check_paths_in]). Never a verdict.
+fn looks_reviewed(
+    project_root: &Path,
+    path: &str,
+    versions: &BTreeMap<String, Result<RecordVersion, String>>,
+) -> bool {
+    let Ok(rel) = checked_relative(path) else {
+        return false;
+    };
+    let Some(Ok(v)) = versions.get(&rel) else {
+        return false;
+    };
+    let (Some(scanned), Some(reviewed)) = (&v.last_scanned_at, &v.last_review_at) else {
+        return false;
+    };
+    if v.status != Some(FileStatus::Analyzed) || reviewed.as_str() < scanned.as_str() {
+        return false;
+    }
+    let Some(at) = crate::ui::time::parse_iso(reviewed) else {
+        return false;
+    };
+    let modified = std::fs::symlink_metadata(project_root.join(&rel))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    modified.is_some_and(|m| m <= at)
 }
 
 /// Size of the regular file, without following links (`None` when it

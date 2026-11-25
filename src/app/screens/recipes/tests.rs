@@ -20,6 +20,7 @@ use crate::advice::{Advice, Rerun};
 use crate::app::App;
 use crate::app::ctx::PiState;
 use crate::app::draft::Draft;
+use crate::app::guidance::Request;
 use crate::app::guidance::{FileSets, GitHints, SetList, gather};
 use crate::app::screen::{Note, NoteKind};
 use crate::app::screens::form::FormScreen;

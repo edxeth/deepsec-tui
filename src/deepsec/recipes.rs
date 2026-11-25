@@ -451,7 +451,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::RERUN_REVALIDATE,
         name: "Finish a re-check that stopped",
-        when: "A re-check of findings stopped early. A new one takes the high and critical findings not checked yet.",
+        when: "A re-check of findings stopped early. deepsec does not record its severity, force setting or filter, so a new one takes the high and critical findings not checked yet; change them if the stopped one checked more.",
         command: CommandId::Revalidate,
         values: &[("min-severity", "HIGH")],
         file_list: None,

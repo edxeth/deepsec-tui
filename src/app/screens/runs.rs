@@ -55,10 +55,10 @@ enum State {
     Unfinished,
     /// Recorded as running on another host (cleaned host name).
     Elsewhere(String),
-    /// Recorded as running on another host, but quiet there as long as
-    /// deepsec waits before it takes its files back
-    /// (guidance::life_of): unfinished (cleaned host name).
-    Quiet(String),
+    /// Recorded as running on another host and past deepsec's hour
+    /// (guidance::life_of): deepsec lets a new run take its files back, but
+    /// whether it still runs there is not known (cleaned host name).
+    ElsewhereOld(String),
     /// A phase deepsec-tui does not know, or none (cleaned text).
     Unknown(String),
 }
@@ -190,7 +190,7 @@ impl RunsScreen {
             _ => {}
         }
         // The process may have started or ended since the list was read.
-        if !matches!(row.state, State::Failed | State::Quiet(_)) {
+        if !matches!(row.state, State::Failed | State::ElsewhereOld(_)) {
             match run_life(row.pid, row.hostname.as_deref()) {
                 RunLife::Alive => {
                     return Action::warn(
@@ -213,10 +213,23 @@ impl RunsScreen {
             raw_model: row.raw_model.clone(),
             model: row.model.clone(),
             thinking: row.thinking.clone(),
+            // deepsec records neither the severity, the force setting nor
+            // the filter of a re-check.
+            settings: None,
         };
         self.rerun.open(offer, &project, &prev, ctx)
     }
 }
+
+/// What made a stopped re-check that run (review round 2 F15): its
+/// severity floor, whether it re-checked findings that have a verdict
+/// (`--force`; without it deepsec skips them, cli.mjs 73127) and its path
+/// filter. A re-run keeps them when the stopped run's settings are known.
+const RECHECK_KEEPS: [&str; 3] = ["min-severity", "force", "filter"];
+
+/// What the note says when a re-check whose settings deepsec did not
+/// record is run again.
+const RECHECK_NOT_KEPT: &str = "deepsec does not record the severity, the force setting or the path filter of a re-check, so this one re-checks HIGH and up that have no verdict yet. Change the settings if the stopped one checked more.";
 
 /// What the note says when a change check is run again.
 const LIST_NOT_KEPT: &str =
@@ -231,6 +244,9 @@ pub(crate) struct Previous {
     pub model: Option<String>,
     /// The thinking level, as deepsec names it.
     pub thinking: Option<String>,
+    /// The stopped run's settings, when they are known (the run view);
+    /// `None` from a run record, which does not hold them.
+    pub settings: Option<crate::deepsec::Values>,
 }
 
 /// Opens the new run of an [Offer]: Past runs and the run view use it, so
@@ -242,7 +258,7 @@ pub(crate) struct Rerunner {
     /// A change check asked for while git is read again: the recipe id,
     /// and the generation of the guidance request.
     pending: Option<(&'static str, u64)>,
-    generation: u64,
+    gather: guidance::Gather,
 }
 
 impl Rerunner {
@@ -258,20 +274,35 @@ impl Rerunner {
         let project = project.to_string();
         match offer {
             Offer::Rerun(id) => match rerun_draft(id, &project) {
+                Ok(mut d) if d.command == CommandId::Revalidate => match &prev.settings {
+                    Some(stopped) => {
+                        for k in RECHECK_KEEPS {
+                            match stopped.get(k) {
+                                Some(v) => d.values.insert(k.to_string(), v.clone()),
+                                None => d.values.remove(k),
+                            };
+                        }
+                        open_draft(d, prev, ctx, true)
+                    }
+                    None => Action::Batch(vec![
+                        open_draft(d, prev, ctx, true),
+                        Action::note(RECHECK_NOT_KEPT),
+                    ]),
+                },
                 Ok(d) => open_draft(d, prev, ctx, true),
                 Err(e) => Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
             },
             Offer::Check(Rerun::Recipe(id)) => {
                 // The list is made again now: read the facts (and git, for
                 // a trusted code folder) first; on_message opens the check.
-                self.generation += 1;
-                self.pending = Some((id, self.generation));
+                let req = self.gather.next(ctx);
+                self.pending = Some((id, self.gather.generation()));
                 Action::Batch(vec![
                     Action::note(format!(
                         "{LIST_NOT_KEPT} Reading the changed files{}",
                         ctx.theme.g.ellipsis
                     )),
-                    guidance::job(guidance::Request::new(ctx, self.generation)),
+                    guidance::job(req),
                 ])
             }
             Offer::Check(Rerun::Diff(r)) => {
@@ -346,7 +377,7 @@ fn offer(r: &RunRow) -> Offer {
     match &r.state {
         State::Running | State::Elsewhere(_) => return Offer::Live,
         State::Done => return Offer::Nothing,
-        State::Failed | State::Unfinished | State::Quiet(_) => {}
+        State::Failed | State::Unfinished | State::ElsewhereOld(_) => {}
         State::Unknown(_) => return Offer::Other,
     }
     stopped_offer(
@@ -533,7 +564,7 @@ fn state_word(s: &State) -> &str {
         State::Done => "done",
         State::Failed => "failed",
         State::Running | State::Elsewhere(_) => "running",
-        State::Unfinished | State::Quiet(_) => "unfinished",
+        State::Unfinished | State::ElsewhereOld(_) => "unfinished",
         State::Unknown(p) => p,
     }
 }
@@ -543,7 +574,7 @@ fn state_look(s: &State, t: &Theme) -> (&'static str, Style) {
         State::Done => (t.g.ok, t.ok()),
         State::Failed => (t.g.err, t.err()),
         State::Running | State::Elsewhere(_) => (t.g.running, t.fill()),
-        State::Unfinished | State::Quiet(_) => (t.g.unfinished, t.warn()),
+        State::Unfinished | State::ElsewhereOld(_) => (t.g.unfinished, t.warn()),
         State::Unknown(_) => ("?", t.text()),
     }
 }
@@ -623,7 +654,7 @@ fn to_row(
             Life::Alive => State::Running,
             Life::Dead => State::Unfinished,
             Life::Elsewhere => State::Elsewhere(host()),
-            Life::Quiet => State::Quiet(host()),
+            Life::ElsewhereOld => State::ElsewhereOld(host()),
         },
         Some(RunPhase::Other(p)) => State::Unknown(c(p)),
         None => State::Unknown("unknown".into()),
@@ -968,8 +999,8 @@ impl Screen for RunsScreen {
         let action = match &r.state {
             State::Running => Some("still running in another terminal".to_string()),
             State::Elsewhere(h) => Some(format!("running on {h}")),
-            State::Quiet(h) => Some(format!(
-                "started on {h}, quiet there for an hour; r runs it again"
+            State::ElsewhereOld(h) => Some(format!(
+                "recorded as running on {h}, which deepsec-tui cannot see; check it first, r runs it again here"
             )),
             _ if offers_run(&offer(r)) => Some("r runs it again".to_string()),
             _ => None,
@@ -1285,6 +1316,11 @@ mod tests {
         assert!(s.contains("deepsec revalidate"), "{s}");
         assert!(s.contains("--min-severity HIGH"), "{s}");
         assert!(!s.contains("--run-id"), "{s}");
+        // Review round 2 F15: deepsec records neither the severity, the
+        // force setting nor the filter of a re-check, so the narrower
+        // re-run is said, not silent.
+        let note = app.note().expect("a note on the re-run").text.clone();
+        assert!(note.contains("does not record"), "{note}");
         let (fx, ctx) = fixture();
         let (app, s) = opened(
             &fx,
@@ -1479,7 +1515,13 @@ mod tests {
                 assert!(s.contains("running on other-host.invalid"), "{s}");
                 assert_eq!(app.titles(), vec!["Past runs"]);
             } else {
-                assert!(s.contains("started on other-host.invalid, quiet"), "{s}");
+                assert!(
+                    s.contains(
+                        "recorded as running on other-host.invalid, which deepsec-tui cannot see"
+                    ),
+                    "{s}"
+                );
+                assert!(!s.contains("quiet"), "{s}");
                 assert_eq!(app.titles(), vec!["Past runs", "Review"]);
             }
         }

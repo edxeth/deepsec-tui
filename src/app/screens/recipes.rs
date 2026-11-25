@@ -41,7 +41,7 @@ pub use open::{Blocked, check_base, check_files, prepare};
 
 use super::models::smart_match;
 use crate::app::ctx::Ctx;
-use crate::app::guidance::{self, Guidance, Request, Update};
+use crate::app::guidance::{self, Guidance, Update};
 use crate::app::keys::{KeyId, apply_nav, nav};
 use crate::app::screen::{Action, Msg, Screen};
 use crate::deepsec::{self, Input, Recipe};
@@ -79,12 +79,11 @@ pub struct RecipesScreen {
     filter: String,
     typing: bool,
     page: usize,
-    generation: u64,
+    /// The guidance requests; the workspace facts carry the same
+    /// generation.
+    gather: guidance::Gather,
     guidance: Option<Guidance>,
     disk: Option<DiskFacts>,
-    /// The newest generation, shared with the guidance job so that a
-    /// superseded one stops early.
-    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl RecipesScreen {
@@ -95,20 +94,16 @@ impl RecipesScreen {
             filter: String::new(),
             typing: false,
             page: 10,
-            generation: 0,
+            gather: guidance::Gather::default(),
             guidance: None,
             disk: None,
-            latest: Default::default(),
         }
     }
 
     /// Read the facts again: the guidance and the workspace facts.
     fn refresh(&mut self, ctx: &Ctx) -> Action {
-        self.generation += 1;
-        let generation = self.generation;
-        self.latest
-            .store(generation, std::sync::atomic::Ordering::SeqCst);
-        let req = Request::new(ctx, generation).with_latest(self.latest.clone());
+        let req = self.gather.next(ctx);
+        let generation = self.gather.generation();
         let mut out = vec![guidance::job(req)];
         if let (Some(ws), Some(p)) = (ctx.workspace.clone(), ctx.project.clone()) {
             out.push(Action::spawn(move |r| {
@@ -319,7 +314,7 @@ impl Screen for RecipesScreen {
     fn on_message(&mut self, msg: Msg, _ctx: &Ctx) -> Action {
         let msg = match msg.downcast::<Update>() {
             Ok(u) => {
-                if u.generation == self.generation {
+                if self.gather.takes(&u) {
                     self.guidance = Some(u.guidance);
                 }
                 return Action::None;
@@ -327,7 +322,7 @@ impl Screen for RecipesScreen {
             Err(m) => m,
         };
         if let Ok(d) = msg.downcast::<DiskMsg>()
-            && d.0 == self.generation
+            && d.0 == self.gather.generation()
         {
             self.disk = Some(d.1);
         }

@@ -732,10 +732,13 @@ fn check_paths_counts_and_caps() {
         max_files: 2,
         ..CheckLimits::default()
     };
+    // The window is taken in byte order of the names (every file here was
+    // written after its review time, so none looks reviewed): changed.ts
+    // and deleted.ts fit.
     let got = check_paths(&ws, "demo", &root, &paths, few);
     assert_eq!(
         (got.reviewed, got.not_reviewed.len(), got.over_limit),
-        (1, 1, 3)
+        (0, 1, 3)
     );
     // Past a limit is "not checked", never offered as unknown.
     assert_eq!((got.unknown.len(), got.not_checked.len()), (0, 3));
@@ -745,8 +748,14 @@ fn check_paths_counts_and_caps() {
         ..CheckLimits::default()
     };
     let got = check_paths(&ws, "demo", &root, &paths, small);
-    // ok.ts (4 bytes) fits; changed.ts (3 more) would pass 5.
-    assert_eq!((got.reviewed, got.over_limit), (1, 1), "{got:?}");
+    // In byte order: changed.ts (3 bytes) fits, new.ts has no record to
+    // compare (nothing read); ok.ts (4 more) would pass 5.
+    assert_eq!((got.reviewed, got.over_limit), (0, 1), "{got:?}");
+    assert_eq!(
+        got.not_reviewed,
+        vec!["changed.ts".to_string(), "new.ts".to_string()],
+        "{got:?}"
+    );
     assert_eq!(got.not_checked.len(), 1, "{got:?}");
 }
 
@@ -777,4 +786,49 @@ proptest! {
         fs::write(root.join("text.ts"), &changed).unwrap();
         prop_assert_eq!(reviewed_in_current_version(root, "text.ts", Some(&rec)), Reviewed::Changed);
     }
+}
+
+// Review round 2 F16 (c): a set larger than the content check's window. Each run reviews the first
+// files the cut takes (here 2, as a check takes 50); the window (here 4 files) must reach the
+// files past it on later runs, so repeated runs review the whole set. With the window always
+// taking the same first files, the run after the second finds nothing to do while 8 files were
+// never checked.
+#[test]
+fn repeated_runs_work_through_a_set_larger_than_the_window() {
+    let (tmp, ws) = workspace();
+    let root = tmp.path().join("code");
+    let names: Vec<String> = (0..12).map(|i| format!("f{i:02}.ts")).collect();
+    for n in &names {
+        write(&root.join(n), n.as_bytes());
+    }
+    let window = CheckLimits {
+        max_files: 4,
+        ..CheckLimits::default()
+    };
+    let mut reviewed = std::collections::BTreeSet::new();
+    for _run in 0..6 {
+        let got = check_paths(&ws, "demo", &root, &names, window);
+        let mut cut = got.not_reviewed.clone();
+        cut.sort();
+        for n in cut.into_iter().take(2) {
+            // deepsec writes the review after the file was read; a time
+            // after the file's modification.
+            put(
+                &ws,
+                &file_record(
+                    &n,
+                    "analyzed",
+                    json!({
+                        "fileHash": deepsec_content_hash(n.as_bytes()),
+                        "lastScannedAt": SCANNED,
+                        "analysisHistory": [{"runId": "r", "investigatedAt": "2999-01-01T00:00:00.000Z", "agentType": "pi", "model": "m"}],
+                    }),
+                ),
+            );
+            reviewed.insert(n);
+        }
+    }
+    assert_eq!(reviewed.len(), 12, "reviewed after 6 runs: {reviewed:?}");
+    let got = check_paths(&ws, "demo", &root, &names, window);
+    assert!(got.not_reviewed.is_empty(), "{got:?}");
 }

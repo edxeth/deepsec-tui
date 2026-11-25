@@ -90,19 +90,30 @@ pub enum SetupFact {
 /// Facts from the run records.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunFacts {
-    /// Runs recorded as running whose process lives, or that run on another
-    /// machine (which cannot be checked) and are not quiet ([Life::Quiet]).
+    /// Runs recorded as running whose process lives, or that are recorded
+    /// on another machine (which cannot be checked) within deepsec's hour
+    /// ([Life::Elsewhere]).
     pub running: usize,
     /// The machine of a run counted in `running` that was started on
     /// another machine.
     pub running_elsewhere: Option<String>,
-    /// The machine of the interrupted run when it was started on another
-    /// machine and went quiet there ([Life::Quiet]).
-    pub interrupted_elsewhere: Option<String>,
+    /// The interrupted run is recorded as running on another machine and
+    /// is past deepsec's hour ([Life::ElsewhereOld]): whether it still runs
+    /// there is not known.
+    pub interrupted_elsewhere: Option<Elsewhere>,
     /// A full `scan` record exists.
     pub has_full_scan: bool,
     /// The newest run of a kind stopped before it finished.
     pub interrupted: Option<Interrupted>,
+}
+
+/// A run recorded as running on another machine: what the record says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// The machine's name (`hostname`).
+    pub host: String,
+    /// When the run started there (`createdAt`, as recorded).
+    pub started: Option<String>,
 }
 
 /// An unfinished run to run again.
@@ -138,14 +149,20 @@ pub enum Interrupted {
 pub enum Life {
     Alive,
     Dead,
-    /// Recorded on another machine; cannot be checked.
+    /// Recorded as running on another machine; cannot be checked. Its
+    /// files were taken less than an hour ago (or, holding none, its record
+    /// is younger than that): counted as running.
     Elsewhere,
-    /// Recorded as running on another machine, but quiet there for as long
-    /// as deepsec waits before it takes such a run's files back: every file
-    /// it locked was locked an hour ago or more (isReclaimableLock and
-    /// STALE_LOCK_MS, cli.mjs 72702-72718), or it locked none and its
-    /// record is that old. Treated as stopped.
-    Quiet,
+    /// Recorded as running on another machine, which cannot be checked,
+    /// and past deepsec's hour: its newest file stamp is an hour old or
+    /// more, or it holds none and its record is that old. deepsec stamps a
+    /// process run's files once, when it takes them (lockedAt, cli.mjs
+    /// 72801-72827), so this does not say the run went quiet or stopped;
+    /// it says that deepsec lets a new run take those files back
+    /// (isReclaimableLock, STALE_LOCK_MS, 72702-72718). revalidate and
+    /// triage take no file (73058-73150). Whether it still runs is not
+    /// known; the advice says so.
+    ElsewhereOld,
 }
 
 /// Git facts as plain numbers, built by the git reader. Every file set is
@@ -153,6 +170,10 @@ pub enum Life {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSummary {
     pub uncommitted: Fact<Uncommitted>,
+    /// The staged files on their own, read independently of the unstaged
+    /// and new files: when those cannot be listed, the staged ones still
+    /// get their line (review round 2, Astra F10).
+    pub staged: Fact<FileSet>,
     pub upstream: Upstream,
     pub branch: BranchVsDefault,
 }
@@ -163,6 +184,9 @@ pub struct GitSummary {
 pub struct FileSet {
     pub files: usize,
     pub review: Fact<ReviewTally>,
+    /// Git listed every file of the set. A check refuses a set git listed
+    /// only in part ([crate::app::guidance::SetList::complete]).
+    pub complete: bool,
 }
 
 /// The files of a set by what a check does with them. A check passes
@@ -276,6 +300,7 @@ pub const STEP_PROCESS_ERRORS: &str = "process-errors";
 pub const STEP_PROCESS_WAITING: &str = "process-waiting";
 pub const STEP_RECHECK_SERIOUS: &str = "recheck-serious";
 pub const STEP_CHECK_UNCOMMITTED: &str = "check-uncommitted";
+pub const STEP_CHECK_STAGED: &str = "check-staged";
 pub const STEP_CHECK_UNPUSHED: &str = "check-unpushed";
 pub const STEP_CHECK_BRANCH: &str = "check-branch";
 pub const STEP_ALL_CHECKED: &str = "all-checked";
@@ -283,6 +308,8 @@ pub const STEP_NO_RECORDS: &str = "no-records";
 pub const STEP_CANNOT_TELL: &str = "cannot-tell";
 
 pub const REMINDER_UNCOMMITTED: &str = "uncommitted";
+/// The staged files, shown only when the uncommitted set is unknown.
+pub const REMINDER_STAGED: &str = "staged";
 pub const REMINDER_UNPUSHED: &str = "unpushed";
 pub const REMINDER_NO_UPSTREAM: &str = "no-upstream";
 pub const REMINDER_NO_REMOTE: &str = "no-remote";
@@ -307,11 +334,12 @@ pub const RECIPE_PROCESS_ERRORS: &str = recipe_ids::PROCESS_ERRORS;
 pub const RECIPE_PROCESS_WAITING: &str = recipe_ids::PROCESS_WAITING;
 pub const RECIPE_RECHECK_SERIOUS: &str = recipe_ids::RECHECK_SERIOUS;
 pub const RECIPE_CHECK_UNCOMMITTED: &str = recipe_ids::CHECK_UNCOMMITTED;
+pub const RECIPE_CHECK_STAGED: &str = recipe_ids::CHECK_STAGED;
 pub const RECIPE_CHECK_UNPUSHED: &str = recipe_ids::CHECK_UNPUSHED;
 pub const RECIPE_CHECK_BRANCH: &str = recipe_ids::CHECK_BRANCH;
 
 /// Every recipe id a step or reminder can name.
-pub const RECIPES: [&str; 12] = [
+pub const RECIPES: [&str; 13] = [
     RECIPE_FIRST_AUDIT,
     RECIPE_CONTINUE_SETUP,
     RECIPE_RERUN_PROCESS,
@@ -322,6 +350,7 @@ pub const RECIPES: [&str; 12] = [
     RECIPE_PROCESS_WAITING,
     RECIPE_RECHECK_SERIOUS,
     RECIPE_CHECK_UNCOMMITTED,
+    RECIPE_CHECK_STAGED,
     RECIPE_CHECK_UNPUSHED,
     RECIPE_CHECK_BRANCH,
 ];
@@ -421,7 +450,7 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
     if runs.running > 0 {
         let elsewhere = match &runs.running_elsewhere {
             Some(host) => format!(
-                " (started on another machine, {}; deepsec takes its files back when it has taken none for an hour)",
+                " (recorded as running on another machine, {}, which deepsec-tui cannot see)",
                 short(host)
             ),
             None => String::new(),
@@ -454,15 +483,10 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
         return s;
     }
     if let Some(i) = runs.interrupted.as_ref().filter(|i| rerun_holds(i)) {
-        let mut s = rerun_step(i);
-        if let Some(host) = &runs.interrupted_elsewhere {
-            s.words = one_line(&format!(
-                "{} (it was started on another machine, {}, and has taken no file for an hour)",
-                s.words,
-                short(host)
-            ));
-        }
-        return s;
+        return match &runs.interrupted_elsewhere {
+            Some(e) => elsewhere_step(i, e),
+            None => rerun_step(i),
+        };
     }
     let files = match &p.files {
         Fact::Known(f) => f,
@@ -765,6 +789,50 @@ fn rerun_step(i: &Interrupted) -> Step {
     }
 }
 
+/// The step for an unfinished run that is recorded as running on another
+/// machine past deepsec's hour ([Life::ElsewhereOld]). Only what is known
+/// is said: where and when it started, and that deepsec-tui cannot see
+/// whether it still runs (review round 2 F14). A process run may be run
+/// again (owner decision: deepsec's hour); deepsec then takes its files
+/// back even if that machine still works on them. A re-check or triage
+/// takes no file, so deepsec never takes one back: a free step that says
+/// the tool cannot tell; Past runs still offers the re-run.
+fn elsewhere_step(i: &Interrupted, e: &Elsewhere) -> Step {
+    let at = format!(
+        "{}, started {}",
+        short(&e.host),
+        e.started.as_deref().map_or_else(
+            || "at a time it did not record".to_string(),
+            |t| short(&crate::ui::time::iso_short_local(t))
+        )
+    );
+    let run = match i {
+        Interrupted::Process { .. } => "An AI review".to_string(),
+        Interrupted::Direct { source, .. } => {
+            format!("A check of {}", source_words(source.as_deref()))
+        }
+        Interrupted::Revalidate { .. } => {
+            return cannot_tell(
+                &format!("whether a re-check of findings recorded as running on {at} still runs"),
+                "deepsec-tui cannot see that machine; check it there first (Past runs can run it again)",
+                SCREEN_PAST_RUNS,
+            );
+        }
+        Interrupted::Triage { .. } => {
+            return cannot_tell(
+                &format!("whether a triage of findings recorded as running on {at} still runs"),
+                "deepsec-tui cannot see that machine; check it there first (Past runs can run it again)",
+                SCREEN_PAST_RUNS,
+            );
+        }
+    };
+    let mut s = rerun_step(i);
+    s.words = one_line(&format!(
+        "{run} is recorded as running on {at}, and deepsec-tui cannot see whether it still runs: check that machine first. Running it again here takes its files back, even if that machine still works on them"
+    ));
+    s
+}
+
 /// How the set of a counted reminder splits; `None` when its review is
 /// not known.
 fn tally_of(facts: &Facts, reminder_id: &str) -> Option<ReviewTally> {
@@ -773,6 +841,10 @@ fn tally_of(facts: &Facts, reminder_id: &str) -> Option<ReviewTally> {
     };
     let set = match (reminder_id, &g.uncommitted, &g.upstream, &g.branch) {
         (REMINDER_UNCOMMITTED, Fact::Known(u), _, _) => &u.set,
+        (REMINDER_STAGED, _, _, _) => match &g.staged {
+            Fact::Known(s) => s,
+            Fact::Unknown(_) => return None,
+        },
         (REMINDER_UNPUSHED, _, Upstream::Known { set, .. }, _) => set,
         (REMINDER_BRANCH, _, _, BranchVsDefault::Known { set, .. }) => set,
         _ => return None,
@@ -791,6 +863,11 @@ fn reminder_step(facts: &Facts, r: &Reminder) -> Option<Step> {
             STEP_CHECK_UNCOMMITTED,
             "Check your uncommitted changes",
             RECIPE_CHECK_UNCOMMITTED,
+        ),
+        REMINDER_STAGED => (
+            STEP_CHECK_STAGED,
+            "Check your staged files",
+            RECIPE_CHECK_STAGED,
         ),
         REMINDER_UNPUSHED => (
             STEP_CHECK_UNPUSHED,
@@ -858,11 +935,33 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
         Some(Fact::Known(g)) => g,
     };
     match &git.uncommitted {
-        Fact::Unknown(why) => out.push(info(
-            REMINDER_UNCOMMITTED_UNKNOWN,
-            format!("Cannot tell which files are not committed: {}", short(why)),
-            SCREEN_GUIDE,
-        )),
+        Fact::Unknown(why) => {
+            // The staged files were read on their own: they keep their
+            // line (review round 2, Astra F10).
+            let staged = match &git.staged {
+                Fact::Known(s) => Some(s),
+                Fact::Unknown(_) => None,
+            };
+            out.push(info(
+                REMINDER_UNCOMMITTED_UNKNOWN,
+                format!(
+                    "Cannot tell which {} not committed: {}",
+                    if staged.is_some() {
+                        "unstaged or new files are"
+                    } else {
+                        "files are"
+                    },
+                    short(why)
+                ),
+                SCREEN_GUIDE,
+            ));
+            if let Some(s) = staged {
+                let head = format!("{} staged, not committed", plural(s.files, "file", "files"));
+                if let Some(r) = counted(REMINDER_STAGED, head, s, RECIPE_CHECK_STAGED) {
+                    out.push(r);
+                }
+            }
+        }
         Fact::Known(u) => {
             let head = format!(
                 "{} changed, not committed ({} staged, {} unstaged, {} new)",
@@ -1006,13 +1105,27 @@ fn counted(
             }
             if n == 0 {
                 // Nothing a check can pass: a plain line when some files
-                // could not be checked, else nothing.
-                if t.not_checked == 0 {
+                // were left out or could not be checked (review round 2
+                // F16 a), else nothing.
+                if left == 0 {
                     return None;
                 }
                 return Some(info(id, format!("{head}: {tail}"), SCREEN_GUIDE));
             }
             (n, tail)
+        }
+        // Git listed only part of the set: a check refuses such a list
+        // (SetList::complete), so no count and no paid mark; say how to
+        // narrow it (review round 2 F16 b).
+        Fact::Unknown(why) if !set.complete => {
+            return Some(info(
+                id,
+                format!(
+                    "{head}: cannot tell which were reviewed ({}), and a check needs the whole list: narrow it, for example with a process run and a path filter on one folder",
+                    short(why)
+                ),
+                SCREEN_GUIDE,
+            ));
         }
         Fact::Unknown(why) => (
             set.files,
@@ -1081,7 +1194,7 @@ pub fn run_facts(
 ) -> RunFacts {
     let unfinished = |r: &RunRecord| match r.phase {
         Some(RunPhase::Error) => true,
-        Some(RunPhase::Running) => matches!(life(r), Life::Dead | Life::Quiet),
+        Some(RunPhase::Running) => matches!(life(r), Life::Dead | Life::ElsewhereOld),
         _ => false,
     };
     let is_running = |r: &&RunRecord| {
@@ -1118,8 +1231,11 @@ pub fn run_facts(
         }
     });
     let interrupted_elsewhere = stopped
-        .filter(|r| life(r) == Life::Quiet)
-        .map(|r| r.hostname.clone().unwrap_or_default());
+        .filter(|r| r.phase == Some(RunPhase::Running) && life(r) == Life::ElsewhereOld)
+        .map(|r| Elsewhere {
+            host: r.hostname.clone().unwrap_or_default(),
+            started: r.created_at.clone(),
+        });
     RunFacts {
         running,
         running_elsewhere,

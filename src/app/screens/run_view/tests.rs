@@ -1495,8 +1495,38 @@ fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
     assert_eq!(app.titles().last().unwrap(), "Review");
     let s = screen(&mut app, 200, 50).join("\n");
     assert!(s.contains("deepsec revalidate"), "{s}");
-    assert!(s.contains("--min-severity HIGH"), "{s}");
+    // The stopped run had no severity floor (all severities): the new one
+    // keeps that (review round 2 F15), instead of the recipe's HIGH.
+    assert!(!s.contains("--min-severity"), "{s}");
     assert!(!s.contains("--run-id"), "{s}");
+
+    // Review round 2 F15: the re-run keeps what made the stopped re-check
+    // that run. With --force deepsec re-checks findings that have a verdict
+    // (cli.mjs 73127), so without it an after-fix re-check would check
+    // nothing; the words say that it checks them again, not "what is left".
+    let (_fx, mut app) = ended_with(
+        FAILED_WITH_RUN_ID,
+        CommandId::Revalidate,
+        &[
+            ("force", ""),
+            ("min-severity", "LOW"),
+            ("filter", "src/api/"),
+        ],
+    );
+    let t = flat(&mut app);
+    assert!(!t.contains("continues with what is left"), "{t}");
+    assert!(t.contains("checks its findings again"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("--force"), "{s}");
+    assert!(s.contains("--min-severity LOW"), "{s}");
+    assert!(s.contains("--filter src/api/"), "{s}");
+    // All severities (no floor) stays all severities.
+    let (_fx, mut app) = ended_with(FAILED_WITH_RUN_ID, CommandId::Revalidate, &[("force", "")]);
+    key(&mut app, KeyCode::Char('r'));
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(!s.contains("--min-severity"), "{s}");
 
     let (_fx, mut app) = ended_with("#!/bin/sh\nexit 1\n", CommandId::Triage, &[]);
     key(&mut app, KeyCode::Char('r'));
@@ -1508,8 +1538,11 @@ fn a_failed_revalidate_or_triage_run_opens_its_rerun_recipe() {
 
 // F7: a stopped change check offers the matching check as Past runs does:
 // a list made again now (uncommitted), deepsec's own diff again (--diff
-// <ref>), or the settings when no list is known. Its words say that a new
-// check reads all its files again (cli.mjs 72741-72752, 72802-72816).
+// <ref>), or the settings when no list is known. Review round 2 F13 (repro
+// R6): its words state the cost of each kind. A list made again leaves out
+// the files the stopped run finished (they have a review newer than the
+// direct-mode scan, scanFiles 66816 then 72921-72940); only deepsec's own
+// --diff <ref> claims every file again (72741-72752, 72802-72816).
 #[test]
 fn a_stopped_change_check_offers_the_matching_check() {
     let (_fx, mut app) = ended_with(
@@ -1518,7 +1551,8 @@ fn a_stopped_change_check_offers_the_matching_check() {
         &[("diff-working", "")],
     );
     let t = flat(&mut app);
-    assert!(t.contains("reads all its files again"), "{t}");
+    assert!(t.contains("leaves out the files already reviewed"), "{t}");
+    assert!(!t.contains("reads all its files again"), "{t}");
     assert!(!t.to_lowercase().contains("resume"), "{t}");
     key(&mut app, KeyCode::Char('r'));
     let note = app.note().unwrap().text.clone();
@@ -1527,6 +1561,8 @@ fn a_stopped_change_check_offers_the_matching_check() {
     assert_ne!(app.titles().last().unwrap(), "Review");
 
     let (_fx, mut app) = ended_with(FAILED_WITH_RUN_ID, CommandId::Process, &[("diff", "main")]);
+    let t = flat(&mut app);
+    assert!(t.contains("reads all its files again"), "{t}");
     key(&mut app, KeyCode::Char('r'));
     assert_eq!(app.titles().last().unwrap(), "Review");
     let s = screen(&mut app, 200, 50).join("\n");
@@ -1538,6 +1574,9 @@ fn a_stopped_change_check_offers_the_matching_check() {
         CommandId::Process,
         &[("files", "src/a.ts")],
     );
+    let t = flat(&mut app);
+    assert!(t.contains("choose the files again"), "{t}");
+    assert!(!t.contains("reads all its files again"), "{t}");
     key(&mut app, KeyCode::Char('r'));
     assert_eq!(app.titles().last().unwrap(), "Settings");
     assert!(app.note().unwrap().text.contains("kept no list"));

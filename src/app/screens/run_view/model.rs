@@ -499,11 +499,38 @@ pub enum Again {
     /// stop the files in flight are pending again, 73010-73018; revalidate
     /// and triage skip what was checked or sorted, 73127 and 72410).
     Rest,
-    /// A change check: the matching check. deepsec claims every file of a
-    /// file list again, also those the stopped run finished (72722-72736,
-    /// inForceMode 72803 and 72817), so a new check reads all its files
-    /// again.
-    Check,
+    /// A re-check with `--force`: its re-run keeps the setting and checks
+    /// its findings again, also those the stopped run checked (73127).
+    All,
+    /// A change check: the matching check, by how its list comes back.
+    Check(CheckAgain),
+}
+
+/// How a stopped change check gets its list for the new check
+/// ([crate::advice::Rerun]); the cost differs (review round 2 F13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckAgain {
+    /// The recipe makes the list again now, without the files reviewed in
+    /// their current version: the files the stopped run finished have a
+    /// review newer than the direct-mode scan (scanFiles, cli.mjs 66816,
+    /// then the history entry 72921-72940), so they are left out.
+    Remade,
+    /// `--diff <ref>`: deepsec lists the changed files again itself and
+    /// claims every one again, also those the stopped run finished
+    /// (72722-72736, inForceMode 72803 and 72817).
+    Diff,
+    /// Nothing says which files they were: chosen again in the settings.
+    Lost,
+}
+
+impl CheckAgain {
+    pub fn of(r: &crate::advice::Rerun) -> CheckAgain {
+        match r {
+            crate::advice::Rerun::Recipe(_) => CheckAgain::Remade,
+            crate::advice::Rerun::Diff(_) => CheckAgain::Diff,
+            crate::advice::Rerun::Lost => CheckAgain::Lost,
+        }
+    }
 }
 
 impl Again {
@@ -515,8 +542,17 @@ impl Again {
             Again::Rest => {
                 "Finished batches are kept; running it again continues with what is left."
             }
-            Again::Check => {
-                "Finished batches are kept, but running the check again reads all its files again."
+            Again::All => {
+                "Finished batches are kept; running it again with the same settings checks its findings again, also those it finished."
+            }
+            Again::Check(CheckAgain::Remade) => {
+                "Finished batches are kept; running the check again makes its list again and leaves out the files already reviewed."
+            }
+            Again::Check(CheckAgain::Diff) => {
+                "Finished batches are kept, but running the check again reads all its files again: deepsec lists them against the same ref and claims every one."
+            }
+            Again::Check(CheckAgain::Lost) => {
+                "Finished batches are kept; deepsec kept no list of its files, so running it again means you choose the files again."
             }
         }
     }
@@ -528,8 +564,17 @@ impl Again {
             Again::Rest => {
                 "Finished batches are kept; r opens a new run that continues with what is left."
             }
-            Again::Check => {
+            Again::All => {
+                "Finished batches are kept; r opens a new run with the same settings, which checks its findings again, also those it finished."
+            }
+            Again::Check(CheckAgain::Remade) => {
+                "Finished batches are kept; r opens a new check that makes its list again and leaves out the files already reviewed."
+            }
+            Again::Check(CheckAgain::Diff) => {
                 "Finished batches are kept, but a new check reads all its files again; r opens it."
+            }
+            Again::Check(CheckAgain::Lost) => {
+                "Finished batches are kept; deepsec kept no list of its files, so r opens the settings to choose the files again."
             }
         }
     }

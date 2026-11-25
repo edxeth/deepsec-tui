@@ -206,8 +206,16 @@ impl RunViewScreen {
     /// What r opens after this run, for the words.
     fn again(&self) -> model::Again {
         match self.offer() {
+            // A forced re-check checks findings with a verdict again
+            // (cli.mjs 73127), and its re-run keeps --force.
+            Offer::Rerun(_)
+                if self.command == CommandId::Revalidate
+                    && self.draft.values.contains_key("force") =>
+            {
+                model::Again::All
+            }
             Offer::Rerun(_) => model::Again::Rest,
-            Offer::Check(_) => model::Again::Check,
+            Offer::Check(r) => model::Again::Check(model::CheckAgain::of(&r)),
             _ => model::Again::Same,
         }
     }
@@ -227,7 +235,15 @@ impl RunViewScreen {
             .and_then(|m| m.modified())
             .is_ok_and(|t| t >= self.started_wall - Duration::from_secs(1));
         Some(if written {
-            format!("Pull-request comment: {path}")
+            // One run reads at most 50 files of a check (review round 2
+            // F18): its comment covers those.
+            if self.draft.recipe_lists_files() {
+                format!(
+                    "Pull-request comment: {path}. It covers the files of this run only; a later run of the same check writes a new comment."
+                )
+            } else {
+                format!("Pull-request comment: {path}")
+            }
         } else {
             "No pull-request comment was written: deepsec writes one only when the run found something and no batch failed.".to_string()
         })
@@ -533,6 +549,7 @@ impl RunViewScreen {
                     raw_model: self.draft.model_slug(),
                     model: self.model.clone(),
                     thinking: self.draft.thinking.map(|t| t.as_str().to_string()),
+                    settings: Some(self.draft.values.clone()),
                 };
                 self.rerun.open(offer, &project, &prev, ctx)
             }
@@ -734,7 +751,7 @@ impl Screen for RunViewScreen {
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
         match key {
             KeyId::Stop if self.batched() => Some(
-                "Stop the run, after asking. ctrl+c does the same. Finished batches are kept; running it again continues with what is left, except a change check, which reads all its files again.",
+                "Stop the run, after asking. ctrl+c does the same. Finished batches are kept; running it again continues with what is left. A change check makes its list again without the files already reviewed; only a check against a git ref (--diff) reads all its files again.",
             ),
             KeyId::Run => Some(
                 "Go to the review screen; nothing runs before you confirm there. After a process, re-check or triage run that did not finish: a new run that takes what is left, as Past runs offers. After a change check: the matching check, with its files listed again. Otherwise: the same settings again.",

@@ -486,9 +486,9 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
 
 // A run recorded as running on another machine holds the
 // advice on "wait" only as long as deepsec would: once the newest file lock
-// it holds is an hour old, deepsec takes its files back (isReclaimableLock,
-// STALE_LOCK_MS, cli.mjs 72702-72718) and the advice runs it again. Both
-// words say it was started on another machine.
+// it holds is an hour old, deepsec lets a new run take its files back
+// (isReclaimableLock, STALE_LOCK_MS, cli.mjs 72702-72718) and the advice may
+// offer the re-run. Both words say it is recorded on another machine.
 #[test]
 fn a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale() {
     let fx = Fx::new("");
@@ -513,15 +513,18 @@ fn a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale() {
     let next = last(&fx.request(1)).advice.next.unwrap();
     assert_eq!(next.id, STEP_WAIT_RUNNING, "{next:?}");
     assert!(
-        next.words.contains("started on another machine"),
+        next.words
+            .contains("recorded as running on another machine"),
         "{next:?}"
     );
-    // Its newest lock is days old: deepsec takes the file back.
+    // Its newest lock is days old: deepsec lets a new run take the file back
+    // (the words are checked in a_run_on_another_machine_is_never_called_stopped).
     locked(LATER);
     let next = last(&fx.request(2)).advice.next.unwrap();
     assert_eq!(next.id, advice::STEP_RERUN_PROCESS, "{next:?}");
     assert!(
-        next.words.contains("started on another machine"),
+        next.words
+            .contains("recorded as running on deepsec-tui-test-other-machine"),
         "{next:?}"
     );
     // No lock at all: the record's own age decides.
@@ -874,4 +877,140 @@ fn a_stopped_check_ends_when_its_files_are_committed() {
     write(&fx.code.join("b.ts"), "b");
     let next = last(&fx.request(2)).advice.next.unwrap();
     assert_eq!(next.id, advice::STEP_RERUN_DIRECT, "{next:?}");
+}
+
+// Review round 2 F12 (repro R5): a setup killed during its own scan (SIGKILL, SIGTERM, a closed
+// terminal) leaves the phase running and no lastError; the scan it started already wrote a
+// full-scan run record a moment after the phase's updatedAt (startPhase 76560-76569, scan
+// 66626-66633), still "running". That record is setup's own, not the user moving on: the advice
+// stays "continue setup", as the guide promises. A done scan the state names as its own does not
+// count either; a done scan the user ran later does.
+#[test]
+fn a_setup_killed_in_its_own_scan_still_says_continue_setup() {
+    let fx = Fx::new("");
+    fx.record("src/a.ts", "pending", "a");
+    let mut phases = serde_json::Map::new();
+    for p in ["scaffold", "install", "login", "info"] {
+        phases.insert(
+            p.into(),
+            json!({"status": "complete", "startedAt": SCANNED}),
+        );
+    }
+    phases.insert(
+        "baseline-scan".into(),
+        json!({"status": "running", "startedAt": "2026-11-22T10:00:00.000Z"}),
+    );
+    setup_state_json(
+        &fx,
+        json!({"version": 1, "projectId": "app", "phases": phases.clone(),
+            "currentPhase": "baseline-scan", "updatedAt": "2026-11-22T10:00:00.000Z"}),
+    );
+    // The setup's own baseline scan, killed with it (phase running, process gone).
+    write_json(
+        &fx.ws_dir.join("data/app/runs/bscan.json"),
+        &json!({"runId": "20261122100001-bscn", "projectId": "app", "type": "scan",
+            "phase": "running", "createdAt": "2026-11-22T10:00:01.000Z", "pid": 99999999u64,
+            "stats": {}}),
+    );
+    let next = last(&fx.request(1)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_CONTINUE_SETUP, "{next:?}");
+    // Killed in the final scan: the done baseline scan is named by the state as its own.
+    phases.insert(
+        "baseline-scan".into(),
+        json!({"status": "complete", "startedAt": SCANNED}),
+    );
+    phases.insert(
+        "final-scan".into(),
+        json!({"status": "running", "startedAt": "2026-11-22T09:00:00.000Z"}),
+    );
+    setup_state_json(
+        &fx,
+        json!({"version": 1, "projectId": "app", "phases": phases,
+            "currentPhase": "final-scan", "updatedAt": "2026-11-22T09:00:00.000Z",
+            "baselineScanRunId": "20261122100001-bscn"}),
+    );
+    write_json(
+        &fx.ws_dir.join("data/app/runs/bscan.json"),
+        &json!({"runId": "20261122100001-bscn", "projectId": "app", "type": "scan",
+            "phase": "done", "createdAt": "2026-11-22T10:00:01.000Z", "stats": {}}),
+    );
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_CONTINUE_SETUP, "{next:?}");
+    // A finished full scan the user ran after the stop: the user moved on.
+    write_json(
+        &fx.ws_dir.join("data/app/runs/uscan.json"),
+        &json!({"runId": "20261123100000-uscn", "projectId": "app", "type": "scan",
+            "phase": "done", "createdAt": "2026-11-23T10:00:00.000Z", "stats": {}}),
+    );
+    let next = last(&fx.request(3)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_PROCESS_WAITING, "{next:?}");
+}
+
+// Review round 2 F14 (repro R7): deepsec stamps a process run's files once, when it takes them
+// (lockedAt, cli.mjs 72801-72827), and revalidate and triage take no file at all (73058-73150).
+// So an hour-old stamp says when the run took its files, not that it went quiet or stopped. After
+// the hour (owner decision) the re-run of a process run may be offered, with words that say what
+// is known: where it is recorded as running, that deepsec-tui cannot see that machine, and to
+// check it first. A re-check or triage on another machine, which deepsec never takes back, gets a
+// free cannot-tell step instead of a paid re-run.
+#[test]
+fn a_run_on_another_machine_is_never_called_stopped() {
+    let fx = Fx::new("");
+    fx.reviewed("src/a.ts", "a");
+    let host = "deepsec-tui-test-other-machine";
+    for kind in ["revalidate", "triage"] {
+        let agent = if kind == "triage" { "triage" } else { "pi" };
+        write_json(
+            &fx.ws_dir.join("data/app/runs/reval.json"),
+            &json!({"runId": "20261122100000-rval", "projectId": "app", "type": "revalidate",
+                "phase": "running", "createdAt": LATER, "pid": 1, "hostname": host, "stats": {},
+                "processorConfig": {"agentType": agent, "model": "m", "modelConfig": {}}}),
+        );
+        let next = last(&fx.request(1)).advice.next.unwrap();
+        assert_eq!(next.id, advice::STEP_CANNOT_TELL, "{kind}: {next:?}");
+        assert!(!next.costs_money, "{kind}: {next:?}");
+        assert!(next.words.contains(host), "{kind}: {next:?}");
+        assert!(!next.words.contains("stopped"), "{kind}: {next:?}");
+    }
+    std::fs::remove_file(fx.ws_dir.join("data/app/runs/reval.json")).unwrap();
+    write_json(
+        &fx.ws_dir.join("data/app/runs/run.json"),
+        &json!({"runId": "20261122100000-run", "projectId": "app", "type": "process",
+            "phase": "running", "createdAt": LATER, "pid": 1, "hostname": host, "stats": {}}),
+    );
+    write_json(
+        &fx.ws_dir.join("data/app/files/src/b.ts.json"),
+        &json!({"filePath": "src/b.ts", "projectId": "app", "status": "processing",
+            "lockedByRunId": "20261122100000-run", "lockedAt": LATER,
+            "fileHash": deepsec_content_hash(b"b"), "lastScannedAt": SCANNED,
+            "findings": [], "candidates": [], "analysisHistory": []}),
+    );
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert_eq!(next.id, advice::STEP_RERUN_PROCESS, "{next:?}");
+    for word in ["stopped", "quiet", "has taken no file"] {
+        assert!(!next.words.contains(word), "{word}: {next:?}");
+    }
+    assert!(next.words.contains(host), "{next:?}");
+    assert!(next.words.contains("cannot see"), "{next:?}");
+    assert!(next.words.contains("check that machine first"), "{next:?}");
+}
+
+// Review (Astra) round 2 F2: the failed-files check lists and launches against one folder. A
+// request (the launch's) that names another folder than the one deepsec reads the project in is
+// refused, also when that folder holds files of the same names; the folder deepsec reads gives the
+// list.
+#[test]
+fn the_failed_files_list_is_made_against_the_launch_folder_or_refused() {
+    let fx = Fx::new("");
+    write(&fx.code.join("ok.ts"), "a");
+    fx.record("ok.ts", "error", "a");
+    let other = fx.base.join("other");
+    write(&other.join("ok.ts"), "a");
+    let mut req = fx.request(1);
+    req.root = Some(other.clone());
+    let err = set_now(&req, crate::deepsec::FileSet::Failed).unwrap_err();
+    assert!(err.contains("deepsec reads the files"), "{err}");
+    req.root = Some(fx.code.clone());
+    let s = set_now(&req, crate::deepsec::FileSet::Failed).unwrap();
+    assert_eq!(to_check_names(&s), ["ok.ts"]);
 }

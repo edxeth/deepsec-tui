@@ -78,6 +78,23 @@ use crate::workspace::{
     Workspace,
 };
 
+// The concerns of the job, one file each. read_git, trust_of, set_trust
+// and set_now stay in this file.
+mod facts;
+mod liveness;
+mod request;
+mod root;
+mod sets;
+
+pub use facts::setup_fact;
+use facts::{fill_list_now, project_facts};
+pub use liveness::{STALE_LOCK_SECS, life_of, now_secs};
+pub use request::{Gather, Request, Update};
+use root::checked_root;
+pub use root::list_root;
+pub use sets::{FileSets, SetList, failed_from_summary, failed_set, set_of_reminder};
+use sets::{Judged, failed_in, own_folders};
+
 /// Where git hints stand for the current project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHints {
@@ -98,84 +115,6 @@ pub enum GitHints {
     Failed(String),
 }
 
-/// One file set as git listed it, with the files a check passes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SetList {
-    /// Listed files, relative to the project root, raw bytes from git
-    /// (clean them before display). Deleted files are not listed.
-    pub files: Vec<PathBuf>,
-    /// The files a recipe passes to deepsec: not reviewed in their current
-    /// version, or not judged (see the module docs). Its length is the
-    /// reminder's count. In the order of `files`.
-    pub to_check: Vec<PathBuf>,
-    /// Files git did not list (over the list cap).
-    pub more: usize,
-    /// Files deleted in this set (counted, never passed).
-    pub deleted: usize,
-    /// How many files a check would pass over all its runs: `to_check`
-    /// before the cut at [crate::deepsec::FAILED_LIMIT]. The reminder's
-    /// count.
-    pub to_check_total: usize,
-    /// Files that may not go on a list, with the reason in plain words
-    /// (see the module docs); never passed.
-    pub left_out: Vec<(PathBuf, String)>,
-}
-
-impl SetList {
-    /// Whether git listed the whole set. A recipe must not run on an
-    /// incomplete set.
-    pub fn complete(&self) -> bool {
-        self.more == 0
-    }
-}
-
-/// The file sets computed for the reminders; `None` when not read (hints
-/// off, git facts not available for that set).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FileSets {
-    /// Staged, unstaged and new (untracked, not ignored) files together.
-    pub uncommitted: Option<SetList>,
-    /// Staged files only.
-    pub staged: Option<SetList>,
-    /// Files changed in the commits ahead of the upstream.
-    pub unpushed: Option<SetList>,
-    /// Files changed on this branch since its merge base with origin's
-    /// default branch (what a pull request shows).
-    pub branch: Option<SetList>,
-    /// Why git could not list a set that is `None` above, as the reader
-    /// said it (empty when git was not read at all).
-    pub unlisted: Vec<(crate::deepsec::FileSet, String)>,
-}
-
-impl FileSets {
-    /// The set a recipe's file list names.
-    pub fn get(&self, set: crate::deepsec::FileSet) -> Option<&SetList> {
-        use crate::deepsec::FileSet as F;
-        match set {
-            F::Uncommitted => self.uncommitted.as_ref(),
-            F::Staged => self.staged.as_ref(),
-            F::Unpushed => self.unpushed.as_ref(),
-            F::Branch => self.branch.as_ref(),
-            // Not a git set: read from the workspace when a recipe opens.
-            F::Failed => None,
-        }
-    }
-
-    /// Why git could not list this set, when the reader said why.
-    pub fn why_unlisted(&self, set: crate::deepsec::FileSet) -> Option<&str> {
-        self.unlisted
-            .iter()
-            .find(|(s, _)| *s == set)
-            .map(|(_, why)| why.as_str())
-    }
-
-    fn unlisted(&mut self, sets: &[crate::deepsec::FileSet], why: &str) {
-        for s in sets {
-            self.unlisted.push((*s, why.to_string()));
-        }
-    }
-}
-
 /// What Home shows and what recipes take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Guidance {
@@ -191,95 +130,6 @@ pub struct Guidance {
     /// trust is bound to); `None` when there is none or no folder.
     pub repo: Option<PathBuf>,
     pub git: GitHints,
-}
-
-/// One result of [gather]; `generation` is the request's generation.
-#[derive(Clone, Debug)]
-pub struct Update {
-    pub generation: u64,
-    pub guidance: Guidance,
-}
-
-/// Everything the job needs, taken from the context on the interface
-/// thread.
-#[derive(Clone, Debug)]
-pub struct Request {
-    pub generation: u64,
-    pub deepsec_found: bool,
-    pub workspace: Option<Workspace>,
-    pub project: Option<String>,
-    pub root: Option<PathBuf>,
-    /// The tool's config folder (the trust store's folder), or why there is
-    /// none.
-    pub trust_dir: Result<PathBuf, String>,
-    pub path_env: Option<OsString>,
-    /// The variables git's environment is built from (HOME,
-    /// XDG_CONFIG_HOME); None: this process's own. Tests set it.
-    pub git_env: Option<Vec<(OsString, OsString)>>,
-    /// The newest generation the screen asked for. When it is set and no
-    /// longer this request's generation, the job is superseded and stops
-    /// between records. `None`: never superseded.
-    pub latest: Option<Arc<AtomicU64>>,
-}
-
-impl Request {
-    /// A request for the current project of ctx.
-    pub fn new(ctx: &Ctx, generation: u64) -> Request {
-        // The folder deepsec reads (list_root), else the one the project
-        // summary names (trust and the git facts then say why not).
-        let root = match (&ctx.workspace, &ctx.project) {
-            (Some(ws), Some(id)) => list_root(ws, id).ok(),
-            _ => None,
-        }
-        .or_else(|| ctx.project_summary().and_then(|p| p.root_path.clone()));
-        Request::for_project(ctx, generation, ctx.project.clone(), root)
-    }
-
-    /// A request for a given project and code folder (a project chosen
-    /// before ctx knows it).
-    pub fn for_project(
-        ctx: &Ctx,
-        generation: u64,
-        project: Option<String>,
-        root: Option<PathBuf>,
-    ) -> Request {
-        Request {
-            generation,
-            deepsec_found: ctx.program_found(),
-            workspace: ctx.workspace.clone(),
-            project: None,
-            root: None,
-            trust_dir: trust_dir(ctx),
-            path_env: ctx.path_env.clone(),
-            git_env: None,
-            latest: None,
-        }
-        .with_project(project, root)
-    }
-
-    /// The same request, superseded once `latest` holds another generation.
-    pub fn with_latest(mut self, latest: Arc<AtomicU64>) -> Request {
-        self.latest = Some(latest);
-        self
-    }
-
-    /// Whether this request is still the newest one.
-    fn current(&self) -> bool {
-        self.latest
-            .as_ref()
-            .is_none_or(|l| l.load(Ordering::SeqCst) == self.generation)
-    }
-
-    /// The same request for another project; a relative code folder is
-    /// taken against the workspace folder.
-    pub fn with_project(mut self, project: Option<String>, root: Option<PathBuf>) -> Request {
-        self.root = root.map(|r| match (&self.workspace, r.is_absolute()) {
-            (Some(ws), false) => ws.dir.join(r),
-            _ => r,
-        });
-        self.project = project;
-        self
-    }
 }
 
 /// The trust store's folder: the tool's config folder, where the presets
@@ -454,172 +304,6 @@ pub fn set_trust(dir: &Path, root: &Path, on: bool) -> Result<(), String> {
     }
 }
 
-/// deepsec takes back the file lock of a run that is not known to be
-/// dead once the lock is this old (STALE_LOCK_MS, cli.mjs 72702).
-pub const STALE_LOCK_SECS: i64 = 60 * 60;
-
-/// Whether a recorded run lives, for the advice: its process here is
-/// checked ([run_life]); a run recorded on another machine cannot be, so
-/// it follows deepsec's rule for taking its files back
-/// (isReclaimableLock, cli.mjs 72702-72718): it is [Life::Quiet] once the
-/// newest file lock it holds is [STALE_LOCK_SECS] old, or, when it holds
-/// none, once its record is that old. Without the file records
-/// (`summary` None) it stays [Life::Elsewhere]. `now`: seconds since the
-/// epoch.
-pub fn life_of(r: &RunRecord, summary: Option<&workspace::FileSummary>, now: i64) -> Life {
-    match run_life(r.pid, r.hostname.as_deref()) {
-        RunLife::Alive => Life::Alive,
-        RunLife::Dead => Life::Dead,
-        RunLife::Elsewhere(_) => {
-            let Some(s) = summary else {
-                return Life::Elsewhere;
-            };
-            let last = s
-                .newest_lock_by_run
-                .get(&r.run_id)
-                .copied()
-                .or_else(|| r.created_at.as_deref().and_then(crate::ui::time::parse_iso));
-            match last {
-                Some(t) if now - t >= STALE_LOCK_SECS => Life::Quiet,
-                _ => Life::Elsewhere,
-            }
-        }
-    }
-}
-
-/// Seconds since the epoch now.
-pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// A stopped check of chosen files: how many files the check that makes
-/// the same kind of list would pass now (`count` gives it for a recipe's
-/// file set when it is known). The advice holds the re-run only while that
-/// is more than none (review F4).
-fn fill_list_now(p: &mut ProjectFacts, count: impl Fn(crate::deepsec::FileSet) -> Option<usize>) {
-    let Fact::Known(runs) = &mut p.runs else {
-        return;
-    };
-    let Some(advice::Interrupted::Direct {
-        source, list_now, ..
-    }) = runs.interrupted.as_mut()
-    else {
-        return;
-    };
-    if let advice::Rerun::Recipe(id) = advice::rerun_of(source.as_deref())
-        && let Some(set) = crate::deepsec::recipe(id)
-            .and_then(|r| r.file_list)
-            .map(|l| l.set)
-        && let Some(n) = count(set)
-    {
-        *list_now = Some(n);
-    }
-}
-
-/// The project facts and the file summary they came from; `None` when
-/// `keep_going` stopped the read.
-fn project_facts(
-    ws: &Workspace,
-    id: &str,
-    keep_going: &dyn Fn() -> bool,
-) -> Option<(ProjectFacts, Option<workspace::FileSummary>)> {
-    let runs = workspace::list_runs(ws, id).map(|l| l.runs);
-    let summary = match workspace::summarize_files_while(ws, id, keep_going) {
-        Ok(Some(s)) => Ok(s),
-        Ok(None) => return None,
-        Err(e) => Err(e),
-    };
-    let mut warnings = Vec::new();
-    let setup_read = match workspace::read_setup_state(ws, id, &mut warnings) {
-        Ok(r) => r,
-        Err(e) => SetupRead::Unreadable(e.to_string()),
-    };
-    let setup_alive = workspace::read_setup_lock_pid(ws)
-        .is_some_and(|pid| run_life(Some(pid), None) == RunLife::Alive);
-    let setup = moved_on(
-        setup_fact(&setup_read, setup_alive),
-        &setup_read,
-        runs.as_ref().ok().map(Vec::as_slice),
-    );
-    let now = now_secs();
-    let (runs_fact, files, unchecked) = match (&runs, &summary) {
-        (Ok(list), Ok(s)) => {
-            let life = |r: &RunRecord| life_of(r, Some(s), now);
-            (
-                Fact::Known(advice::run_facts(list, life, Some(s))),
-                Fact::Known(s.counts(list, |r| matches!(life(r), Life::Alive | Life::Elsewhere))),
-                Fact::Known(s.unchecked_at_least(&Severity::High)),
-            )
-        }
-        (Ok(list), Err(e)) => (
-            Fact::Known(advice::run_facts(list, |r| life_of(r, None, now), None)),
-            Fact::Unknown(e.to_string()),
-            Fact::Unknown(e.to_string()),
-        ),
-        (Err(e), s) => (
-            Fact::Unknown(e.to_string()),
-            Fact::Unknown(format!("the run records cannot be read: {e}")),
-            match s {
-                Ok(s) => Fact::Known(s.unchecked_at_least(&Severity::High)),
-                Err(e) => Fact::Unknown(e.to_string()),
-            },
-        ),
-    };
-    Some((
-        ProjectFacts {
-            setup,
-            runs: runs_fact,
-            files,
-            unchecked_serious: unchecked,
-        },
-        summary.ok(),
-    ))
-}
-
-/// The setup fact, with the rule the advice cannot know: a setup that
-/// stopped on purpose after the coverage phase (`--through coverage`) is
-/// done for the advice; its files wait for a review (module docs).
-pub fn setup_fact(read: &SetupRead, setup_alive: bool) -> SetupFact {
-    if let SetupRead::Read(state) = read
-        && !setup_alive
-        && state.status(&SetupPhase::Process).is_none()
-        && state.progress(false)
-            == (SetupProgress::Stopped {
-                at: Some(SetupPhase::Process),
-                why: SetupStop::NotFinished,
-            })
-    {
-        return SetupFact::Complete;
-    }
-    advice::setup_fact(read, setup_alive)
-}
-
-/// A stopped setup the user has moved on from: a full scan or a process
-/// run started after the stop (the time of `lastError`, else the
-/// checkpoint's `updatedAt`). The files those runs left are what the
-/// advice names then, not setup (review F1).
-fn moved_on(fact: SetupFact, read: &SetupRead, runs: Option<&[RunRecord]>) -> SetupFact {
-    let (SetupFact::Stopped { .. }, SetupRead::Read(state), Some(runs)) = (&fact, read, runs)
-    else {
-        return fact;
-    };
-    let Some(stop) = state
-        .last_error
-        .as_ref()
-        .and_then(|e| e.at.clone())
-        .or_else(|| state.updated_at.clone())
-    else {
-        return fact;
-    };
-    let later = runs.iter().any(|r| {
-        (r.is_full_scan() || r.kind == Some(workspace::RunKind::Process))
-            && r.created_at.as_deref().is_some_and(|t| t > stop.as_str())
-    });
-    if later { SetupFact::Complete } else { fact }
-}
-
 fn not_available(e: &NotAvailable) -> String {
     e.to_string()
 }
@@ -773,10 +457,15 @@ fn read_git(
                 to_check_total,
                 left_out,
             },
-            advice::FileSet { files: n, review },
+            advice::FileSet {
+                files: n,
+                review,
+                complete: more == 0,
+            },
         )
     };
     let mut sets = FileSets::default();
+    let staged;
     let uncommitted = match (&f.staged, &f.unstaged, &f.untracked) {
         (Ok(st), Ok(un), Ok(new)) => {
             let union: BTreeSet<PathBuf> = st
@@ -792,7 +481,9 @@ fn read_git(
                 st.deleted + un.deleted,
             );
             sets.uncommitted = Some(list);
-            sets.staged = Some(build(st.files.clone(), st.more, st.deleted).0);
+            let (staged_list, staged_set) = build(st.files.clone(), st.more, st.deleted);
+            sets.staged = Some(staged_list);
+            staged = Fact::Known(staged_set);
             Fact::Known(Uncommitted {
                 staged: st.total(),
                 unstaged: un.total(),
@@ -803,6 +494,7 @@ fn read_git(
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             let why = not_available(e);
             sets.unlisted(&[Set::Uncommitted, Set::Staged], &why);
+            staged = Fact::Unknown(why.clone());
             Fact::Unknown(why)
         }
     };
@@ -871,206 +563,12 @@ fn read_git(
     (
         Fact::Known(GitSummary {
             uncommitted,
+            staged,
             upstream,
             branch,
         }),
         sets,
     )
-}
-
-/// The code folder deepsec resolves the file list of `project` against;
-/// the one place that decides it, for the guidance, the recipes and the
-/// launch (review item 7).
-///
-/// deepsec 2.3.16 picks the root of a direct-mode run in
-/// resolveProjectIdForDirect (cli.mjs 74063-74081): with a project id and
-/// no `--root`, a project declared in the config gets
-/// `path.resolve(configDir, declared.root)` and any other one
-/// `path.resolve(configDir)` (the workspace folder, not the code folder);
-/// with `--root` it is `path.resolve(rootOverride)` for both. So a
-/// file-list run always passes the folder this returns as `--root`: the
-/// folder the list was made against and the folder deepsec reads it in
-/// are then the same by construction.
-///
-/// The folder is the declared `root` (resolved against the config file's
-/// folder) for a declared project, which is what deepsec uses without
-/// `--root`, else `rootPath` of project.json (written by deepsec's
-/// ensureProject, 48039-48055). An error says why the folder cannot be
-/// shown: the config names the project with a root that is not plain text,
-/// the config cannot be read to tell whether the project is declared, or
-/// the project has no code folder.
-pub fn list_root(ws: &Workspace, project: &str) -> Result<PathBuf, String> {
-    if let Some(config) = &ws.config_file {
-        let text = std::fs::read_to_string(config).map_err(|e| {
-            format!(
-                "the workspace config {} cannot be read ({e})",
-                config.display()
-            )
-        })?;
-        let scan = workspace::scan_config_projects(&text);
-        let config_dir = config.parent().unwrap_or(&ws.dir);
-        match scan.projects.iter().find(|p| p.id == project) {
-            Some(d) => {
-                return match &d.root {
-                    Some(r) => Ok(resolve(&resolve(&ws.dir, config_dir), Path::new(r))),
-                    None => Err(format!(
-                        "the workspace config gives project {project:?} a root that is not plain text, so deepsec-tui cannot tell which folder deepsec reads"
-                    )),
-                };
-            }
-            None if !scan.problems.is_empty() => {
-                return Err(format!(
-                    "the workspace config cannot be read well enough to tell whether it declares project {project:?} ({})",
-                    scan.problems.join("; ")
-                ));
-            }
-            None => {}
-        }
-    }
-    let path = ws
-        .project_data_dir(project)
-        .map_err(|e| e.to_string())?
-        .join("project.json");
-    let bytes = workspace::read_record(&ws.data_root, &path).map_err(|e| {
-        format!(
-            "the project's code folder cannot be read from {} ({e})",
-            path.display()
-        )
-    })?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{} is not valid JSON ({e})", path.display()))?;
-    match v.get("rootPath").and_then(serde_json::Value::as_str) {
-        Some(r) if !r.is_empty() => Ok(resolve(&ws.dir, Path::new(r))),
-        _ => Err(format!(
-            "{} names no code folder (rootPath)",
-            path.display()
-        )),
-    }
-}
-
-/// `path.resolve(base, p)` of Node: `p` against `base` (made absolute
-/// against the current folder), with `.` and `..` taken out by text.
-fn resolve(base: &Path, p: &Path) -> PathBuf {
-    use std::path::Component;
-    let joined = if p.is_absolute() {
-        p.to_path_buf()
-    } else if base.is_absolute() {
-        base.join(p)
-    } else {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(base)
-            .join(p)
-    };
-    let mut out = PathBuf::new();
-    for c in joined.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Whether two folders are the same: equal after [resolve], or the same
-/// folder on disk.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    let (la, lb) = (resolve(Path::new("/"), a), resolve(Path::new("/"), b));
-    la == lb
-        || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(x), Ok(y)) if x == y
-        )
-}
-
-/// The root the git sets are computed against, checked against
-/// [list_root]: the request's code folder when deepsec would read a list in
-/// the same folder, else why not.
-fn checked_root<'a>(ws: &Workspace, id: &str, root: &'a Path) -> Result<&'a Path, String> {
-    let deepsec_root = list_root(ws, id)?;
-    if same_folder(&deepsec_root, root) {
-        Ok(root)
-    } else {
-        Err(format!(
-            "deepsec reads the files of project {id:?} below {}, not below {}",
-            deepsec_root.display(),
-            root.display()
-        ))
-    }
-}
-
-/// The failed-files set of the process-errors recipe: `files` holds every
-/// file record with status `error` (its own `filePath`, relative to the
-/// project root), sorted by path and without repeats; `to_check` the first
-/// [crate::deepsec::FAILED_LIMIT] of those that may go on a list. A record's
-/// `filePath` is data, so each one passes the same check as a git set:
-/// a plain path below [list_root], a regular file, no symbolic
-/// link, not too large; others are in `left_out` with the reason, and
-/// deleted ones are counted in `deleted`. `more` is 0: the cut is the
-/// recipe's own careful limit, not a list git left unfinished. The recipes
-/// screen and the launch both use this, so they agree on the cut.
-pub fn failed_set(ws: &Workspace, project: &str) -> Result<SetList, String> {
-    let summary = workspace::summarize_files(ws, project).map_err(|e| e.to_string())?;
-    failed_from_summary(ws, project, &summary)
-}
-
-/// [failed_set] from a summary already read (no record is read again).
-pub fn failed_from_summary(
-    ws: &Workspace,
-    project: &str,
-    summary: &workspace::FileSummary,
-) -> Result<SetList, String> {
-    let root = list_root(ws, project)?;
-    let names = summary.error_paths.clone();
-    let counts = workspace::check_paths_in(
-        ws,
-        project,
-        &root,
-        &names,
-        CheckLimits::default(),
-        Some(&summary.versions),
-    );
-    let pass: BTreeSet<&str> = counts
-        .not_reviewed
-        .iter()
-        .chain(counts.unknown.iter().map(|(p, _)| p))
-        .map(String::as_str)
-        .collect();
-    let why: BTreeMap<&str, String> = counts
-        .refused
-        .iter()
-        .map(|(p, w)| (p.as_str(), w.clone()))
-        .chain(
-            counts
-                .not_checked
-                .iter()
-                .map(|(p, w)| (p.as_str(), format!("not checked: {w}"))),
-        )
-        .collect();
-    let mut to_check = Vec::new();
-    let mut left_out = Vec::new();
-    for n in &names {
-        if let Some(u) = crate::deepsec::list_line_unfit(n.as_bytes()) {
-            left_out.push((PathBuf::from(n), u.words().to_string()));
-        } else if let Some(w) = why.get(n.as_str()) {
-            left_out.push((PathBuf::from(n), w.clone()));
-        } else if pass.contains(n.as_str()) {
-            to_check.push(PathBuf::from(n));
-        }
-    }
-    let to_check_total = to_check.len();
-    to_check.truncate(crate::deepsec::FAILED_LIMIT);
-    Ok(SetList {
-        files: names.iter().map(PathBuf::from).collect(),
-        to_check,
-        more: 0,
-        deleted: counts.gone,
-        to_check_total,
-        left_out,
-    })
 }
 
 /// The file set of a recipe, read again now (at launch): the failed files
@@ -1085,7 +583,16 @@ pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, S
         .ok_or("there is no deepsec workspace")?;
     let id = req.project.as_deref().ok_or("no project is chosen")?;
     if set == F::Failed {
-        return failed_set(ws, id);
+        // The folder the launch passes as --root, checked against the one
+        // deepsec reads the project in, like a git set (review round 2,
+        // Astra F2): the list is made and launched against one folder.
+        let root = req
+            .root
+            .as_deref()
+            .ok_or("the project has no code folder")?;
+        let root = checked_root(ws, id, root)?;
+        let summary = workspace::summarize_files(ws, id).map_err(|e| e.to_string())?;
+        return failed_in(ws, id, root, &summary);
     }
     let root = req
         .root
@@ -1115,38 +622,6 @@ pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, S
             Fact::Unknown(e) => format!("git could not list these files ({e})"),
             Fact::Known(_) => "git could not list these files".to_string(),
         }),
-    }
-}
-
-enum Judged {
-    NotReviewed,
-    Unknown,
-    Fine,
-    Refused(String),
-    NotChecked(String),
-}
-
-/// The folders of the workspace inside the code folder (relative to it):
-/// the workspace folder and its data folder. Not when the workspace is the
-/// code folder itself (then only its data folder).
-fn own_folders(ws: &Workspace, root: &Path) -> Vec<PathBuf> {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let root = canon(root);
-    [&ws.dir, &ws.data_root]
-        .into_iter()
-        .filter_map(|d| canon(d).strip_prefix(&root).ok().map(Path::to_path_buf))
-        .filter(|rel| !rel.as_os_str().is_empty())
-        .collect()
-}
-
-/// The counts each reminder of the advice shows, by reminder id, for tests
-/// and for the hints list (which lists the files of a counted reminder).
-pub fn set_of_reminder<'a>(g: &'a Guidance, reminder_id: &str) -> Option<&'a SetList> {
-    match reminder_id {
-        advice::REMINDER_UNCOMMITTED => g.files.uncommitted.as_ref(),
-        advice::REMINDER_UNPUSHED => g.files.unpushed.as_ref(),
-        advice::REMINDER_BRANCH => g.files.branch.as_ref(),
-        _ => None,
     }
 }
 

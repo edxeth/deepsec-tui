@@ -26,6 +26,7 @@ fn set(files: usize, not_reviewed: usize, unknown: usize) -> FileSet {
             unknown,
             ..ReviewTally::default()
         }),
+        complete: true,
     }
 }
 
@@ -44,6 +45,7 @@ fn quiet_git() -> GitSummary {
             set: set(0, 0, 0),
         },
         branch: BranchVsDefault::OnDefault,
+        staged: Fact::Known(set(0, 0, 0)),
     }
 }
 
@@ -486,6 +488,7 @@ fn reminder_table() {
         set: FileSet {
             files: 2,
             review: Fact::Unknown("records unreadable".into()),
+            complete: true,
         },
     });
     let r = advise(&f).reminders;
@@ -593,6 +596,7 @@ fn step_never_calls_unknown_files_not_reviewed() {
                 left_out: 2,
                 not_checked: 0,
             }),
+            complete: true,
         },
     };
     let a = advise(&f);
@@ -752,7 +756,7 @@ fn run_facts_from_records() {
 
 /// Steps that start paid AI work (written from the plan, not from the
 /// rule code).
-const PAID_STEPS: [&str; 12] = [
+const PAID_STEPS: [&str; 13] = [
     "first-audit",
     "continue-setup",
     "rerun-process",
@@ -763,11 +767,13 @@ const PAID_STEPS: [&str; 12] = [
     "process-waiting",
     "recheck-serious",
     "check-uncommitted",
+    "check-staged",
     "check-unpushed",
     "check-branch",
 ];
-const GIT_REMINDERS: [&str; 10] = [
+const GIT_REMINDERS: [&str; 11] = [
     "uncommitted",
+    "staged",
     "unpushed",
     "no-upstream",
     "no-remote",
@@ -869,6 +875,25 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if s.id.starts_with("rerun-") && !known_runs.is_some_and(|r| r.interrupted.is_some()) {
             return Err(format!("{} without an interrupted run", s.id));
         }
+        // Review round 2 F14: a run recorded as running on another machine
+        // is never called stopped or quiet (deepsec stamps a process run's
+        // files once, cli.mjs 72801-72827); a re-check or triage there,
+        // which takes no file (73058-73150), gets no paid re-run.
+        if let Some(e) = known_runs.and_then(|r| r.interrupted_elsewhere.as_ref()) {
+            if matches!(s.id, "rerun-revalidate" | "rerun-triage") {
+                return Err(format!("{} for a run recorded on {}", s.id, e.host));
+            }
+            if s.id.starts_with("rerun-")
+                && (s.words.contains("stopped")
+                    || s.words.contains("quiet")
+                    || !s.words.contains("cannot see"))
+            {
+                return Err(format!(
+                    "{} words claim what is not known: {}",
+                    s.id, s.words
+                ));
+            }
+        }
         if s.id == "all-checked" {
             let setup_done = match &p.setup {
                 // Past the coverage gate: what is left are its files
@@ -924,6 +949,14 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if !f.git_trusted && GIT_REMINDERS.contains(&r.id) {
             return Err(format!("{} without trust", r.id));
         }
+        // Review round 2 F16 b: a check refuses a set git listed only in
+        // part, so nothing offers one.
+        if matches!(r.answer, Answer::Recipe(_)) && set_of(f, r.id).is_some_and(|s| !s.complete) {
+            return Err(format!(
+                "{} offers a check of a set git listed in part",
+                r.id
+            ));
+        }
     }
     let offers = a
         .reminders
@@ -969,17 +1002,26 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     Ok(())
 }
 
-/// The not-reviewed count of a reminder's set in the facts.
-fn known_not_reviewed(f: &Facts, reminder: &str) -> Option<usize> {
+/// The set of a reminder in the facts.
+fn set_of<'a>(f: &'a Facts, reminder: &str) -> Option<&'a FileSet> {
     let Some(Fact::Known(g)) = &f.git else {
         return None;
     };
-    let set = match (reminder, &g.uncommitted, &g.upstream, &g.branch) {
-        ("uncommitted", Fact::Known(u), _, _) => &u.set,
-        ("unpushed", _, Upstream::Known { set, .. }, _) => set,
-        ("branch", _, _, BranchVsDefault::Known { set, .. }) => set,
-        _ => return None,
-    };
+    match (reminder, &g.uncommitted, &g.upstream, &g.branch) {
+        ("uncommitted", Fact::Known(u), _, _) => Some(&u.set),
+        ("staged", _, _, _) => match &g.staged {
+            Fact::Known(s) => Some(s),
+            Fact::Unknown(_) => None,
+        },
+        ("unpushed", _, Upstream::Known { set, .. }, _) => Some(set),
+        ("branch", _, _, BranchVsDefault::Known { set, .. }) => Some(set),
+        _ => None,
+    }
+}
+
+/// The not-reviewed count of a reminder's set in the facts.
+fn known_not_reviewed(f: &Facts, reminder: &str) -> Option<usize> {
+    let set = set_of(f, reminder)?;
     match &set.review {
         Fact::Known(t) => Some(t.not_reviewed),
         Fact::Unknown(_) => None,
@@ -1025,10 +1067,14 @@ fn file_set() -> impl Strategy<Value = FileSet> {
             },
         )),
     )
-        .prop_map(|(files, review)| FileSet { files, review })
+        .prop_map(|(files, review)| FileSet {
+            files,
+            complete: !matches!(review, Fact::Unknown(_)) || files % 2 == 0,
+            review,
+        })
 }
 
-fn git_summary() -> impl Strategy<Value = GitSummary> {
+fn git_summary() -> BoxedStrategy<GitSummary> {
     let uncommitted = fact((small(), small(), small(), file_set()).prop_map(
         |(staged, unstaged, new, set)| Uncommitted {
             staged,
@@ -1063,11 +1109,14 @@ fn git_summary() -> impl Strategy<Value = GitSummary> {
             }
         }),
     ];
-    (uncommitted, upstream, branch).prop_map(|(uncommitted, upstream, branch)| GitSummary {
-        uncommitted,
-        upstream,
-        branch,
-    })
+    (uncommitted, fact(file_set()), upstream, branch)
+        .prop_map(|(uncommitted, staged, upstream, branch)| GitSummary {
+            uncommitted,
+            staged,
+            upstream,
+            branch,
+        })
+        .boxed()
 }
 
 fn setup() -> impl Strategy<Value = SetupFact> {
@@ -1104,19 +1153,33 @@ fn interrupted() -> impl Strategy<Value = Option<Interrupted>> {
     ]
 }
 
-fn project_facts() -> impl Strategy<Value = ProjectFacts> {
+fn project_facts() -> BoxedStrategy<ProjectFacts> {
     let runs = fact(
         (
             prop_oneof![3 => Just(0usize), 1 => 1usize..3],
             any::<bool>(),
             interrupted(),
+            prop::option::of(Just("other\nhost".to_string())),
+            prop::option::of(prop::option::of(Just(
+                "2026-11-22T10:00:00.000Z".to_string(),
+            ))),
         )
-            .prop_map(|(running, has_full_scan, interrupted)| RunFacts {
-                running,
-                has_full_scan,
-                interrupted,
-                ..RunFacts::default()
-            }),
+            .prop_map(
+                |(running, has_full_scan, interrupted, running_elsewhere, old)| RunFacts {
+                    running,
+                    // Only a counted run can be on another machine.
+                    running_elsewhere: running_elsewhere.filter(|_| running > 0),
+                    // Only the interrupted run can be past the hour there.
+                    interrupted_elsewhere: old.filter(|_| interrupted.is_some()).map(|started| {
+                        Elsewhere {
+                            host: "other-host".into(),
+                            started,
+                        }
+                    }),
+                    has_full_scan,
+                    interrupted,
+                },
+            ),
     );
     let counts = fact(
         (
@@ -1136,14 +1199,14 @@ fn project_facts() -> impl Strategy<Value = ProjectFacts> {
                 },
             ),
     );
-    (setup(), runs, counts, fact(small())).prop_map(|(setup, runs, files, unchecked_serious)| {
-        ProjectFacts {
+    (setup(), runs, counts, fact(small()))
+        .prop_map(|(setup, runs, files, unchecked_serious)| ProjectFacts {
             setup,
             runs,
             files,
             unchecked_serious,
-        }
-    })
+        })
+        .boxed()
 }
 
 fn facts() -> impl Strategy<Value = Facts> {
@@ -1246,4 +1309,96 @@ fn rerun_follows_the_source_label() {
         crate::deepsec::list_file_name("check-branch", 41, 1_700_000_000_000, 3)
     );
     assert_eq!(rerun_of(Some(&ours)), Rerun::Recipe(RECIPE_CHECK_BRANCH));
+}
+
+// Review round 2 F16 (a) and (b), repro R8. (a) A set whose every file is left out (a symbolic
+// link, over 8 MiB, a name deepsec cannot read) still shows its line with how many and that m
+// lists why, as the guide says; it is a plain line, since a check would pass nothing. (b) A set
+// git listed only in part (more files than its list cap) cannot be checked: the recipe refuses it,
+// so the line has no paid mark and no count, gives no step, and says how to narrow it.
+#[test]
+fn sets_at_their_limits_get_lines_that_fit() {
+    let mut f = base();
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 2,
+        behind: Some(0),
+        set: FileSet {
+            files: 1,
+            review: Fact::Known(ReviewTally {
+                left_out: 1,
+                ..ReviewTally::default()
+            }),
+            complete: true,
+        },
+    };
+    let a = advise(&f);
+    let line = a
+        .reminders
+        .iter()
+        .find(|r| r.id == REMINDER_BRANCH)
+        .expect("a line for a set whose files are all left out");
+    assert!(line.words.contains("1 left out"), "{line:?}");
+    assert_eq!((line.count, line.costs_money), (None, false), "{line:?}");
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 2,
+        behind: Some(0),
+        set: FileSet {
+            files: 6000,
+            review: Fact::Unknown("more than 5000 files; too many to check".into()),
+            complete: false,
+        },
+    };
+    let a = advise(&f);
+    let line = a
+        .reminders
+        .iter()
+        .find(|r| r.id == REMINDER_BRANCH)
+        .expect("a line for a set git listed in part");
+    assert_eq!((line.count, line.costs_money), (None, false), "{line:?}");
+    assert!(line.words.contains("narrow"), "{line:?}");
+    let s = a.next.unwrap();
+    assert!(!s.costs_money, "{s:?}");
+    assert_ne!(s.id, STEP_CHECK_BRANCH, "{s:?}");
+}
+
+// Review (Astra) round 2 F10, advice side: a reading that failed for one fact does not hide another
+// fact that was read. When the unstaged or new files cannot be listed but the staged ones can, the
+// staged files get their own counted line and check; no-remote and no-upstream are said as they are.
+#[test]
+fn a_failed_reading_does_not_hide_the_staged_files() {
+    let mut f = base();
+    git(&mut f).uncommitted = Fact::Unknown("git status failed".into());
+    git(&mut f).staged = Fact::Known(set(3, 3, 0));
+    let a = advise(&f);
+    let staged = a
+        .reminders
+        .iter()
+        .find(|r| r.id == REMINDER_STAGED)
+        .expect("a line for the staged files");
+    assert_eq!(staged.count, Some(3), "{staged:?}");
+    assert_eq!(staged.answer, Answer::Recipe(RECIPE_CHECK_STAGED));
+    assert!(
+        a.reminders
+            .iter()
+            .any(|r| r.id == REMINDER_UNCOMMITTED_UNKNOWN && r.words.contains("git status failed")),
+        "{a:?}"
+    );
+    assert_eq!(a.next.unwrap().id, STEP_CHECK_STAGED);
+    // With the uncommitted set known, the staged files are part of it: one line.
+    let mut f = base();
+    git(&mut f).staged = Fact::Known(set(3, 3, 0));
+    assert!(!advise(&f).reminders.iter().any(|r| r.id == REMINDER_STAGED));
+    // No remote and no upstream are the facts, each with its own line.
+    for (up, id) in [
+        (Upstream::NoRemote, REMINDER_NO_REMOTE),
+        (Upstream::NoUpstream, REMINDER_NO_UPSTREAM),
+    ] {
+        let mut f = base();
+        git(&mut f).uncommitted = Fact::Unknown("x".into());
+        git(&mut f).upstream = up;
+        let a = advise(&f);
+        assert!(a.reminders.iter().any(|r| r.id == id), "{a:?}");
+    }
 }
