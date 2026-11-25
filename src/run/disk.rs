@@ -11,6 +11,14 @@
 //! end; file records change when a batch finishes. Progress from disk is
 //! therefore per batch, like the output lines.
 //!
+//! The record's phase is not the end of the run: on SIGINT or SIGTERM
+//! deepsec 2.3.16 writes `error` at once (flushActiveRuns, cli.mjs
+//! 48130-48152), goes on with its batches when it does not exit (with the
+//! Pi agent it does not, 48146), and writes `done` at the end (73019). The
+//! real run of 2026-11-25 showed running -> error -> done in 22 s. So the
+//! watcher reads on for as long as its caller polls; the caller stops once
+//! the child has exited (the process is the authority, not the phase).
+//!
 //! Records are untrusted files (audit 3): a run id read from a record must
 //! have deepsec's run id format and be the record's own file name before
 //! it is used; the folders below the data root must be real folders, not
@@ -27,8 +35,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -44,7 +50,7 @@ pub struct DiskWatchConfig {
     /// Run records last modified before this time are ignored, so an old run
     /// whose pid was reused cannot match. Use the child's spawn time.
     pub not_before: SystemTime,
-    /// Time between polls (spawned watcher only).
+    /// Time between polls (the caller's loop).
     pub interval: Duration,
     /// A resume (`--run-id`): the run to watch. deepsec keeps the run's
     /// record (and the pid in it) and writes no new one when it resumes
@@ -63,9 +69,11 @@ pub enum DiskEvent {
     Progress(DiskProgress),
     /// A finding produced by this run appeared.
     Finding(DiskFinding),
-    /// The run record left `running` (`done` or `error`). The watcher polls
-    /// the file records once more, then stops.
-    RunEnded {
+    /// The run record says the run ended (`done` or `error`), or changed
+    /// that mark (a new phase or completedAt). Not final while the child
+    /// lives: deepsec writes `error` on SIGINT and `done` when it then
+    /// finishes; the newest mark counts.
+    RunMarked {
         phase: String,
         stats: RunRecordStats,
     },
@@ -82,6 +90,9 @@ pub struct DiskProgress {
     pub findings_by_severity: BTreeMap<String, u32>,
     /// Findings with a revalidation verdict from this run.
     pub verdicts: u32,
+    /// All findings, of any run, in the files with an analysis entry for
+    /// this run: the new ones and those the files had before.
+    pub findings_in_analyzed_files: u32,
     /// Sum of `analysisHistory[].costUsd` for this run; `None` when no entry
     /// has a cost.
     pub cost_usd: Option<f64>,
@@ -181,6 +192,8 @@ struct Contribution {
     cost_usd: Option<f64>,
     entries_without_cost: u32,
     verdicts: u32,
+    /// Readable findings in the record, of any run.
+    all_findings: u32,
     findings: Vec<(String, DiskFinding)>,
 }
 
@@ -209,6 +222,7 @@ fn contribution(rec: &FileRecord, run_id: &str) -> Contribution {
         let Ok(f) = Finding::deserialize(value) else {
             continue;
         };
+        c.all_findings += 1;
         if f.revalidation.as_ref().and_then(|r| r.run_id.as_deref()) == Some(run_id) {
             c.verdicts += 1;
         }
@@ -247,7 +261,8 @@ struct WatchedRun {
     run_id: String,
     /// The record file it was found in, `runs/<run_id>.json`.
     path: PathBuf,
-    ended: bool,
+    /// The last end mark reported: (phase, completedAt).
+    mark: Option<(String, Option<String>)>,
     /// A resume: the record's completedAt when the watch began. The phase
     /// the record had then belongs to the earlier attempt; only a new
     /// completedAt (deepsec's completeRun) ends this one.
@@ -272,6 +287,7 @@ fn since(cur: &Contribution, base: Option<&Contribution>) -> Contribution {
             .entries_without_cost
             .saturating_sub(b.entries_without_cost),
         verdicts: cur.verdicts.saturating_sub(b.verdicts),
+        all_findings: cur.all_findings,
         findings: cur
             .findings
             .iter()
@@ -338,7 +354,6 @@ pub struct DiskWatcher {
     seen_findings: HashSet<String>,
     /// A resume: each file's contribution when the watch began.
     baseline: Option<HashMap<PathBuf, Contribution>>,
-    done: bool,
 }
 
 /// Slack for coarse file timestamps when comparing with `not_before`.
@@ -353,7 +368,6 @@ impl DiskWatcher {
             last_progress: None,
             seen_findings: HashSet::new(),
             baseline: None,
-            done: false,
         }
     }
 
@@ -361,11 +375,6 @@ impl DiskWatcher {
     /// The run view takes the id from its events; the disk tests read it here.
     pub fn run_id(&self) -> Option<&str> {
         self.run.as_ref().map(|r| r.run_id.as_str())
-    }
-
-    /// True after the run ended and the final file poll was made.
-    pub fn is_done(&self) -> bool {
-        self.done
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -379,12 +388,10 @@ impl DiskWatcher {
         (real_dir(&project) && real_dir(&dir)).then_some(dir)
     }
 
-    /// One poll: find the run record, then read changed file records.
+    /// One poll: find the run record, then read changed file records. It
+    /// never stops by itself (see the module documentation).
     pub fn poll(&mut self) -> Vec<DiskEvent> {
         let mut events = Vec::new();
-        if self.done {
-            return events;
-        }
         if self.run.is_none() {
             match self.find_run() {
                 Some((rec, path)) => {
@@ -396,7 +403,7 @@ impl DiskWatcher {
                     self.run = Some(WatchedRun {
                         run_id: rec.run_id,
                         path,
-                        ended: false,
+                        mark: None,
                         resumed_from,
                     });
                 }
@@ -405,12 +412,9 @@ impl DiskWatcher {
         }
         // Read the run record before the files: if it already says "done",
         // the file records read below are complete.
-        let ended = self.check_run_end();
+        let marked = self.check_run_mark();
         self.poll_files(&mut events);
-        if let Some(e) = ended {
-            events.push(e);
-            self.done = true;
-        }
+        events.extend(marked);
         events
     }
 
@@ -450,11 +454,8 @@ impl DiskWatcher {
             .max_by(|a, b| a.0.created_at.cmp(&b.0.created_at))
     }
 
-    fn check_run_end(&mut self) -> Option<DiskEvent> {
+    fn check_run_mark(&mut self) -> Option<DiskEvent> {
         let run = self.run.as_mut()?;
-        if run.ended {
-            return None;
-        }
         let project = self.cfg.data_root.join(&self.cfg.project_id);
         if !real_dir(&project) || !real_dir(&project.join("runs")) {
             return None;
@@ -474,7 +475,11 @@ impl DiskWatcher {
         match rec.phase.as_deref() {
             Some("running") | None => None,
             Some(phase) => {
-                run.ended = true;
+                let mark = (phase.to_string(), rec.completed_at.clone());
+                if run.mark.as_ref() == Some(&mark) {
+                    return None;
+                }
+                run.mark = Some(mark);
                 // After a resume the record's stats are merged into the old
                 // ones (completeRun's Object.assign) with no way to tell which
                 // part is this resume: left out.
@@ -483,7 +488,7 @@ impl DiskWatcher {
                 } else {
                     rec.stats
                 };
-                Some(DiskEvent::RunEnded {
+                Some(DiskEvent::RunMarked {
                     phase: phase.to_string(),
                     stats,
                 })
@@ -554,6 +559,9 @@ impl DiskWatcher {
             progress.files_in_progress += u32::from(c.in_progress);
             progress.files_analyzed += u32::from(c.analyzed);
             progress.verdicts += c.verdicts;
+            if c.analyzed {
+                progress.findings_in_analyzed_files += c.all_findings;
+            }
             progress.entries_without_cost += c.entries_without_cost;
             if let Some(cost) = c.cost_usd {
                 progress.cost_usd = Some(progress.cost_usd.unwrap_or(0.0) + cost);
@@ -590,65 +598,6 @@ fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) {
             _ => {}
         }
     }
-}
-
-/// A watcher running on its own thread. The run view polls [`DiskWatcher`]
-/// from its own background job instead; this form is kept, with its tests,
-/// for callers without such a loop.
-#[derive(Debug)]
-pub struct DiskWatch {
-    pub events: Receiver<DiskEvent>,
-    stop: Option<Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl DiskWatch {
-    /// Stops the thread and waits for it. Also done on drop.
-    pub fn stop(&mut self) {
-        self.stop.take();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-impl Drop for DiskWatch {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// Starts polling every `cfg.interval`. The receiver disconnects after the
-/// run ended (final poll done) or after [`DiskWatch::stop`].
-pub fn spawn(cfg: DiskWatchConfig) -> io::Result<DiskWatch> {
-    let (tx, rx) = mpsc::channel();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let interval = cfg.interval;
-    let pid = cfg.pid;
-    let thread = thread::Builder::new()
-        .name(format!("deepsec-{pid}-disk"))
-        .spawn(move || {
-            let mut watcher = DiskWatcher::new(cfg);
-            loop {
-                for e in watcher.poll() {
-                    if tx.send(e).is_err() {
-                        return;
-                    }
-                }
-                if watcher.is_done() {
-                    return;
-                }
-                match stop_rx.recv_timeout(interval) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-        })?;
-    Ok(DiskWatch {
-        events: rx,
-        stop: Some(stop_tx),
-        thread: Some(thread),
-    })
 }
 
 #[cfg(test)]

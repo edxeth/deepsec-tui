@@ -75,7 +75,9 @@ pub struct NewFiles(pub crate::app::draft::RecipeFiles);
 pub const LIST_WRITTEN: &str = "The list of files is written when you start.";
 
 struct RemoteRead(Remote, Option<GitFacts>);
-struct LastCost(Option<f64>);
+/// The newest run of the command that recorded a cost above zero: the
+/// cost and when it started (local time, raw; cleaned when drawn).
+struct LastCost(Option<(f64, Option<String>)>);
 
 pub struct ReviewScreen {
     draft: Draft,
@@ -101,7 +103,7 @@ pub struct ReviewScreen {
     /// The deepsec program a launch starts (absolute path, shortened with
     /// ~), or why there is none; cleaned.
     program: Result<String, String>,
-    last_cost: Option<f64>,
+    last_cost: Option<(f64, Option<String>)>,
     /// Opened from the settings form: Back pops to it. Otherwise (Past
     /// runs) Back replaces the Review with the form.
     from_form: bool,
@@ -943,10 +945,18 @@ impl ReviewScreen {
                 format!("deepsec has no spending cap for {}.", spec.name)
             };
             push_wrapped(&mut lines, &cap, 2);
-            if let Some(cost) = self.last_cost {
+            if let Some((cost, started)) = &self.last_cost {
+                let when = started
+                    .as_deref()
+                    .map(|w| format!(" (started {})", clean_line(w, a)))
+                    .unwrap_or_default();
                 push_wrapped(
                     &mut lines,
-                    &format!("Your last {} run here cost ${cost:.2}.", spec.name),
+                    &format!(
+                        "Your last {} run here that recorded a cost: {}{when}.",
+                        spec.name,
+                        crate::ui::money::usd(Some(*cost))
+                    ),
                     2,
                 );
             }
@@ -1211,11 +1221,22 @@ impl Screen for ReviewScreen {
         {
             let name = spec.name.to_string();
             jobs.push(Action::spawn(move |r| {
+                // Newest first (list_runs). A run without a cost (killed,
+                // nothing to do) or with 0 (an agent that reports none)
+                // says nothing about what a run costs: skipped.
                 let cost = workspace::list_runs(&ws, &project).ok().and_then(|l| {
                     l.runs
                         .into_iter()
                         .filter(|run| run.kind.as_ref().is_some_and(|k| k.as_str() == name))
-                        .find_map(|run| run.cost_usd())
+                        .find_map(|run| {
+                            let c = run.cost_usd().filter(|c| c.is_finite() && *c > 0.0)?;
+                            let when = run
+                                .created_at
+                                .as_deref()
+                                .and_then(crate::ui::time::parse_iso)
+                                .and_then(crate::ui::time::short_local);
+                            Some((c, when))
+                        })
                 });
                 r.send(LastCost(cost));
             }));

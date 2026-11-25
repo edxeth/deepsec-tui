@@ -31,6 +31,9 @@ pub fn parse_line(text: &str) -> Option<Progress> {
         .or_else(|| direct_result(s))
         .or_else(|| batches_errored(s))
         .or_else(|| fatal(s))
+        .or_else(|| direct_files(s))
+        .or_else(|| agent_turn(s))
+        .or_else(|| tool_call(s))
 }
 
 /// A small cursor over the line. Every method returns `None` instead of
@@ -547,6 +550,46 @@ fn batches_errored(s: &str) -> Option<Progress> {
     let count = c.num()?;
     c.lit(" batch(es) errored \u{2014} exiting 1")?;
     Some(Progress::BatchesErrored { count })
+}
+
+// Real lines no parser takes, on purpose (evidence of 2026-11-25): the
+// run view knows them from its settings or shows nothing they name.
+//   `  Agent: pi (anthropic/claude-haiku-5-5)`, `  Root: /tmp/...`,
+//   `  Source: files-from:...`, `  Min severity: HIGH`,
+//   `  Re-investigating files with < 1 analyses`: the settings of the run;
+//   `Scanning 2 file(s)…`, `  1 candidate(s) across 2 file(s)`: the short
+//   scan step of a direct check;
+//   `  > Investigating 1 file(s) with Pi (...)`: names no file;
+//   `Next:` and the command after it: advice for a terminal user.
+
+fn direct_files(s: &str) -> Option<Progress> {
+    // 79297: console.log(`  Files: ${resolved.filePaths.length}`);
+    // Real: `  Files: 2`.
+    let mut c = Cur(s.strip_prefix("Files: ")?);
+    let files = c.num()?;
+    c.end()?;
+    Some(Progress::DirectFiles { files })
+}
+
+fn agent_turn(s: &str) -> Option<Progress> {
+    // 70451 (pi): message: `Pi turn ${turnCount} (${label})`, printed by
+    // 79112 (`  ${DIM}  ${ap.message}${RESET}`) in process.
+    // Real: `    Pi turn 1 (investigate)`, `  Pi turn 1 (revalidate)`.
+    let mut c = Cur(s.strip_prefix("Pi turn ")?);
+    let turn = c.num()?;
+    c.lit(" (")?;
+    c.rest()
+        .ends_with(')')
+        .then_some(Progress::AgentTurn { turn })
+}
+
+fn tool_call(s: &str) -> Option<Progress> {
+    // 79115 (process): console.log(`  ${CYAN}  tool:${RESET} ${ap.message}`);
+    // 79598 (revalidate): console.log(`  ${CYAN}tool:${RESET} ${ap.message}`);
+    // Real: `    tool: read: src/backup.ts`, `  tool: grep: .`.
+    s.strip_prefix("tool: ")
+        .filter(|m| !m.is_empty())
+        .map(|_| Progress::ToolCall)
 }
 
 fn fatal(s: &str) -> Option<Progress> {

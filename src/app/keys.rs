@@ -333,8 +333,8 @@ impl KeyId {
             KeyId::Force => d(
                 "ctrl+c",
                 "ctrl+c",
-                "force stop",
-                "While stopping: stop now. The batches in progress are lost.",
+                "end now",
+                "While stopping: end deepsec now instead of after the few seconds it gets to mark its run as ended. The batch in progress is lost either way.",
             ),
             KeyId::NextStep => d(
                 "w",

@@ -1874,8 +1874,48 @@ fn review_last_cost_comes_from_the_newest_run_with_a_cost() {
         r#"{"totalCostUsd": 0.9}"#,
     );
     let all = review_rows(ctx, process_draft(), 120, 36).join("\n");
+    let when = crate::ui::time::iso_short_local("2026-11-21T10:00:00.000Z");
     assert!(
-        all.contains("Your last process run here cost $11.06."),
+        all.contains(&format!(
+            "Your last process run here that recorded a cost: $11.06 (started {when})."
+        )),
+        "{all}"
+    );
+}
+
+// Item 3 (real run records of 2026-11-25): the newest process run was
+// killed and recorded no cost, the one before cost $0.0035; a recorded 0 is
+// skipped too. The line names that run's start and draws $0.0035, not $0.00.
+#[test]
+fn review_last_cost_keeps_a_small_cost_and_skips_zero() {
+    let (fx, ctx) = fixture();
+    write_run(
+        &fx,
+        "20261125162931-ef69ab4387747ec1",
+        "process",
+        "2026-11-25T16:29:31.957Z",
+        r#"{"filesProcessed": 3, "totalCostUsd": 0.0035469100000000003}"#,
+    );
+    write_run(
+        &fx,
+        "20261125163000-aaaaaaaaaaaaaaaa",
+        "process",
+        "2026-11-25T16:30:00.000Z",
+        r#"{"filesProcessed": 0, "totalCostUsd": 0}"#,
+    );
+    write_run(
+        &fx,
+        "20261125163229-c462da35b1ac48db",
+        "process",
+        "2026-11-25T16:32:29.050Z",
+        r#"{"filesProcessed": 0}"#,
+    );
+    let all = review_rows(ctx, process_draft(), 120, 36).join("\n");
+    let when = crate::ui::time::iso_short_local("2026-11-25T16:29:31.957Z");
+    assert!(
+        all.contains(&format!(
+            "Your last process run here that recorded a cost: $0.0035 (started {when})."
+        )),
         "{all}"
     );
 }

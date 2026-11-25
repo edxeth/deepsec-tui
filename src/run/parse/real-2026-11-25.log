@@ -1,0 +1,56 @@
+  [36m  tool:[0m read: src/backup.ts
+  [32m  Investigation complete (11.7s, 1 turns, 1 tool calls $0.002 2067 tokens)[0m
+  Batch 1/1 complete: 1 analyses, 4 findings (0 in flight, 1/1 done)
+
+  [2mProcessing complete: 1 analyses, 3 findings[0m
+[32mProcessing complete.[0m Run: [1m20261125163121-9d97a809e7f4d44b[0m
+  Analyses: 1
+  Findings: 3
+
+Next:
+[2mpnpm deepsec report --project-id lantern[0m
+[1mDirect process[0m project [1mlantern[0m
+  Source: files-from:/tmp/deepsec-real-run/xdg/cache/deepsec-tui/lists/check-uncommitted.3268651.1795624479147626762.1.list
+  Files: 2
+  Agent: pi (anthropic/claude-haiku-5-5)
+  Root: /tmp/deepsec-real-run/lantern
+
+[1mScanning 2 file(s)…[0m
+  [2m1 candidate(s) across 2 file(s)[0m
+
+[1mBatch 1/2[0m: Processing batch 1/2 (1 files, 1 in flight)
+  [32m>[0m Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)
+  [2m  Pi turn 1 (investigate)[0m
+  [36m  tool:[0m read: src/format.ts
+  [32m  Investigation complete (6.7s, 1 turns, 1 tool calls $0.001 998 tokens)[0m
+  Batch 1/2 complete: 1 analyses, 1 findings (0 in flight, 1/2 done)
+
+[1mBatch 2/2[0m: Processing batch 2/2 (1 files, 1 in flight)
+  [32m>[0m Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)
+  [2m  Pi turn 1 (investigate)[0m
+  [36m  tool:[0m read: src/greet.ts
+  [36m  tool:[0m grep: .
+  [32m  Investigation complete (6.2s, 1 turns, 2 tool calls $0.001 800 tokens)[0m
+  Batch 2/2 complete: 1 analyses, 0 findings (0 in flight, 2/2 done)
+
+  [2mProcessing complete: 2 analyses, 1 findings[0m
+[32mProcessing complete.[0m Run: [1m20261125163457-8dda4d0326e42245[0m
+  Analyses: 2
+  Findings: 1
+
+[1mProcessing[0m project [1mlantern[0m
+  Agent: pi (anthropic/claude-haiku-5-5)
+  Root: /tmp/deepsec-real-run/lantern
+
+  [33mRe-investigating files with < 1 analyses[0m
+[1mRevalidating[0m findings for project [1mlantern[0m
+  Agent: pi (anthropic/claude-haiku-5-5)
+  Min severity: HIGH
+
+[1m[1/2][0m Revalidating batch 1/2 (1 files, 6 findings, 1 in flight)
+  [2mPi turn 1 (revalidate)[0m
+  [36mtool:[0m read: src/backup.ts
+  [36mtool:[0m grep: .
+  [36mtool:[0m grep: .
+  [32mRevalidation complete (18.6s, 1 turns, 3 tool calls $0.003, 6 verdicts)[0m
+  [2mBatch 1/2: requested 6, returned 6, matched 6, persisted 6 (0 in flight, 1/2 done)[0m

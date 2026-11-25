@@ -190,6 +190,12 @@ pub enum Progress {
     BatchesErrored { count: u32 },
     /// A fatal CLI error line (`error: ...` from commander).
     Fatal { message: String },
+    /// Direct mode's `Files: N`: how many files the check reads.
+    DirectFiles { files: u32 },
+    /// The Pi agent began turn `turn` of a batch: `Pi turn N (label)`.
+    AgentTurn { turn: u32 },
+    /// The agent called a tool: `tool: <name>: <argument>`.
+    ToolCall,
 }
 
 /// How a child ended.

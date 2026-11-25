@@ -38,8 +38,14 @@ use crate::ui::clean::clean_line;
 use crate::ui::widgets::context_parts;
 use crate::workspace::{RunKind, RunScope};
 
-/// SIGKILL follows a forced stop (SIGTERM) after this long (DESIGN.md §5).
-const KILL_AFTER: Duration = Duration::from_secs(5);
+/// SIGKILL follows the stop's SIGINT after this long (DESIGN.md §5
+/// "Stopping a run"). deepsec 2.3.16 marks the run record `error` at once on
+/// SIGINT or SIGTERM (flushActiveRuns, cli.mjs 48130-48152) but does not
+/// exit while another listener for the signal is installed (48146), and
+/// the one from signal-exit, loaded with the Pi agent's proper-lockfile, is
+/// one: it goes on with every remaining batch. The grace gives the handler
+/// time to write the record and a deepsec that does exit time to do so.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How often the disk records are read.
 const DISK_INTERVAL: Duration = Duration::from_millis(500);
 /// Polls of the disk records after the child ended (its last writes).
@@ -49,7 +55,7 @@ const DISK_FINAL_POLLS: u32 = 2;
 enum RunMsg {
     Run(RunEvent),
     Disk(DiskEvent),
-    /// A forced stop escalated to SIGKILL.
+    /// The stop's SIGKILL was sent (deepsec did not end on the SIGINT).
     Killed,
 }
 
@@ -103,6 +109,8 @@ pub struct RunViewScreen {
     dialog: Option<StopDialog>,
     view: LogView,
     cancel: Arc<AtomicBool>,
+    /// Set by ctrl+c while stopping: SIGKILL now, without the rest of the grace.
+    kill_now: Arc<AtomicBool>,
     kill_after: Duration,
     ascii: bool,
     /// Opens the new run r offers after a stop (shared with Past runs).
@@ -112,7 +120,7 @@ pub struct RunViewScreen {
 /// Phase of the run, derived from the state.
 enum Phase {
     Running,
-    Stopping { forced: bool },
+    Stopping,
     Ended(End),
 }
 
@@ -159,7 +167,8 @@ impl RunViewScreen {
             dialog: None,
             view: LogView::default(),
             cancel: Arc::new(AtomicBool::new(false)),
-            kill_after: KILL_AFTER,
+            kill_now: Arc::new(AtomicBool::new(false)),
+            kill_after: STOP_GRACE,
             ascii,
             rerun: Rerunner::default(),
         }
@@ -253,9 +262,7 @@ impl RunViewScreen {
         match self.exit {
             Some(exit) => Phase::Ended(model::classify(self.command, exit, self.stop, &self.facts)),
             None if self.stop == StopReq::None => Phase::Running,
-            None => Phase::Stopping {
-                forced: self.stop == StopReq::Forced,
-            },
+            None => Phase::Stopping,
         }
     }
 
@@ -415,41 +422,38 @@ impl RunViewScreen {
         Action::None
     }
 
+    /// The stop (DESIGN.md §5 "Stopping a run"): SIGINT to the group, so
+    /// deepsec marks its run record as ended (`error`), then SIGKILL after
+    /// kill_after when the group is still there. deepsec does not stop on
+    /// the SIGINT (see STOP_GRACE), so waiting longer would only run more
+    /// batches. A second request (ctrl+c while stopping) sends SIGKILL now.
     fn begin_stop(&mut self, quit: bool) -> Action {
         self.dialog = None;
-        self.quit_after = quit;
-        let Some(c) = &self.control else {
-            return Action::None;
-        };
-        if let Err(e) = c.interrupt() {
-            return Action::err(format!("Could not stop deepsec: {e}"));
-        }
-        self.stop = StopReq::Graceful;
-        Action::None
-    }
-
-    /// SIGTERM now, SIGKILL after kill_after when the group is still there.
-    fn force_stop(&mut self) -> Action {
-        self.dialog = None;
+        self.quit_after |= quit;
         let Some(c) = self.control.clone() else {
             return Action::None;
         };
-        if self.stop == StopReq::Forced {
+        if self.stop == StopReq::Requested {
+            self.kill_now.store(true, Ordering::SeqCst);
             return Action::None;
         }
-        if let Err(e) = c.terminate() {
+        if let Err(e) = c.interrupt() {
             return Action::err(format!("Could not stop deepsec: {e}"));
         }
-        self.stop = StopReq::Forced;
+        self.stop = StopReq::Requested;
         let wait = self.kill_after;
         let cancel = Arc::clone(&self.cancel);
+        let now = Arc::clone(&self.kill_now);
         Action::spawn(move |rep| {
             let deadline = Instant::now() + wait;
             loop {
                 if c.try_wait().is_some() {
                     return;
                 }
-                if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) {
+                if Instant::now() >= deadline
+                    || now.load(Ordering::SeqCst)
+                    || cancel.load(Ordering::SeqCst)
+                {
                     let _ = c.kill();
                     rep.send(RunMsg::Killed);
                     return;
@@ -581,8 +585,10 @@ fn process_scope(values: &Values) -> RunScope {
     }
 }
 
-/// Read the run's records until the run ended (or the screen left), then a
-/// few more times for the last writes.
+/// Read the run's records until the child has exited (or the screen left),
+/// then a few more times for the last writes. The child's exit ends the
+/// watch, not the record's phase: deepsec marks the record `error` on a
+/// SIGINT and may go on and write `done` later (run::disk).
 fn watch_disk(
     cfg: DiskWatchConfig,
     control: &RunControl,
@@ -597,9 +603,6 @@ fn watch_disk(
             if !rep.send(RunMsg::Disk(e)) {
                 return;
             }
-        }
-        if watcher.is_done() {
-            return;
         }
         if control.try_wait().is_some() {
             after_exit += 1;
@@ -619,7 +622,8 @@ fn watch_disk(
 
 impl Drop for RunViewScreen {
     /// Leaving the app (quit, SIGTERM, SIGHUP, panic) never leaves the
-    /// child running: SIGTERM to its group, SIGKILL after kill_after.
+    /// child running: the stop's signals, SIGINT to its group, SIGKILL
+    /// after kill_after.
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(c) = &self.control {
@@ -641,7 +645,7 @@ fn end_child(c: &RunControl, grace: Duration) {
     if c.try_wait().is_some() {
         return;
     }
-    let _ = c.terminate();
+    let _ = c.interrupt();
     if wait(grace) {
         return;
     }
@@ -664,7 +668,7 @@ impl Screen for RunViewScreen {
         }
         match self.phase() {
             Phase::Running => vec![KeyId::Stop, KeyId::Scroll, KeyId::Newest, KeyId::Quit],
-            Phase::Stopping { .. } => vec![KeyId::Force, KeyId::Scroll, KeyId::Newest],
+            Phase::Stopping => vec![KeyId::Force, KeyId::Scroll, KeyId::Newest],
             Phase::Ended(end) => self.ended_keys(&end),
         }
     }
@@ -703,9 +707,9 @@ impl Screen for RunViewScreen {
                 });
                 Action::None
             }
-            (Phase::Stopping { .. }, KeyId::Force) => self.force_stop(),
-            (Phase::Stopping { .. }, KeyId::Back) => {
-                Action::note("deepsec is stopping. ctrl+c stops it now.")
+            (Phase::Stopping, KeyId::Force) => self.begin_stop(false),
+            (Phase::Stopping, KeyId::Back) => {
+                Action::note("deepsec is stopping. ctrl+c ends it now.")
             }
             (Phase::Ended(_), KeyId::Findings) => Action::Push(Box::new(FindingsScreen::new(ctx))),
             (Phase::Ended(end), KeyId::Run) => self.run_again(&end, ctx),
@@ -717,9 +721,10 @@ impl Screen for RunViewScreen {
     fn on_quit(&mut self, ev: &KeyEvent, _ctx: &Ctx) -> Action {
         let ctrl_c = is_ctrl_c(ev);
         if self.dialog.is_some() {
-            // DESIGN.md §5: a second ctrl+c while the dialog is open forces.
+            // DESIGN.md §5: a second ctrl+c while the dialog is open stops.
             return if ctrl_c {
-                self.force_stop()
+                let quit = self.dialog.is_some_and(|d| d.quit);
+                self.begin_stop(quit)
             } else {
                 Action::None
             };
@@ -732,10 +737,10 @@ impl Screen for RunViewScreen {
                 });
                 Action::None
             }
-            Phase::Stopping { .. } if ctrl_c => self.force_stop(),
-            Phase::Stopping { .. } => {
+            Phase::Stopping if ctrl_c => self.begin_stop(false),
+            Phase::Stopping => {
                 self.quit_after = true;
-                Action::note("deepsec-tui quits when the run has stopped. ctrl+c stops it now.")
+                Action::note("deepsec-tui quits when the run has stopped. ctrl+c ends it now.")
             }
             Phase::Ended(_) => Action::Quit(self.quit_code()),
         }
@@ -751,7 +756,7 @@ impl Screen for RunViewScreen {
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
         match key {
             KeyId::Stop if self.batched() => Some(
-                "Stop the run, after asking. ctrl+c does the same. Finished batches are kept; running it again continues with what is left. A change check makes its list again without the files already reviewed; only a check against a git ref (--diff) reads all its files again.",
+                "Stop the run, after asking. ctrl+c does the same. deepsec is ended within seconds: the batch in progress is lost, and what it used so far is paid for. Finished batches are kept; a new run continues with what is left. A change check makes its list again without the files already reviewed; only a check against a git ref (--diff) reads all its files again. To keep the batch in progress, let the run finish.",
             ),
             KeyId::Run => Some(
                 "Go to the review screen; nothing runs before you confirm there. After a process, re-check or triage run that did not finish: a new run that takes what is left, as Past runs offers. After a change check: the matching check, with its files listed again. Otherwise: the same settings again.",
@@ -785,10 +790,17 @@ impl Screen for RunViewScreen {
                 self.facts.apply_disk(ev);
                 Action::None
             }
-            RunMsg::Killed => Action::warn(format!(
-                "deepsec did not stop within {} s; sent SIGKILL.",
-                self.kill_after.as_secs()
-            )),
+            RunMsg::Killed => {
+                self.log.push(model::LogLine {
+                    gutter: model::Gutter::Warn,
+                    text: clean_line(
+                        "deepsec-tui ended deepsec (SIGKILL): deepsec does not stop by itself after an interrupt.",
+                        self.ascii,
+                    ),
+                    dim: false,
+                });
+                Action::None
+            }
         }
     }
 

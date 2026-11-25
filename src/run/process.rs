@@ -459,9 +459,14 @@ impl RunControl {
 }
 
 /// The child gets SIGTERM when this process dies, also by SIGKILL, which
-/// runs no handler and no destructor (validation D6). SIGTERM rather than
-/// SIGKILL lets deepsec run its shutdown handler (cli.mjs 48146), which
-/// ends its own children and saves the run state.
+/// runs no handler and no destructor (validation D6). A command that
+/// installs no handler (scan) dies of it. deepsec's process and revalidate
+/// only mark their run record `error` on it (flushActiveRuns, cli.mjs
+/// 48130-48152) and, with the Pi agent loaded, go on with their remaining
+/// batches to the end (they exit only when no other listener for the signal
+/// is installed, 48146; real run 2026-11-25). Every orderly exit of the
+/// app ends the child itself (the run view's stop, src/tui.rs), so this is
+/// the case of an app killed with SIGKILL only.
 ///
 /// Linux only: `prctl(PR_SET_PDEATHSIG)`. The signal is sent when the
 /// *thread* that spawned the child ends, not only the process: the app

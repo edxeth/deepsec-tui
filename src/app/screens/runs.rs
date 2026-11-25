@@ -1,10 +1,14 @@
 //! Past runs (DESIGN.md §8.9): the run records of the current project,
 //! newest first, and one true action per kind of run ([Offer]).
 //!
-//! Records are read off the UI thread. A run recorded as running is called
-//! running only while its pid is alive and belongs to a deepsec process on
-//! this host; otherwise it is unfinished. Nothing here starts a run: r
-//! opens the Review (or the model step, or the settings) of a new run.
+//! Records are read off the UI thread. The process is the authority, not
+//! the phase: a run is called running while its pid is alive and belongs to
+//! a deepsec process on this host, also when its record says `error`
+//! (deepsec 2.3.16 writes `error` on SIGINT or SIGTERM and goes on with its
+//! batches, flushActiveRuns cli.mjs 48130-48152, then writes `done`). A
+//! record that still says running with its process gone was killed (deepsec
+//! marks every orderly end). Nothing here starts a run: r opens the Review
+//! (or the model step, or the settings) of a new run.
 //!
 //! Why a new run and not a resume by run id (deepsec 2.3.16 cli.mjs): a
 //! process resumed with `--run-id` skips the files its own run still holds
@@ -49,10 +53,16 @@ use crate::workspace::{self, LoadWarning, RunKind, RunPhase, RunRecord};
 /// The state shown in the State column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
+    /// The record says done: it finished, also after a stop request.
     Done,
-    Failed,
+    /// The record says error and its process is gone: stopped (deepsec
+    /// writes error on SIGINT and SIGTERM) or failed (on an exception,
+    /// 73040-73045); the record cannot tell which.
+    EndedEarly,
     Running,
-    Unfinished,
+    /// The record still says running and its process is gone: ended by
+    /// SIGKILL or another signal deepsec does not handle, or a crash.
+    Killed,
     /// Recorded as running on another host (cleaned host name).
     Elsewhere(String),
     /// Recorded as running on another host and past deepsec's hour
@@ -189,21 +199,22 @@ impl RunsScreen {
             Offer::Scan => return super::start_command(CommandId::Scan, ctx),
             _ => {}
         }
-        // The process may have started or ended since the list was read.
-        if !matches!(row.state, State::Failed | State::ElsewhereOld(_)) {
+        // The process may have started or ended since the list was read; a
+        // run whose record says error may still be going (see the module).
+        if !matches!(row.state, State::ElsewhereOld(_)) {
             match run_life(row.pid, row.hostname.as_deref()) {
                 RunLife::Alive => {
                     return Action::warn(
                         "This run is still going in another terminal. Run it again once it stops.",
                     );
                 }
-                RunLife::Elsewhere(host) => {
+                RunLife::Elsewhere(host) if row.state != State::EndedEarly => {
                     return Action::warn(format!(
                         "This run is recorded as running on {}; deepsec-tui cannot check that machine. Look at it there.",
                         clean_line(&host, ctx.theme.ascii)
                     ));
                 }
-                RunLife::Dead => {}
+                _ => {}
             }
         }
         let Some(project) = self.project.clone() else {
@@ -377,21 +388,22 @@ fn offer(r: &RunRow) -> Offer {
     match &r.state {
         State::Running | State::Elsewhere(_) => return Offer::Live,
         State::Done => return Offer::Nothing,
-        State::Failed | State::Unfinished | State::ElsewhereOld(_) => {}
+        State::EndedEarly | State::Killed | State::ElsewhereOld(_) => {}
         State::Unknown(_) => return Offer::Other,
     }
     stopped_offer(
         r.kind.as_ref(),
         &r.scope,
         r.triage,
-        r.state == State::Failed,
+        matches!(r.state, State::EndedEarly | State::Killed),
     )
 }
 
 /// The new run for a run of this kind that stopped before it finished
 /// (failed, stopped, or out of credits), shared by Past runs and the run
 /// view. `triage`: a triage run, which deepsec records as revalidate.
-/// `failed`: the run failed (a scan is run again only then).
+/// `failed`: the run ended without finishing for sure (a scan is run
+/// again only then, not when it is only recorded elsewhere).
 pub(crate) fn stopped_offer(
     kind: Option<&RunKind>,
     scope: &workspace::RunScope,
@@ -492,7 +504,7 @@ impl RunsScreen {
         let mut s = vec![
             h(left("Started", 14, t)),
             h(left("Command", 12, t)),
-            h(left("State", 14, t)),
+            h(left("State", 15, t)),
         ];
         if wide {
             s.push(h(right("Files", 9, t)));
@@ -522,7 +534,7 @@ impl RunsScreen {
             cl(left(&r.kind_text, 12, t)),
             Piece::new(glyph, style),
             Piece::raw(" "),
-            cl(left(word, 12, t)),
+            cl(left(word, 13, t)),
         ];
         if wide {
             s.push(cl(right(&count(r.files, dash), 9, t)));
@@ -542,7 +554,7 @@ impl RunsScreen {
 
 const MODEL_W: usize = 22;
 /// Started + Command + State + Files + Outcome + Cost + 2 gaps + Model + gap.
-const WIDE_FIXED: usize = 14 + 12 + 14 + 9 + 12 + 9 + 2 + MODEL_W + 2;
+const WIDE_FIXED: usize = 14 + 12 + 15 + 9 + 12 + 9 + 2 + MODEL_W + 2;
 
 fn left(text: &str, cells: usize, t: &Theme) -> String {
     let v = fit(text, cells.saturating_sub(2), Fit::End, t);
@@ -562,9 +574,10 @@ fn right(text: &str, cells: usize, t: &Theme) -> String {
 fn state_word(s: &State) -> &str {
     match s {
         State::Done => "done",
-        State::Failed => "failed",
+        State::EndedEarly => "ended early",
         State::Running | State::Elsewhere(_) => "running",
-        State::Unfinished | State::ElsewhereOld(_) => "unfinished",
+        State::Killed => "killed",
+        State::ElsewhereOld(_) => "unfinished",
         State::Unknown(p) => p,
     }
 }
@@ -572,9 +585,9 @@ fn state_word(s: &State) -> &str {
 fn state_look(s: &State, t: &Theme) -> (&'static str, Style) {
     match s {
         State::Done => (t.g.ok, t.ok()),
-        State::Failed => (t.g.err, t.err()),
+        State::EndedEarly => (t.g.err, t.err()),
         State::Running | State::Elsewhere(_) => (t.g.running, t.fill()),
-        State::Unfinished | State::ElsewhereOld(_) => (t.g.unfinished, t.warn()),
+        State::Killed | State::ElsewhereOld(_) => (t.g.unfinished, t.warn()),
         State::Unknown(_) => ("?", t.text()),
     }
 }
@@ -588,12 +601,11 @@ fn count(n: Option<f64>, dash: &str) -> String {
 }
 
 /// DESIGN.md §8.9: a scan has no AI cost (the dash, as for a count that
-/// does not apply); a missing cost is unknown, never $0.
+/// does not apply); a missing cost is unknown, never $0 (ui::money).
 fn cost_text(r: &RunRow, dash: &str) -> String {
     match r.cost {
-        Some(c) if c.is_finite() && c >= 0.0 => format!("${c:.2}"),
-        _ if r.kind == Some(RunKind::Scan) => dash.to_string(),
-        _ => "unknown".into(),
+        None if r.kind == Some(RunKind::Scan) => dash.to_string(),
+        c => crate::ui::money::usd(c),
     }
 }
 
@@ -648,11 +660,15 @@ fn to_row(
     let host = || c(r.hostname.as_deref().unwrap_or_default());
     let state = match &r.phase {
         Some(RunPhase::Done) => State::Done,
-        Some(RunPhase::Error) => State::Failed,
+        // deepsec's mark after SIGINT or SIGTERM while it goes on.
+        Some(RunPhase::Error) => match run_life(r.pid, r.hostname.as_deref()) {
+            RunLife::Alive => State::Running,
+            _ => State::EndedEarly,
+        },
         // The same rule as the advice on Home.
         Some(RunPhase::Running) => match guidance::life_of(&r, files, guidance::now_secs()) {
             Life::Alive => State::Running,
-            Life::Dead => State::Unfinished,
+            Life::Dead => State::Killed,
             Life::Elsewhere => State::Elsewhere(host()),
             Life::ElsewhereOld => State::ElsewhereOld(host()),
         },
@@ -1026,20 +1042,28 @@ impl Screen for RunsScreen {
             (
                 "States".to_string(),
                 vec![
-                    (g.ok.to_string(), "done: the run finished.".to_string()),
                     (
-                        g.unfinished.to_string(),
-                        "unfinished: the run stopped before the end; r runs it again as a new run."
-                            .to_string(),
+                        g.ok.to_string(),
+                        "done: the run finished, also one that finished after a stop request.".to_string(),
                     ),
                     (
                         g.err.to_string(),
-                        "failed: deepsec recorded an error; r runs it again as a new run."
+                        "ended early: deepsec marked the run as ended with an error, which it does when the run is stopped and when it fails. Finished batches are kept; r runs the rest as a new run."
+                            .to_string(),
+                    ),
+                    (
+                        g.unfinished.to_string(),
+                        "killed: the record still says running and its process is gone (SIGKILL or a crash). Finished batches are kept; r runs the rest as a new run."
+                            .to_string(),
+                    ),
+                    (
+                        g.unfinished.to_string(),
+                        "unfinished: recorded as running on another machine whose locks are an hour old; deepsec takes its files back."
                             .to_string(),
                     ),
                     (
                         g.running.to_string(),
-                        "running: its deepsec process is still alive.".to_string(),
+                        "running: its deepsec process is still alive, also when its record says error after a stop request (deepsec goes on until it ends).".to_string(),
                     ),
                 ],
             ),
@@ -1411,9 +1435,11 @@ mod tests {
         assert_eq!(app.titles(), vec!["Past runs", "Settings"]);
     }
 
-    // A record that says running but whose pid is gone is unfinished and can be run again.
+    // A record that says running but whose pid is gone was killed (item 7:
+    // deepsec marks every orderly end, so 'unfinished' said too little) and
+    // can be run again.
     #[test]
-    fn running_record_with_dead_pid_is_unfinished_and_can_run_again() {
+    fn running_record_with_dead_pid_is_killed_and_can_run_again() {
         let (fx, ctx) = fixture();
         let v = record(
             PROC_ID,
@@ -1425,7 +1451,7 @@ mod tests {
         write(&fx, &v);
         let mut app = open(ctx);
         let screen = render(&mut app, 120, 36).join("\n");
-        assert!(screen.contains("unfinished"), "{screen}");
+        assert!(screen.contains("killed"), "{screen}");
         key(&mut app, KeyCode::Char('r'));
         assert_eq!(app.titles(), vec!["Past runs", "Review"]);
     }
@@ -1455,7 +1481,7 @@ mod tests {
     // A reused pid (alive, but not deepsec) does not keep a dead run running.
     #[cfg(target_os = "linux")]
     #[test]
-    fn running_record_whose_pid_is_another_program_is_unfinished() {
+    fn running_record_whose_pid_is_another_program_is_killed() {
         let (fx, ctx) = fixture();
         let mut child = std::process::Command::new("sleep")
             .arg("30")
@@ -1473,7 +1499,7 @@ mod tests {
         let screen = render(&mut app, 120, 36).join("\n");
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(screen.contains("unfinished"), "{screen}");
+        assert!(screen.contains("killed"), "{screen}");
     }
 
     // A run recorded on another host cannot be checked here: it is not run again from here
@@ -1525,6 +1551,71 @@ mod tests {
                 assert_eq!(app.titles(), vec!["Past runs", "Review"]);
             }
         }
+    }
+
+    // Item 7, with deepsec's phase flips (real run 4: running -> error on
+    // SIGINT -> done at the end; run 6: SIGINT then SIGKILL left error):
+    // the process decides. A record that says error while its deepsec
+    // process lives is running; one whose process is gone ended early; a
+    // record still saying running with its process gone was killed. Both
+    // ended states offer a new run; the running one offers none.
+    #[test]
+    fn states_follow_the_process_not_only_the_phase() {
+        for (phase, pid, word, offers) in [
+            ("error", std::process::id(), "running", false),
+            ("error", dead_pid(), "ended early", true),
+            ("running", dead_pid(), "killed", true),
+            ("done", dead_pid(), "done", false),
+        ] {
+            let (fx, ctx) = fixture();
+            let v = record(
+                PROC_ID,
+                "process",
+                phase,
+                "2026-11-25T16:29:31.957Z",
+                Some(pid),
+            );
+            write(&fx, &v);
+            let mut app = open(ctx);
+            let screen = render(&mut app, 120, 36).join("\n");
+            let row = screen.lines().find(|l| l.contains("process")).unwrap();
+            assert!(row.contains(word), "{phase}: {row}");
+            assert_eq!(
+                context(&mut app, 120, 36).contains("r runs it again"),
+                offers,
+                "{phase}"
+            );
+        }
+    }
+
+    // Item 3: the real runs' costs ($0.0017 to $0.0035, run records of
+    // 2026-11-25) are drawn with their digits, not as $0.00.
+    #[test]
+    fn small_costs_keep_their_digits() {
+        let (fx, ctx) = fixture();
+        let mut v = record(
+            PROC_ID,
+            "process",
+            "done",
+            "2026-11-25T16:29:31.957Z",
+            Some(1),
+        );
+        v["stats"] = json!({"filesProcessed": 3, "totalCostUsd": 0.0035469100000000003});
+        write(&fx, &v);
+        let mut v = record(
+            DONE_ID,
+            "process",
+            "done",
+            "2026-11-25T16:31:21.904Z",
+            Some(1),
+        );
+        v["stats"] = json!({"filesProcessed": 1, "totalCostUsd": 0.0017243249999999999});
+        write(&fx, &v);
+        let mut app = open(ctx);
+        let screen = render(&mut app, 120, 36).join("\n");
+        assert!(screen.contains("$0.0035"), "{screen}");
+        assert!(screen.contains("$0.0017"), "{screen}");
+        assert!(!screen.contains("$0.00 "), "{screen}");
     }
 
     // The brief: a cost deepsec did not record is unknown, never $0.

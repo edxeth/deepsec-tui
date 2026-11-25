@@ -136,6 +136,11 @@ pub struct Facts {
     pub in_flight: Option<u32>,
     pub quota: Option<String>,
     pub direct_findings: Option<u32>,
+    /// Direct mode: the files the check reads (`Files: N`).
+    pub direct_files: Option<u32>,
+    /// The agent's work in the batch going on: (newest turn, tool calls),
+    /// from the `Pi turn` and `tool:` lines since the last batch line.
+    pub agent: Option<(u32, u32)>,
     pub batches_errored: Option<u32>,
     pub nothing: Option<String>,
     /// revalidate totals: revalidated, requested, TP, FP, fixed, uncertain, duplicates.
@@ -159,6 +164,8 @@ impl Facts {
             in_flight: None,
             quota: None,
             direct_findings: None,
+            direct_files: None,
+            agent: None,
             batches_errored: None,
             nothing: None,
             revalidate: None,
@@ -186,12 +193,30 @@ impl Facts {
     }
 
     fn apply_progress(&mut self, p: &Progress, ascii: bool) {
+        if matches!(
+            p,
+            Progress::BatchStarted { .. }
+                | Progress::BatchFinished { .. }
+                | Progress::BatchFailed { .. }
+                | Progress::AgentFinished { .. }
+        ) {
+            self.agent = None;
+        }
         match p {
             Progress::BatchStarted { in_flight, .. }
             | Progress::BatchFinished { in_flight, .. } => self.in_flight = Some(*in_flight),
             Progress::BatchFailed {
                 in_flight: Some(n), ..
             } => self.in_flight = Some(*n),
+            Progress::DirectFiles { files } => self.direct_files = Some(*files),
+            Progress::AgentTurn { turn } => {
+                let tools = self.agent.map_or(0, |a| a.1);
+                self.agent = Some((*turn, tools));
+            }
+            Progress::ToolCall => {
+                let (turn, tools) = self.agent.unwrap_or((0, 0));
+                self.agent = Some((turn, tools.saturating_add(1)));
+            }
             Progress::QuotaExhausted { source } => {
                 self.quota = Some(clean_line(source, ascii).into_string());
             }
@@ -228,7 +253,7 @@ impl Facts {
             DiskEvent::RunFound { run_id, .. } => self.disk_run_id = Some(run_id),
             DiskEvent::Progress(p) => self.disk = Some(p),
             DiskEvent::Finding(_) => {}
-            DiskEvent::RunEnded { stats, .. } => self.run_record = Some(stats),
+            DiskEvent::RunMarked { stats, .. } => self.run_record = Some(stats),
         }
     }
 
@@ -350,14 +375,12 @@ fn number_before(text: &str, suffix: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Who asked the child to stop.
+/// Whether the user asked the child to stop (DESIGN.md §5 "Stopping a
+/// run"): SIGINT to the group, SIGKILL after the grace when it still runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReq {
     None,
-    /// The stop dialog: SIGINT to the group.
-    Graceful,
-    /// ctrl+c while stopping or in the dialog: SIGTERM, then SIGKILL.
-    Forced,
+    Requested,
 }
 
 /// How a run ended (DESIGN.md §8.7 "Mapping from exit", §9).
@@ -366,7 +389,7 @@ pub enum End {
     Done,
     Nothing(String),
     Findings(u32),
-    Stopped { forced: bool },
+    Stopped,
     Credits(String),
     NeedsInput,
     Limit,
@@ -379,10 +402,10 @@ pub enum End {
 /// rest (see crate::run::ExitMeaning for the exits of each command).
 pub fn classify(command: CommandId, exit: ExitOutcome, stop: StopReq, f: &Facts) -> End {
     let setup_protocol = matches!(command, CommandId::Init | CommandId::Setup);
+    // A run that still ended with exit 0 after the request finished: it is
+    // done, and its end is classified as any other.
     if stop != StopReq::None && !exit.success() {
-        return End::Stopped {
-            forced: stop == StopReq::Forced,
-        };
+        return End::Stopped;
     }
     if let Some(src) = &f.quota {
         return End::Credits(src.clone());
@@ -477,6 +500,14 @@ pub fn signal_name(sig: i32) -> String {
 pub fn fmt_time(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}m {:02}s", s / 60, s % 60)
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(first) => first.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -611,25 +642,45 @@ impl SentenceCtx<'_> {
         }
     }
 
-    pub fn stopping(&self, forced: bool) -> String {
-        if forced {
-            return "Stopping now. The batches in progress are lost.".into();
+    /// `grace`: how long deepsec gets after the interrupt before SIGKILL.
+    pub fn stopping(&self, grace: Duration) -> String {
+        let s = format!(
+            "Stopping. deepsec is ended within {} s",
+            grace.as_secs().max(1)
+        );
+        match self.lost(false) {
+            Some(lost) => format!("{s}; {lost}"),
+            None => format!("{s}."),
         }
-        if !self.batched {
-            return "Stopping. Waiting for deepsec to end.".into();
-        }
-        let cost = if self.costs_money {
-            "; they still cost money."
-        } else {
-            "."
+    }
+
+    /// What a stop loses, as the tail of a sentence: the work in flight,
+    /// paid for when the command costs money. None when nothing was in
+    /// flight. `past`: said after the end.
+    fn lost(&self, past: bool) -> Option<String> {
+        let paid = |they: &str| {
+            if self.costs_money {
+                if past {
+                    format!("; what {they} used is paid for.")
+                } else {
+                    format!("; what {they} used so far is paid for.")
+                }
+            } else {
+                ".".to_string()
+            }
         };
-        match self.facts.in_flight {
-            Some(n) if n > 0 => format!(
-                "Stopping. Waiting for {} to finish{cost}",
-                plural(n, "batch", "batches")
-            ),
-            _ => format!("Stopping. Waiting for the batches in progress to finish{cost}"),
+        let (was, were) = if past { ("was", "were") } else { ("is", "are") };
+        if !self.batched {
+            return self
+                .costs_money
+                .then(|| format!("the work in progress {was} lost{}", paid("it")));
         }
+        Some(match self.facts.in_flight {
+            Some(0) => return None,
+            Some(1) => format!("the batch in progress {was} lost{}", paid("it")),
+            Some(n) => format!("the {n} batches in progress {were} lost{}", paid("they")),
+            None => format!("any batch in progress {was} lost{}", paid("it")),
+        })
     }
 
     pub fn ended(&self, end: &End) -> String {
@@ -661,17 +712,29 @@ impl SentenceCtx<'_> {
                 let r = reason.trim_end_matches('.');
                 format!("Nothing to do: {r}.")
             }
-            End::Findings(n) => format!(
-                "Done. {}. enter opens them.",
-                plural(*n, "new finding", "new findings")
-            ),
-            End::Stopped { forced } => {
+            End::Findings(n) => {
+                let new = plural(*n, "new finding", "new findings");
+                // New and total where both are known: a file that had
+                // findings before keeps them (real run: 3 new beside 3).
+                match f.disk.as_ref() {
+                    Some(d) if d.findings_in_analyzed_files > *n && d.files_analyzed > 0 => {
+                        format!(
+                            "Done. {new}, {} in all in the {} it reviewed. enter opens them.",
+                            d.findings_in_analyzed_files,
+                            plural(d.files_analyzed, "file", "files")
+                        )
+                    }
+                    _ => format!("Done. {new}. enter opens them."),
+                }
+            }
+            End::Stopped => {
                 let mut s = match self.batches_of() {
                     Some(b) => format!("Stopped by you after {b} batches."),
                     None => "Stopped by you.".into(),
                 };
-                if *forced {
-                    s.push_str(" Forced stop: the batches in progress were lost.");
+                if let Some(lost) = self.lost(true) {
+                    s.push(' ');
+                    s.push_str(&capitalize(&lost));
                 }
                 format!("{s} {}", self.again())
             }

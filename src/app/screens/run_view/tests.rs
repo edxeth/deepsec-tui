@@ -656,14 +656,16 @@ while :; do sleep 0.1; done
     // What r opens after the stop: a_stopped_process_run_opens_a_new_run_through_the_rerun_recipe.
 }
 
-// §8.11 Stopping: ctrl+c forces with SIGTERM, then SIGKILL when the child still runs.
+// §5 Stopping a run: while stopping (SIGINT sent, grace running), ctrl+c
+// sends SIGKILL at once instead of after the grace. (Replaces the old
+// SIGTERM 'forced stop': deepsec treats SIGTERM as SIGINT, cli.mjs 48150-48151.)
 #[test]
-fn forced_stop_escalates_to_sigkill() {
+fn ctrl_c_while_stopping_ends_the_child_at_once() {
     let script = "#!/bin/sh\necho $$ > pid\ntrap '' INT TERM\necho 'Batch 1/4: Processing batch 1/4 (5 files, 3 in flight)'\nwhile :; do sleep 0.1; done\n";
     let (fx, ctx) = fixture(script);
     let p = plan(&fx, CommandId::Process);
     let mut app = start_with(ctx, |c| {
-        RunViewScreen::new(p, c).with_kill_after(Duration::from_millis(300))
+        RunViewScreen::new(p, c).with_kill_after(Duration::from_secs(60))
     });
     wait_for(&mut app, "Batch 1/4");
     let pid = read_pid(&fx);
@@ -672,18 +674,203 @@ fn forced_stop_escalates_to_sigkill() {
     key(&mut app, KeyCode::Enter);
     let t = text(&mut app);
     assert!(t.contains(&format!("{} stopping…", G.stopped)), "{t}");
-    assert!(t.contains("ctrl+c force stop"), "{t}");
+    assert!(t.contains("ctrl+c end now"), "{t}");
     std::thread::sleep(Duration::from_millis(200));
     app.poll_jobs();
     assert!(alive(pid), "the child ignores SIGINT");
     ctrl_c(&mut app);
     wait_for(&mut app, &format!("{} stopped", G.stopped));
-    let t = text(&mut app);
+    let t = flat(&mut app);
     assert!(
-        t.contains("Forced stop: the batches in progress were lost."),
+        t.contains("The 3 batches in progress were lost; what they used is paid for."),
         "{t}"
     );
     assert!(!alive(pid));
+}
+
+/// A fake deepsec that acts on SIGINT as deepsec 2.3.16 with the Pi agent
+/// did in the real run (evidence 07-process-run4-ctrl-c.transcript.txt,
+/// timeline run4: phase running 16:29:32 -> error 16:29:33 -> done
+/// 16:29:54, exit 0): the handler marks the run record `error` and the run
+/// goes on with its batches, then writes `done` and exits 0. Records
+/// shortened from the real ones.
+fn real_sigint_script() -> String {
+    let rec = |phase: &str, extra: &str| {
+        format!(
+            r#"printf '{{"runId":"{RUN}","projectId":"web-store","rootPath":"/x","createdAt":"2026-11-25T16:29:31.957Z","type":"process","phase":"{phase}","pid":%s,"hostname":"h","stats":{{}}{extra}}}' $$ > data/web-store/runs/{RUN}.json"#
+        )
+    };
+    format!(
+        r#"#!/bin/sh
+echo $$ > pid
+mkdir -p data/web-store/runs data/web-store/files/src
+{running}
+printf '{{"filePath":"src/db.ts","projectId":"web-store","status":"processing","lockedByRunId":"{RUN}","lockedAt":"2026-11-25T16:29:32.100Z","analysisHistory":[],"findings":[]}}' > data/web-store/files/src/db.ts.json
+mark_error() {{
+{error}
+}}
+trap mark_error INT TERM
+echo 'Processing project web-store'
+echo '  Agent: pi (anthropic/claude-haiku-5-5)'
+echo 'Batch 1/3: Processing batch 1/3 (1 files, 1 in flight)'
+echo '  > Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)'
+echo '    Pi turn 1 (investigate)'
+i=0; while [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done
+echo '    Investigation complete (4.7s, 1 turns, 1 tool calls $0.001 548 tokens)'
+echo '  Batch 1/3 complete: 1 analyses, 0 findings (0 in flight, 1/3 done)'
+{done}
+echo 'Processing complete. Run: {RUN}'
+exit 0
+"#,
+        running = rec("running", ""),
+        error = rec("error", r#","completedAt":"2026-11-25T16:29:33.190Z""#),
+        done = rec("done", r#","completedAt":"2026-11-25T16:29:54.382Z""#),
+    )
+}
+
+/// The real run 20261125163121-9d97a809e7f4d44b (timeline run2 16:31:22 ->
+/// 16:31:37, screens/stop): the record says `error` from the stop's SIGINT
+/// while the batch goes on; then src/backup.ts gets 3 new findings beside 3
+/// older ones, the record says `done`, and deepsec exits 0. Shortened.
+fn error_then_done_script() -> String {
+    const OLD: &str = "20261125162527-225b843abe8d0229";
+    let rec = |phase: &str, extra: &str| {
+        format!(
+            r#"printf '{{"runId":"{RUN}","projectId":"web-store","rootPath":"/x","createdAt":"2026-11-25T16:31:21.904Z","type":"process","phase":"{phase}","pid":%s,"hostname":"h","stats":{{{extra}}}}}' $$ > data/web-store/runs/{RUN}.json"#
+        )
+    };
+    let f = |sev: &str, run: &str| {
+        format!(
+            r#"{{"severity":"{sev}","vulnSlug":"x","title":"{sev} {run}","producedByRunId":"{run}"}}"#
+        )
+    };
+    let old = [f("CRITICAL", OLD), f("MEDIUM", OLD), f("BUG", OLD)].join(",");
+    let new = [f("HIGH", RUN), f("MEDIUM", RUN), f("BUG", RUN)].join(",");
+    format!(
+        r#"#!/bin/sh
+mkdir -p data/web-store/runs data/web-store/files/src
+{running}
+printf '{{"filePath":"src/backup.ts","status":"processing","lockedByRunId":"{RUN}","analysisHistory":[{{"runId":"{OLD}","costUsd":0.00186513}}],"findings":[{old}]}}' > data/web-store/files/src/backup.ts.json
+echo 'Processing project web-store'
+echo 'Batch 1/1: Processing batch 1/1 (1 files, 1 in flight)'
+sleep 0.6
+{error}
+sleep 1.2
+echo '    Investigation complete (11.7s, 1 turns, 1 tool calls $0.002 2067 tokens)'
+echo '  Batch 1/1 complete: 1 analyses, 4 findings (0 in flight, 1/1 done)'
+printf '{{"filePath":"src/backup.ts","status":"analyzed","analysisHistory":[{{"runId":"{OLD}","costUsd":0.00186513}},{{"runId":"{RUN}","costUsd":0.0017243249999999999}}],"findings":[{old},{new}]}}' > data/web-store/files/src/backup.ts.json
+{done}
+echo '  Processing complete: 1 analyses, 3 findings'
+echo 'Processing complete. Run: {RUN}'
+echo '  Analyses: 1'
+echo '  Findings: 3'
+exit 0
+"#,
+        running = rec("running", ""),
+        error = rec("error", "").replace(
+            r#""stats":{}"#,
+            r#""stats":{},"completedAt":"2026-11-25T16:31:30.061Z""#
+        ),
+        done = rec(
+            "done",
+            r#""filesProcessed":1,"findingsCount":3,"totalCostUsd":0.0017243249999999999"#
+        ),
+    )
+}
+
+// Item 2: the live counts follow the run until the child exits, past the
+// record's early `error` mark: the severities of the 3 new findings and
+// the batch's cost are shown at the end (the real run showed 0 everywhere
+// and $0.00 beside '3 new findings').
+#[test]
+fn counts_follow_the_run_past_an_early_error_mark() {
+    let (fx, ctx) = fixture(&error_then_done_script());
+    let mut app = start(&fx, ctx, CommandId::Process);
+    pump(&mut app, "end", |a, _| {
+        text(a).contains("done, 3 new findings")
+    });
+    // The last disk polls come after the exit.
+    pump(&mut app, "counts", |a, _| text(a).contains("▲ HIGH 1"));
+    let t = text(&mut app);
+    assert!(t.contains("■ MED 1"), "{t}");
+    assert!(t.contains("○ BUG 1"), "{t}");
+    assert!(t.contains("◆ CRIT 0"), "{t}");
+    // Item 5: new and total, as the file had 3 findings before.
+    assert!(
+        t.contains("Done. 3 new findings, 6 in all in the 1 file it reviewed."),
+        "{t}"
+    );
+    // Item 3: the batch's $0.0017 is not drawn as $0.00.
+    assert!(t.contains("Cost      $0.0017 "), "{t}");
+}
+
+// Item 4: a direct check says how many files it reads before its first
+// batch, and a long batch shows the agent's turn and tool calls (real
+// lines of the change check of 2026-11-25, 06-tui-stdout.txt).
+#[test]
+fn direct_files_and_agent_activity_are_shown() {
+    let script = "#!/bin/sh
+echo $$ > pid
+printf '\\033[1mDirect process\\033[0m project web-store\\n'
+echo '  Source: files-from:/tmp/list'
+echo '  Files: 2'
+echo '  Agent: pi (anthropic/claude-haiku-5-5)'
+sleep 0.5
+echo 'Batch 1/2: Processing batch 1/2 (1 files, 1 in flight)'
+echo '  > Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)'
+echo '    Pi turn 1 (investigate)'
+echo '    tool: read: src/greet.ts'
+echo '    tool: grep: .'
+while :; do sleep 0.1; done
+";
+    let (fx, ctx) = fixture(script);
+    let mut p = plan(&fx, CommandId::Process);
+    p.draft
+        .values
+        .insert("files-from".into(), "/tmp/list".into());
+    let mut app = start_with(ctx, |c| RunViewScreen::new(p, c));
+    wait_for(&mut app, "2 files to check, waiting for the first batch");
+    wait_for(&mut app, "1 running, agent turn 1, 2 tool calls");
+}
+
+// Real run 4 (item 1): deepsec does not stop on SIGINT; the stop must end
+// it anyway, soon, and keep deepsec's own end mark (`error`) in the run
+// record, which lets a new run take the held file back (isReclaimableLock,
+// cli.mjs 72703-72716). The dialog must not promise that deepsec finishes
+// the running batches and stops.
+#[test]
+fn stop_ends_a_deepsec_that_goes_on_after_sigint() {
+    let (fx, ctx) = fixture(&real_sigint_script());
+    let p = plan(&fx, CommandId::Process);
+    let mut app = start_with(ctx, |c| {
+        RunViewScreen::new(p, c).with_kill_after(Duration::from_millis(500))
+    });
+    wait_for(&mut app, "Pi turn 1");
+    let pid = read_pid(&fx);
+    key(&mut app, KeyCode::Esc);
+    let t = flat(&mut app);
+    assert!(!t.contains("will finish the batches"), "{t}");
+    assert!(t.contains("the batch in progress is lost"), "{t}");
+    assert!(t.contains("Keep running"), "{t}");
+    key(&mut app, KeyCode::Right);
+    let asked = Instant::now();
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &format!("{} stopped", G.stopped));
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(!alive(pid));
+    let t = flat(&mut app);
+    assert!(t.contains("Stopped by you after 0 of 3 batches."), "{t}");
+    assert!(
+        t.contains("The batch in progress was lost; what it used is paid for."),
+        "{t}"
+    );
+    let rec =
+        std::fs::read_to_string(fx.ws.join(format!("data/web-store/runs/{RUN}.json"))).unwrap();
+    assert!(rec.contains(r#""phase":"error""#), "{rec}");
 }
 
 // §5: q while running asks; "Stop run and quit" stops the child, then the app quits with its code.

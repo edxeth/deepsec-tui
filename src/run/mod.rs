@@ -7,7 +7,7 @@
 //!   unchanged through [`StdoutCopy`]).
 //! - [`parse_line`] recognises deepsec 2.3.16 `process`/`revalidate` lines.
 //! - [`RunStats`] folds events into totals, elapsed time and throughput.
-//! - [`disk::DiskWatch`] reads the same run from the data root (run record
+//! - [`disk::DiskWatcher`] reads the same run from the data root (run record
 //!   and file records), independent of the output stream.
 //!
 //! No UI, no async runtime: threads and `std::sync::mpsc`. Unix only.

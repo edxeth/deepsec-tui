@@ -2,13 +2,11 @@
 //! runMetaSchema 47960 and fileRecordSchema 47876).
 
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
-use super::{
-    DiskEvent, DiskFinding, DiskProgress, DiskWatchConfig, DiskWatcher, RunRecordStats, spawn,
-};
+use super::{DiskEvent, DiskFinding, DiskProgress, DiskWatchConfig, DiskWatcher, RunRecordStats};
 
 const RUN: &str = "20261124101010-0123456789abcdef";
 const PID: u32 = 4242;
@@ -121,7 +119,7 @@ fn resumed_run_is_watched_from_its_run_id() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, DiskEvent::RunEnded { .. } | DiskEvent::Finding(_))),
+            .any(|e| matches!(e, DiskEvent::RunMarked { .. } | DiskEvent::Finding(_))),
         "{events:?}"
     );
     if let Some(p) = progress_of(&events) {
@@ -160,7 +158,7 @@ fn resumed_run_is_watched_from_its_run_id() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, DiskEvent::RunEnded { .. }))
+            .any(|e| matches!(e, DiskEvent::RunMarked { .. }))
     );
     // deepsec's completeRun: a new phase and completedAt.
     let mut done = run_record(RUN, 1111, "done", "2026-11-24T10:10:10Z");
@@ -169,13 +167,12 @@ fn resumed_run_is_watched_from_its_run_id() {
     write(&runs(root).join(format!("{RUN}.json")), &done);
     let events = w.poll();
     assert!(
-        events.contains(&DiskEvent::RunEnded {
+        events.contains(&DiskEvent::RunMarked {
             phase: "done".into(),
             stats: super::RunRecordStats::default()
         }),
         "{events:?}"
     );
-    assert!(w.is_done());
 }
 
 // A resume id that is not a run id, or whose record is missing
@@ -462,10 +459,10 @@ fn half_written_file_is_retried() {
     assert_eq!(p.cost_usd, Some(0.5));
 }
 
-// Requirement: when the run record leaves "running", RunEnded carries its
-// stats and the watcher stops.
+// Requirement: when the run record leaves "running", RunMarked carries its
+// stats, once per mark.
 #[test]
-fn run_end_is_reported_once_and_stops() {
+fn run_end_mark_is_reported_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = runs(dir.path()).join(format!("{RUN}.json"));
     write(&path, &run_record(RUN, PID, "running", "t"));
@@ -477,7 +474,7 @@ fn run_end_is_reported_once_and_stops() {
     let events = w.poll();
     assert_eq!(
         events.last(),
-        Some(&DiskEvent::RunEnded {
+        Some(&DiskEvent::RunMarked {
             phase: "done".into(),
             stats: RunRecordStats {
                 files_processed: Some(3),
@@ -487,38 +484,106 @@ fn run_end_is_reported_once_and_stops() {
             },
         })
     );
-    assert!(w.is_done());
     assert_eq!(w.poll(), vec![]);
 }
 
-// Requirement: the spawned watcher polls at the interval, finds a run that
-// appears later, and its receiver ends after the run ended.
+// Item 2 (real run 20261125163121-9d97a809e7f4d44b, timeline run2 16:31:22
+// -> 16:31:37): deepsec wrote phase `error` on the stop's SIGINT, went on,
+// then wrote the file record with 3 new findings and phase `done`. The
+// watcher must keep reading after the first end mark, so the severities
+// and the cost of the batch finished after it are counted, and the newest
+// mark wins. Records shortened from the real ones.
 #[test]
-fn spawned_watcher_follows_run_to_end() {
+fn watcher_reads_on_after_an_early_error_mark() {
+    const REAL: &str = "20261125163121-9d97a809e7f4d44b";
+    const OLD: &str = "20261125162527-225b843abe8d0229";
     let dir = tempfile::tempdir().unwrap();
-    let mut watch = spawn(cfg(dir.path())).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    let path = runs(dir.path()).join(format!("{RUN}.json"));
-    write(&path, &run_record(RUN, PID, "running", "t"));
-    let first = watch.events.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(matches!(first, DiskEvent::RunFound { .. }), "{first:?}");
-    write(&path, &run_record(RUN, PID, "error", "t"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut ended = false;
-    loop {
-        match watch
-            .events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            Ok(DiskEvent::RunEnded { phase, .. }) => {
-                assert_eq!(phase, "error");
-                ended = true;
-            }
-            Ok(_) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(e) => panic!("watcher did not end: {e:?}"),
+    let root = dir.path();
+    let path = runs(root).join(format!("{REAL}.json"));
+    let rec = |phase: &str, extra: serde_json::Value| {
+        let mut v = run_record(REAL, PID, phase, "2026-11-25T16:31:21.904Z");
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
         }
-    }
-    assert!(ended);
-    watch.stop();
+        v
+    };
+    let backup = files(root).join("src/backup.ts.json");
+    let old = || {
+        vec![
+            finding("CRITICAL", "path-traversal", "a", Some(OLD)),
+            finding("MEDIUM", "other", "b", Some(OLD)),
+            finding("BUG", "other", "c", Some(OLD)),
+        ]
+    };
+    write(&path, &rec("running", json!({})));
+    write(
+        &backup,
+        &file_record(
+            "src/backup.ts",
+            "processing",
+            Some(REAL),
+            json!([{ "runId": OLD, "costUsd": 0.00186513 }]),
+            json!(old()),
+        ),
+    );
+    let mut w = DiskWatcher::new(cfg(root));
+    w.poll();
+    // 16:31:30: the SIGINT handler's mark.
+    write(
+        &path,
+        &rec(
+            "error",
+            json!({ "completedAt": "2026-11-25T16:31:30.061Z" }),
+        ),
+    );
+    let events = w.poll();
+    assert!(
+        events.contains(&DiskEvent::RunMarked {
+            phase: "error".into(),
+            stats: RunRecordStats::default()
+        }),
+        "{events:?}"
+    );
+    // 16:31:37: the batch finished after the mark, then completeRun.
+    let mut all = old();
+    all.extend([
+        finding("HIGH", "path-traversal", "d", Some(REAL)),
+        finding("MEDIUM", "other", "e", Some(REAL)),
+        finding("BUG", "other", "f", Some(REAL)),
+    ]);
+    write(
+        &backup,
+        &file_record(
+            "src/backup.ts",
+            "analyzed",
+            None,
+            json!([
+                { "runId": OLD, "costUsd": 0.00186513 },
+                { "runId": REAL, "costUsd": 0.0017243249999999999 }
+            ]),
+            json!(all),
+        ),
+    );
+    write(
+        &path,
+        &rec(
+            "done",
+            json!({
+                "completedAt": "2026-11-25T16:31:36.957Z",
+                "stats": { "filesProcessed": 1, "findingsCount": 3, "totalCostUsd": 0.0017243249999999999 }
+            }),
+        ),
+    );
+    let events = w.poll();
+    let p = progress_of(&events).expect("progress after the error mark");
+    assert_eq!(p.findings(), 3, "{p:?}");
+    assert_eq!(p.findings_by_severity.get("HIGH"), Some(&1));
+    // Item 5: the file's older findings count in the total.
+    assert_eq!(p.findings_in_analyzed_files, 6, "{p:?}");
+    let cost = p.cost_usd.expect("cost of the batch");
+    assert!((cost - 0.001724325).abs() < 1e-12, "{cost}");
+    assert!(
+        matches!(events.last(), Some(DiskEvent::RunMarked { phase, .. }) if phase == "done"),
+        "{events:?}"
+    );
 }

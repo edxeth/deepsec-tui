@@ -1183,7 +1183,10 @@ const REVALIDATE: CommandSpec = CommandSpec {
         flag(
             "limit",
             "Most files to re-check",
-            "Re-checks findings in at most this many files.",
+            // cli.mjs 73146-73148: the limit cuts the list of files; every
+            // matching finding of a kept file goes in (real run: --limit 2
+            // sent all 6 findings of one file as one batch).
+            "Counts files, not findings: re-checks every matching finding in at most this many files.",
             POSITIVE,
             "all files",
             Common,

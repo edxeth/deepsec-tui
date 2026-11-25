@@ -555,7 +555,7 @@ fn unknown_lines_are_not_parsed() {
         "   ",
         "  Agent: pi (zai/glm-5.2)",
         "  Root: /src",
-        "  \x1b[36m  tool:\x1b[0m Read: src/app/page.tsx",
+        // A 'tool:' line is a known form since item 4 (ToolCall).
         "      Turn 3 (12s, 4 tool calls)",
         "Batch x/2: Processing batch",
         "Batch 1/2 complete: lots",
@@ -801,4 +801,63 @@ proptest! {
             other => prop_assert!(false, "unexpected {:?}", other),
         }
     }
+}
+
+// Item 4: real lines of deepsec 2.3.16 with the Pi agent (evidence of
+// 2026-11-25: 06-tui-stdout.txt, 13-revalidate.raw; shortened, ANSI kept).
+// The lines the run view uses are parsed: the direct check's file total,
+// the agent's turns and its tool calls. The rest stay unmatched on purpose
+// (the run view already knows them from its settings, or they name nothing
+// it shows; see parse.rs).
+const REAL_LOG: &str = include_str!("real-2026-11-25.log");
+
+#[test]
+fn real_lines_used_by_the_run_view_are_parsed() {
+    let parsed: Vec<(String, Option<Progress>)> = REAL_LOG
+        .lines()
+        .map(|l| (strip_ansi(l).trim().to_string(), parse_raw(l)))
+        .collect();
+    let of = |line: &str| {
+        parsed
+            .iter()
+            .find(|(t, _)| t == line)
+            .unwrap_or_else(|| panic!("{line} is not in the log"))
+            .1
+            .clone()
+    };
+    assert_eq!(of("Files: 2"), Some(Progress::DirectFiles { files: 2 }));
+    assert_eq!(
+        of("Pi turn 1 (investigate)"),
+        Some(Progress::AgentTurn { turn: 1 })
+    );
+    assert_eq!(
+        of("Pi turn 1 (revalidate)"),
+        Some(Progress::AgentTurn { turn: 1 })
+    );
+    assert_eq!(of("tool: read: src/format.ts"), Some(Progress::ToolCall));
+    assert_eq!(of("tool: grep: ."), Some(Progress::ToolCall));
+    for unused in [
+        "Agent: pi (anthropic/claude-haiku-5-5)",
+        "Root: /tmp/deepsec-real-run/lantern",
+        "Source: files-from:/tmp/deepsec-real-run/xdg/cache/deepsec-tui/lists/check-uncommitted.3268651.1795624479147626762.1.list",
+        "Scanning 2 file(s)\u{2026}",
+        "1 candidate(s) across 2 file(s)",
+        "> Investigating 1 file(s) with Pi (anthropic/claude-haiku-5-5)",
+        "Min severity: HIGH",
+        "Re-investigating files with < 1 analyses",
+        "Next:",
+    ] {
+        assert_eq!(of(unused), None, "{unused}");
+    }
+}
+
+// The new forms do not take lines of other forms: a summary 'Files:' of
+// another command (78819) and a 'tool:' that is a word of a message.
+#[test]
+fn new_forms_are_exact() {
+    assert_eq!(parse_line("Files: 3 analyzed, 1 pending"), None);
+    assert_eq!(parse_line("Files: "), None);
+    assert_eq!(parse_line("Pi turn x (investigate)"), None);
+    assert_eq!(parse_line("Pi turn 2"), None);
+    assert_eq!(parse_line("tools: read"), None);
 }
