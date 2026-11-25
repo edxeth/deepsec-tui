@@ -64,9 +64,23 @@
 //! first commands ask git for its work tree, git folder and common folder,
 //! and each must be the granted one (path, device, inode, creation time),
 //! else nothing else is read ([NotAvailable::NotTheTrustedRepository], naming
-//! the part that differs). A retry checks again. What remains: a folder
-//! swapped between that check and a later command of the same reading is
-//! seen only by the end-of-reading comparison below.
+//! the part that differs). The repository on disk is compared with the
+//! grant again before every later command; a difference stops the
+//! reading there and returns only the refusal.
+//!
+//! # Stopping a reading ([Cancel])
+//!
+//! Every reading takes a cancel signal. It is asked before each command
+//! (with the caller's own check: the app asks whether the trust store
+//! still holds this very grant), and the runner polls it while a command
+//! runs: once given, the running command's process group is killed and no
+//! command starts after it. A stopped reading answers
+//! [NotAvailable::Cancelled] for every fact; nothing it read is returned.
+//! What remains: a command that started before the signal or the change
+//! ran in full or in part; a folder swapped while one command runs is seen
+//! at the next command or by the end-of-reading comparison below, not
+//! during that command; trust withdrawn by another program is seen at the
+//! next command (the app's own "off" gives the signal at once).
 //!
 //! The facts come from many commands, not one snapshot. The repository's
 //! identity and the status data of HEAD, the index, packed-refs and the
@@ -79,8 +93,12 @@
 //! [NotAvailable::ChangedDuringRead] for every fact. Work tree files are
 //! read live and are not covered: a file edited during the reading may show
 //! in its old or new state. Configuration (the filter and hook inventory)
-//! is read once at the start; a change to it during the reading is not
-//! detected.
+//! is read at the start and again at the end; a difference reads again,
+//! as a ref change does. A driver configured in the middle of a reading
+//! is not neutralised for the commands between its creation and the end
+//! (the second reading neutralises it; the first one's facts are dropped).
+//! The inventory is bounded (1,000 drivers and hooks, 64 KiB of names);
+//! a larger one refuses the reading.
 //!
 //! # Read-only
 //!
@@ -91,8 +109,8 @@
 //! split index (`core.splitIndex`) on every read of the index
 //! (read-cache.c, freshen_shared_index), whatever the lock settings. So
 //! in a git folder with a `sharedindex.*` file every command that loads
-//! the index is left out: the three index facts (staged, unstaged,
-//! untracked) and the two history sets, whose `diff-tree` loads the index
+//! the index is left out: the index facts (staged, unstaged,
+//! untracked, tracked) and the two history sets, whose `diff-tree` loads the index
 //! too (measured on git 2.56.1) ([NotAvailable::SplitIndex]). Measured
 //! clean on a split index: every `rev-parse`, `config`, `symbolic-ref`,
 //! `for-each-ref`, `merge-base` and `rev-list --count` of the table below,
@@ -123,6 +141,7 @@
 //! | `diff-files --raw -z --no-renames --ignore-submodules=all --relative` | index, lstat of work tree files | reads a file only for a racy entry, through built-in conversions; drivers emptied; never enters submodules (measured: without `--ignore-submodules=all` it runs `git status` in a dirty submodule, under that submodule's own config) |
 //! | `hash-object -- <paths>` | the listed work tree files | without `-w` it writes nothing; built-in conversions only, drivers emptied |
 //! | `ls-files -z --others --exclude-standard` | directories, ignore files | does not read file contents or enter nested repositories |
+//! | `ls-files -z --cached` | index | index only (the tracked files, for the app's refresh stamp) |
 //! | `diff-tree -r --raw -z --no-renames --ignore-submodules=all --relative <oid> <oid>` | trees | no work tree, raw output |
 //!
 //! Never used: `status`, `diff` (measured: porcelain `git diff --name-only`
@@ -187,7 +206,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub use parse::FileSet;
-pub use runner::{Git, GitError, LocateError, MIN_VERSION, Output, run_bounded};
+pub use runner::{
+    Cancel, Check, Git, GitError, LocateError, MIN_VERSION, Output, run_bounded, run_bounded_until,
+};
 
 use parse::{Collect, RawEntry};
 
@@ -247,6 +268,10 @@ pub enum NotAvailable {
     /// HEAD, the index, the refs or the repository changed while the facts
     /// were read, twice in a row: the sets would mix two moments.
     ChangedDuringRead,
+    /// The reading was stopped by its [Cancel] signal (trust withdrawn,
+    /// another project, a newer reading, the screen gone); `why` says
+    /// which. Its facts are never shown.
+    Cancelled { why: String },
     /// A git command failed, timed out or printed too much.
     Git(GitError),
 }
@@ -315,6 +340,7 @@ impl std::fmt::Display for NotAvailable {
                 f,
                 "the repository changed while git was read (twice); try again"
             ),
+            NotAvailable::Cancelled { why } => write!(f, "the git reading was stopped: {why}"),
             NotAvailable::Git(e) => write!(f, "{e}"),
         }
     }
@@ -325,6 +351,17 @@ impl From<GitError> for NotAvailable {
         NotAvailable::Git(e)
     }
 }
+
+/// The most filter drivers and configured hooks a reading neutralises;
+/// more refuses the reading.
+const INVENTORY_MAX: usize = 1000;
+/// The most bytes of their names, in all.
+const INVENTORY_BYTES: usize = 64 * 1024;
+
+/// The most tracked files listed by default ([Options::max_tracked]): the
+/// app's refresh stats each of them every few seconds, and above this it
+/// falls back to a slower full reading (`app::guidance::watch`).
+pub const TRACKED_CAP: usize = 20_000;
 
 /// Limits of one reading.
 #[derive(Clone, Debug)]
@@ -338,6 +375,8 @@ pub struct Options {
     pub max_output: usize,
     /// The longest list in a [FileSet]; the rest is counted in `more`.
     pub max_files: usize,
+    /// The longest list of tracked files ([Facts::tracked]).
+    pub max_tracked: usize,
 }
 
 impl Default for Options {
@@ -347,6 +386,7 @@ impl Default for Options {
             total_budget: Duration::from_secs(30),
             max_output: 16 * 1024 * 1024,
             max_files: 5000,
+            max_tracked: TRACKED_CAP,
         }
     }
 }
@@ -432,6 +472,9 @@ pub struct Facts {
     /// Files changed on this branch since the merge base with origin's
     /// default branch.
     pub since_default_base: Fact<FileSet>,
+    /// Every file in the index inside the project folder (`ls-files`),
+    /// at most [Options::max_tracked]; the rest counted in `more`.
+    pub tracked: Fact<FileSet>,
 }
 
 impl Facts {
@@ -446,7 +489,8 @@ impl Facts {
             unstaged: Err(why.clone()),
             untracked: Err(why.clone()),
             ahead_of_upstream: Err(why.clone()),
-            since_default_base: Err(why),
+            since_default_base: Err(why.clone()),
+            tracked: Err(why),
         }
     }
 }
@@ -489,11 +533,24 @@ impl Reader {
     /// git commands (some tens of milliseconds on a small repository; never
     /// longer than [Options::total_budget] plus one command's grace); run
     /// it off the interface thread.
-    pub fn read_granted(&self, grant: &crate::trust::TrustEntry) -> Facts {
-        self.read_at(grant.root(), grant.repo.as_ref())
+    ///
+    /// `cancel` stops the reading (see [Cancel]): it is asked before each
+    /// command, together with the on-disk identity check, and a command
+    /// that runs when it is given is killed with its process group. A
+    /// stopped reading answers [NotAvailable::Cancelled] for every fact
+    /// (or the identity refusal that stopped it), never a partial result.
+    pub fn read_granted(&self, grant: &crate::trust::TrustEntry, cancel: &Cancel) -> Facts {
+        self.read_at(grant.root(), grant.repo.as_ref(), cancel)
     }
 
-    fn read_at(&self, project_root: &Path, granted: Option<&crate::trust::RepoIdentity>) -> Facts {
+    fn read_at(
+        &self,
+        project_root: &Path,
+        granted: Option<&crate::trust::RepoIdentity>,
+        cancel: &Cancel,
+    ) -> Facts {
+        let stopped =
+            |root: PathBuf| Facts::unavailable(root, NotAvailable::Cancelled { why: cancel.why() });
         let deadline = Instant::now() + self.opts.total_budget;
         let root = match std::fs::canonicalize(project_root) {
             Ok(r) => r,
@@ -521,9 +578,22 @@ impl Reader {
         // change reads again once, a second change gives no facts.
         let mut facts = None;
         for _ in 0..2 {
+            if cancel.check_now() {
+                return stopped(root);
+            }
             let before = Stamp::now(&root);
             let mut refs_same = true;
-            let f = self.read_once(&root, granted, deadline, &mut refs_same);
+            let refused = std::cell::RefCell::new(None);
+            let f = self.read_once(&root, granted, deadline, cancel, &refused, &mut refs_same);
+            // The repository changed between two commands: nothing read
+            // from it is returned, only the refusal.
+            if let Some(why) = refused.take() {
+                return Facts::unavailable(root, why);
+            }
+            if cancel.is_cancelled() {
+                // Stopped part way: nothing of what was read.
+                return stopped(root);
+            }
             if refs_same && Stamp::now(&root) == before {
                 return f;
             }
@@ -544,7 +614,7 @@ impl Reader {
             (root, id)
         });
         match now {
-            Ok((root, id)) => self.read_at(&root, id.as_ref()),
+            Ok((root, id)) => self.read_at(&root, id.as_ref(), &Cancel::new()),
             Err(e) => Facts::unavailable(
                 project_root.to_path_buf(),
                 NotAvailable::RootUnreadable {
@@ -559,6 +629,8 @@ impl Reader {
         root: &Path,
         granted: Option<&crate::trust::RepoIdentity>,
         deadline: Instant,
+        cancel: &Cancel,
+        refused: &std::cell::RefCell<Option<NotAvailable>>,
         refs_same: &mut bool,
     ) -> Facts {
         let root = root.to_path_buf();
@@ -572,6 +644,10 @@ impl Reader {
             dir: &root,
             extra: Vec::new(),
             deadline,
+            cancel,
+            granted,
+            refused,
+            config_moved: std::cell::Cell::new(false),
         };
         let repo = match run.repo_state() {
             Ok(r) => r,
@@ -607,13 +683,14 @@ impl Reader {
         // refs, merge bases and counts need no index and are read.
         let split = has_split_index(&repo.git_dir);
         let no = || Err(NotAvailable::SplitIndex);
-        let (staged, unstaged, untracked) = if split {
-            (no(), no(), no())
+        let (staged, unstaged, untracked, tracked) = if split {
+            (no(), no(), no(), no())
         } else {
             (
                 run.staged(head_oid.as_deref(), &head, max),
                 run.unstaged(max),
                 run.untracked(max),
+                run.tracked(self.opts.max_tracked),
             )
         };
         let (ahead_of_upstream, since_default_base) = if split {
@@ -626,7 +703,11 @@ impl Reader {
         };
         #[cfg(test)]
         tests::late_read();
-        *refs_same = run.refs_unchanged(&head, &upstream, &default_branch);
+        *refs_same = !run.config_moved.get()
+            && run.refs_unchanged(&head, &upstream, &default_branch)
+            // A driver or hook configured during the reading was not
+            // neutralised for the commands after it: read again.
+            && run.config_overrides().ok().as_ref() == Some(&run.extra);
         Facts {
             root,
             repo: Ok(repo),
@@ -638,16 +719,26 @@ impl Reader {
             untracked,
             ahead_of_upstream,
             since_default_base,
+            tracked,
         }
     }
 }
 
-/// One reading: the folder, the driver overrides and the deadline.
+/// One reading: the folder, the driver overrides, the deadline, the
+/// cancel signal and the granted repository (checked before each command).
 struct Run<'a> {
     git: &'a Git,
     dir: &'a Path,
     extra: Vec<(OsString, OsString)>,
     deadline: Instant,
+    cancel: &'a Cancel,
+    granted: Option<&'a crate::trust::RepoIdentity>,
+    /// The identity refusal that stopped the reading, if one did.
+    refused: &'a std::cell::RefCell<Option<NotAvailable>>,
+    /// The driver and hook inventory differed from [Run::extra] before a
+    /// command that reads work tree files through conversions: the
+    /// reading is made again.
+    config_moved: std::cell::Cell<bool>,
 }
 
 fn shown(args: &[&OsStr]) -> String {
@@ -673,8 +764,26 @@ fn unexpected(args: &[&OsStr], output: &[u8]) -> GitError {
 }
 
 impl Run<'_> {
+    /// One command, after the checks of [Reader::read_granted]: the cancel
+    /// signal (with its own check), then the repository on disk must still
+    /// be the granted one; a failed identity check gives the signal.
     fn exec(&self, args: &[&OsStr]) -> Result<runner::Output, GitError> {
-        self.git.run(self.dir, &self.extra, args, self.deadline)
+        let stop = || GitError::Cancelled { args: shown(args) };
+        if self.cancel.check_now() {
+            return Err(stop());
+        }
+        if let Err(why) = on_disk_as_granted(self.dir, self.granted) {
+            self.cancel.cancel(why.to_string());
+            *self.refused.borrow_mut() = Some(why);
+            return Err(stop());
+        }
+        self.git.run_until(
+            self.dir,
+            &self.extra,
+            args,
+            self.deadline,
+            Some(self.cancel),
+        )
     }
 
     /// stdout of a command that must succeed.
@@ -774,8 +883,13 @@ impl Run<'_> {
         let Some(out) = self.maybe(&args)? else {
             return Ok(Vec::new());
         };
-        // (section, name) pairs; a name may itself hold dots.
-        let mut seen: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        // (section, name) pairs, each once; a name may itself hold dots.
+        // Bounded: a repository with more drivers and hooks than
+        // INVENTORY_MAX, or longer names than INVENTORY_BYTES in all, is
+        // refused (no further command), so the overrides stay small.
+        let mut seen: std::collections::BTreeSet<(&'static str, Vec<u8>)> =
+            std::collections::BTreeSet::new();
+        let mut bytes = 0usize;
         for key in parse::nul_items(&out) {
             let (section, rest) = if let Some(r) = key.strip_prefix(b"filter.") {
                 ("filter", r)
@@ -789,7 +903,17 @@ impl Run<'_> {
             };
             let item = (section, rest[..dot].to_vec());
             if !seen.contains(&item) {
-                seen.push(item);
+                bytes += item.1.len();
+                seen.insert(item);
+                if seen.len() > INVENTORY_MAX || bytes > INVENTORY_BYTES {
+                    return Err(unexpected(
+                        &args,
+                        format!(
+                            "more than {INVENTORY_MAX} filter drivers and hooks (or {INVENTORY_BYTES} bytes of their names) are configured"
+                        )
+                        .as_bytes(),
+                    ));
+                }
             }
         }
         let mut extra = Vec::new();
@@ -818,6 +942,19 @@ impl Run<'_> {
             }
         }
         Ok(extra)
+    }
+
+    /// Before a command that reads work tree files through git's
+    /// conversions (diff-files, hash-object): the driver and hook inventory
+    /// must still be the one the overrides were made from; else no such
+    /// command runs and the reading is made again ([Run::config_moved]).
+    fn same_inventory(&self) -> Result<(), NotAvailable> {
+        if self.config_overrides()? == self.extra {
+            Ok(())
+        } else {
+            self.config_moved.set(true);
+            Err(NotAvailable::ChangedDuringRead)
+        }
     }
 
     fn verify(&self, rev: &[u8]) -> Result<Option<String>, GitError> {
@@ -991,7 +1128,7 @@ impl Run<'_> {
     /// Whether the refs the facts came from are, read again through git now
     /// (whatever the ref backend, reftable too), as the facts say: HEAD's
     /// branch and commit, the upstream's name and commit, origin's default
-    /// branch and its commit (review F7, GLM F10). A ref that cannot be
+    /// branch and its commit. A ref that cannot be
     /// read again counts as changed: the facts may be stale.
     fn refs_unchanged(
         &self,
@@ -1081,6 +1218,7 @@ impl Run<'_> {
             "--ignore-submodules=all",
             "--relative",
         ];
+        self.same_inventory()?;
         let (entries, _) = self.diff(&args, usize::MAX)?;
         // Entries whose work tree object git did not compute because only the
         // stat data differs: hash the file and compare with the index.
@@ -1098,6 +1236,7 @@ impl Run<'_> {
         let mut same: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         for batch in unsure.chunks(256) {
             let paths: Vec<OsString> = batch.iter().map(|e| parse::os_of(&e.path)).collect();
+            self.same_inventory()?;
             let mut args: Vec<&OsStr> = vec![OsStr::new("hash-object"), OsStr::new("--")];
             args.extend(paths.iter().map(OsString::as_os_str));
             let out = self.ok_os(&args)?;
@@ -1120,6 +1259,21 @@ impl Run<'_> {
             .cloned()
             .collect();
         Ok(parse::diff_set(&kept, max))
+    }
+
+    /// The index's paths inside the project folder, each once (an
+    /// unmerged path has several entries).
+    fn tracked(&self, max: usize) -> Fact<FileSet> {
+        let out = self.ok(&["ls-files", "-z", "--cached"])?;
+        let mut c = Collect::new(max);
+        let mut last: Option<Vec<u8>> = None;
+        for p in parse::nul_items(&out) {
+            if last.as_deref() != Some(p.as_slice()) {
+                c.file(&p);
+            }
+            last = Some(p);
+        }
+        Ok(c.finish())
     }
 
     fn untracked(&self, max: usize) -> Fact<FileSet> {

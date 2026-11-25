@@ -44,7 +44,7 @@ pub const FILE_NAME: &str = "presets.json";
 /// Name of the lock file next to [`FILE_NAME`]; see [`PresetStore`]'s mutation rule.
 pub const LOCK_NAME: &str = ".presets.lock";
 /// The longest a mutation waits for the lock before it gives up with
-/// [`PresetError::Busy`] (review F22): non-blocking attempts every 10 ms for 1 s.
+/// [`PresetError::Busy`]: non-blocking attempts every 10 ms for 1 s.
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// The only format version this code reads and writes.
 pub const FORMAT_VERSION: u64 = 1;
@@ -232,7 +232,7 @@ pub fn config_dir_from(
     let base = match xdg {
         Some(p) => p,
         // A relative HOME would put the files in the current folder
-        // (review F4): no config folder then.
+        // A relative HOME: no config folder then.
         None => Some(PathBuf::from(home?))
             .filter(|h| h.is_absolute())?
             .join(".config"),
@@ -439,13 +439,13 @@ impl PresetStore {
         Ok(removed)
     }
 
-    /// The one way the file changes (review F1: no lost updates). Under an exclusive
+    /// The one way the file changes (no lost updates). Under an exclusive
     /// advisory lock on [`LOCK_NAME`] in the store directory: read the file as it is
     /// now, apply `op` to that, write the result atomically, and adopt it in memory.
     /// Another store instance, thread or process that mutates the same directory
     /// waits for the lock, so its read sees this write and no write is lost. The wait
     /// is at most [`LOCK_WAIT`]; then the mutation fails with [`PresetError::Busy`]
-    /// and writes nothing (review F22).
+    /// and writes nothing.
     /// When `op` refuses, or reports that it changed nothing (`Ok(false)`), nothing is
     /// written and memory takes the file as read.
     fn mutate<F>(&mut self, op: F) -> Result<(), PresetError>
@@ -499,7 +499,7 @@ impl StoreFile {
 /// (`crate::privfile::lock`: the lock file stays in place, mode 0600, never
 /// through a symbolic link). Never waits without bound (the caller can be the
 /// interface thread, and the holder can be a stopped deepsec-tui): at most
-/// [`LOCK_WAIT`], then Busy (review F22).
+/// [`LOCK_WAIT`], then Busy.
 struct DirLock {
     _file: fs::File,
 }
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(config_dir_from(None, None), None);
     }
 
-    // Review F4: a relative HOME (or XDG_CONFIG_HOME) never places the
+    // A relative HOME (or XDG_CONFIG_HOME) never places the
     // presets or the trust store in the current folder; there is no config
     // folder, and the message says HOME must be absolute.
     #[test]
@@ -1038,7 +1038,7 @@ mod tests {
     }
 
     // drop_values removes the named values from every entry and leaves the
-    // rest; a store without them is not rewritten (review F9).
+    // rest; a store without them is not rewritten.
     #[test]
     fn drop_values_removes_named_values_everywhere() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1065,7 +1065,7 @@ mod tests {
         assert_eq!(before, after);
     }
 
-    // ---- concurrent writers (review F1: lost updates) ----
+    // ---- concurrent writers (lost updates) ----
 
     /// One operation on one of two store handles.
     #[derive(Debug, Clone)]
@@ -1268,7 +1268,7 @@ mod tests {
     proptest! {
         // Any interleaving of operations from two store handles ends in a file
         // that holds the effect of every successful operation, and each handle succeeds
-        // or refuses exactly as if it had read the file just before its operation (review F1).
+        // or refuses exactly as if it had read the file just before its operation.
         #[test]
         fn two_handles_never_erase_each_others_writes(
             ops in proptest::collection::vec(op_strategy(), 1..24),
@@ -1293,7 +1293,7 @@ mod tests {
 
     // A lock held elsewhere (a stopped or hung deepsec-tui) does not block a
     // write without bound: it gives up after LOCK_WAIT with the typed Busy error, and
-    // the file is left as it was (review F22).
+    // the file is left as it was.
     #[cfg(unix)]
     #[test]
     fn a_held_lock_gives_busy_within_the_bound() {
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     // Two threads, each with its own handle, write at the same time; every
-    // write survives (the lock serializes read-modify-write; review F1).
+    // write survives (the lock serializes read-modify-write).
     #[test]
     fn two_threads_keep_every_write() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1388,7 +1388,7 @@ mod tests {
     }
 
     // Two processes with their own store write at the same time; every write
-    // survives (review F1).
+    // survives.
     #[test]
     fn two_processes_keep_every_write() {
         let tmp = tempfile::tempdir().unwrap();

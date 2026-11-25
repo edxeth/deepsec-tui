@@ -129,6 +129,13 @@ impl Gather {
         self.latest.store(self.generation, Ordering::SeqCst);
     }
 
+    /// Stop every gathering asked so far (its git reading is cancelled:
+    /// [crate::gitfacts::Cancel]) without asking a new one; their updates
+    /// are no longer taken.
+    pub fn supersede(&mut self) {
+        self.bump();
+    }
+
     /// The generation of the newest request.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -137,5 +144,13 @@ impl Gather {
     /// Whether an update answers the newest request.
     pub fn takes(&self, u: &Update) -> bool {
         u.generation == self.generation
+    }
+}
+
+/// The screen that asked is gone: every gathering it asked for stops (no
+/// generation equals u64::MAX).
+impl Drop for Gather {
+    fn drop(&mut self) {
+        self.latest.store(u64::MAX, Ordering::SeqCst);
     }
 }

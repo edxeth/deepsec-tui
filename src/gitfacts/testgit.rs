@@ -6,6 +6,20 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Whether a git on PATH answers `git version` (any version: the
+/// fixtures that only make a repository need no more); false, after a
+/// line on stderr naming the test, otherwise.
+pub(crate) fn any_git_or_skip(test: &str) -> bool {
+    let ok = Command::new("git")
+        .arg("version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("skipped {test}: no git on PATH answers `git version`");
+    }
+    ok
+}
+
 /// The git on PATH (an absolute entry) when it is git
 /// [super::MIN_VERSION] or newer; None, after a line on stderr naming
 /// the test, otherwise.

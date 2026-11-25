@@ -393,7 +393,7 @@ impl TrustStore {
                     return false;
                 }
                 // Not "not the one shown": the folder could not be read
-                // again; say why (GLM F9).
+                // again; say why.
                 Err(e) => {
                     failed = Some(e);
                     return false;
@@ -664,7 +664,7 @@ fn identity_of(git_dir: &Path) -> Result<RepoIdentity, TrustError> {
 fn read_store(path: &Path) -> Result<Option<StoreFile>, TrustError> {
     // The file decides whether git runs: it must be this user's own,
     // writable by nobody else, in a folder nobody else can write to, and a
-    // regular file read without following a link (review F4).
+    // regular file read without following a link.
     for p in [path.parent().unwrap_or(path), path] {
         match fs::symlink_metadata(p) {
             Ok(m) => check_private(p, &m)?,
@@ -1254,7 +1254,7 @@ mod tests {
         assert!(s.check(&p).is_err());
     }
 
-    // Review GLM F8: a config folder that is a symbolic link to this user's
+    // A config folder that is a symbolic link to this user's
     // own private folder (home-manager, stow, a manual link) works as the
     // folder itself does; the owner and mode rules apply to the folder the
     // link resolves to.
@@ -1274,7 +1274,7 @@ mod tests {
         assert!(s.forget(&p).unwrap());
     }
 
-    // Review GLM F8: a config folder (linked or not) that other users can
+    // A config folder (linked or not) that other users can
     // write is refused, and the message says so (not "not this user's").
     #[test]
     fn a_config_folder_others_can_write_is_refused_with_the_reason() {
@@ -1294,7 +1294,7 @@ mod tests {
         }
     }
 
-    // GLM F9: a folder that cannot be resolved again at confirmation gives
+    // A folder that cannot be resolved again at confirmation gives
     // its own error (why it cannot be read), not "not the one shown".
     #[test]
     fn a_folder_gone_at_confirmation_says_why() {

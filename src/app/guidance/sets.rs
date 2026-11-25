@@ -89,8 +89,10 @@ impl FileSets {
 /// a plain path below [list_root], a regular file, no symbolic
 /// link, not too large; others are in `left_out` with the reason, and
 /// deleted ones are counted in `deleted`. `more` is 0: the cut is the
-/// recipe's own careful limit, not a list git left unfinished. The recipes
-/// screen and the launch both use this, so they agree on the cut.
+/// recipe's own careful limit, not a list git left unfinished. It reads
+/// the file records itself; the recipes screen, the guidance and the
+/// launch use [failed_from_summary] with a summary they already read, so
+/// they agree on the cut. Only tests call this one.
 pub fn failed_set(ws: &Workspace, project: &str) -> Result<SetList, String> {
     let summary = workspace::summarize_files(ws, project).map_err(|e| e.to_string())?;
     failed_from_summary(ws, project, &summary)

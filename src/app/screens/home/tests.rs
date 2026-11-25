@@ -735,3 +735,112 @@ fn home_offers_trust_for_the_folder_deepsec_reads() {
     assert!(s.contains("declared-code"), "{s}");
     assert!(!s.contains("summary-code"), "{s}");
 }
+
+/// Sets the modification time of a file or folder an hour back.
+fn age(p: &Path) {
+    let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+}
+
+// Requirement (item 4 of the brief; the stop-test report measured about
+// 9 s): an edit to a clean tracked file shows on Home within about 3 s,
+// through the work tree stamp, while git hints are on.
+#[test]
+fn an_edit_to_a_tracked_file_shows_on_home_within_three_seconds() {
+    let Some(git) = crate::gitfacts::testgit::git_or_skip(
+        "an_edit_to_a_tracked_file_shows_on_home_within_three_seconds",
+    ) else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let (ws, code, home) = (base.join("ws"), base.join("code"), base.join("home"));
+    for d in [ws.join("data/app/runs"), code.clone(), home.clone()] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(code.join("a.ts"), "a").unwrap();
+    std::fs::write(
+        ws.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: "../code" }] };"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("data/app/project.json"),
+        format!(r#"{{"projectId":"app","rootPath":"{}"}}"#, code.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("data/app/runs/scan.json"),
+        r#"{"runId":"20261120100000-scan","projectId":"app","type":"scan","phase":"done","createdAt":"2026-11-20T10:00:00.000Z","stats":{}}"#,
+    )
+    .unwrap();
+    write_record(&ws, "analyzed");
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+    ] {
+        let ok = std::process::Command::new(&git)
+            .args(args)
+            .current_dir(&code)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    let mut ctx = ctx_with(code.to_str().unwrap());
+    ctx.workspace = Some(crate::workspace::discover_with_data_root(&ws, None).unwrap());
+    ctx.size = (120, 30);
+    ctx.path_env = std::env::var_os("PATH");
+    let program = base.join("deepsec");
+    crate::testprog::write_program(&program, "#!/bin/sh\nexit 0\n");
+    ctx.program = program.into_os_string();
+    crate::trust::TrustStore::new(&ctx.presets_dir().unwrap())
+        .trust(&code)
+        .unwrap();
+    age(&code.join("a.ts"));
+    age(&code);
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    let before = screen_text(&mut app, 120, 30);
+    // Git was read (only git knows there is no remote).
+    assert!(before.contains("no remote"), "{before}");
+    assert!(!before.contains("uncommitted"), "{before}");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(code.join("a.ts"))
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"b").unwrap();
+    drop(f);
+    let edited = std::time::Instant::now();
+    let mut shown = None;
+    while edited.elapsed() < std::time::Duration::from_secs(6) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.tick();
+        app.wait_jobs();
+        let s = screen_text(&mut app, 120, 30);
+        if s.contains("uncommitted") {
+            shown = Some(edited.elapsed());
+            break;
+        }
+    }
+    let after = screen_text(&mut app, 120, 30);
+    let took = shown.unwrap_or_else(|| panic!("the edit never showed: {after}"));
+    assert!(
+        took < std::time::Duration::from_millis(3200),
+        "took {took:?}"
+    );
+}

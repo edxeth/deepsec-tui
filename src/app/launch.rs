@@ -51,17 +51,17 @@ pub enum LaunchError {
     ProgramMissing {
         command_line: String,
     },
-    /// deepsec is reachable only through a relative or empty PATH entry
-    /// (audit finding 1); problem names the entries and the fix.
+    /// deepsec is reachable only through a relative or empty PATH entry.
+    /// `problem` names the entries and the fix.
     ProgramUnusable {
         problem: String,
         command_line: String,
     },
-    /// The run id of a resume is live, foreign or unknown (review F7); the
+    /// The run id of a resume is live, foreign or unknown; the
     /// text says which and what to do, already cleaned.
     RunBlocked(String),
     /// enrich: the git facts differ from those the user confirmed, or were
-    /// not confirmed (review F3); cleaned text.
+    /// not confirmed; cleaned text.
     GitChanged(String),
     /// A file-set recipe: the set differs from the one the Review showed.
     /// files is the set now, for the Review to show.
@@ -120,7 +120,7 @@ impl fmt::Display for LaunchError {
 }
 
 /// The folder the child runs in: the workspace folder for every command
-/// that needs a workspace (review F8), else the start folder.
+/// that needs a workspace, else the start folder.
 pub fn child_cwd(draft: &Draft, ctx: &Ctx) -> Result<PathBuf, LaunchError> {
     if draft.command.spec().needs_workspace {
         ctx.workspace
@@ -133,7 +133,7 @@ pub fn child_cwd(draft: &Draft, ctx: &Ctx) -> Result<PathBuf, LaunchError> {
 }
 
 /// The draft with every relative path field made absolute against the start
-/// folder, when the child runs somewhere else (review F8: relative --out).
+/// folder, when the child runs somewhere else (relative --out).
 pub fn resolve_paths(draft: &Draft, start_dir: &Path, cwd: &Path) -> Draft {
     let mut out = draft.clone();
     if start_dir == cwd {
@@ -199,7 +199,7 @@ pub fn project_of(draft: &Draft, ctx: &Ctx) -> Option<String> {
 
 /// argv and folder exactly as the child will get them; the review screen
 /// shows this. Script mode (--for) needs no workspace: the argv is the one
-/// the selection prints (review F12), with paths as typed, and the folder
+/// the selection prints, with paths as typed, and the folder
 /// is the start folder.
 pub fn resolve(draft: &Draft, ctx: &Ctx) -> Result<(Vec<OsString>, PathBuf), LaunchError> {
     if ctx.script.is_some() {
@@ -289,7 +289,7 @@ pub fn shown_arg(s: &str, ascii: bool) -> String {
             c if (c as u32) < 0x80 && invisible(c) => {
                 out.push_str(&format!("\\x{:02X}", c as u32));
             }
-            // Byte escapes only (review F18): a \u escape is read by the
+            // Byte escapes only: a \u escape is read by the
             // shell in its locale, and under LC_ALL=C bash keeps it as text.
             c if (ascii && !c.is_ascii()) || invisible(c) => {
                 for b in c.encode_utf8(&mut [0u8; 4]).bytes() {
@@ -304,8 +304,7 @@ pub fn shown_arg(s: &str, ascii: bool) -> String {
 }
 
 /// Whether the shown command line holds an argument in the `$'...'` form
-/// ([shown_arg]), which bash and zsh read but dash and older sh do not
-/// (review F18).
+/// ([shown_arg]), which bash and zsh read but dash and older sh do not.
 pub fn needs_bash(argv: &[OsString], ascii: bool) -> bool {
     command_tokens(argv, ascii)
         .iter()
@@ -389,7 +388,7 @@ pub fn command_rows(
 }
 
 /// Whether config text may set an AI route: true unless it is shown free
-/// of one ([crate::app::config_route], review F4).
+/// of one ([crate::app::config_route]).
 pub fn sets_ai_route(text: &str) -> bool {
     !crate::app::config_route::shown_free(text)
 }
@@ -415,7 +414,7 @@ fn workspace_config_file(ctx: &Ctx) -> Option<PathBuf> {
     })
 }
 
-/// The workspace config file when it may set an AI route (review F4): it
+/// The workspace config file when it may set an AI route: it
 /// sets one, or deepsec-tui cannot show that it does not (an `ai` key in
 /// any layout, a spread, an imported config, a file that cannot be read).
 /// Then the route is decided by the workspace config: no provider pin, and
@@ -495,7 +494,7 @@ pub fn run_life(pid: Option<u64>, hostname: Option<&str>) -> RunLife {
     }
 }
 
-/// Whether the run id of this command resumes work (review F15): process
+/// Whether the run id of this command resumes work: process
 /// and revalidate continue the run with that id. report's run id only
 /// filters the results (Only this run), so it needs no run record, no
 /// dead process and no ownership.
@@ -503,7 +502,7 @@ pub fn resumes_run(command: CommandId) -> bool {
     matches!(command, CommandId::Process | CommandId::Revalidate)
 }
 
-/// Exclusive ownership of one resumed run on this machine (review F7): an
+/// Exclusive ownership of one resumed run on this machine: an
 /// advisory lock (`flock`) on a lock file under deepsec-tui's own config
 /// folder (`<config>/locks/`, never inside the workspace), named after a
 /// hash of the run folder's path and the run id. It is taken before the run
@@ -575,7 +574,7 @@ impl RunLock {
     }
 }
 
-/// The live-run guard at the launch boundary (review F7, F15): a process
+/// The live-run guard at the launch boundary: a process
 /// or revalidate draft that carries a run id (typed, from a preset, or from
 /// Past runs) starts only when this launch owns the run ([RunLock]), the
 /// run is a run of the project on the command line, of the same command,
@@ -678,8 +677,10 @@ pub fn check_resume(draft: &Draft, ctx: &Ctx) -> Result<Option<RunLock>, LaunchE
     }
     // The process is the authority while it lives: deepsec writes "error"
     // into the record of an interrupted run before its process ends.
-    if matches!(rec.phase, Some(RunPhase::Running | RunPhase::Error)) {
-        match run_life(rec.pid, rec.hostname.as_deref()) {
+    if let Some(life) = RunPhase::life_if_open(rec.phase.as_ref(), || {
+        run_life(rec.pid, rec.hostname.as_deref())
+    }) {
+        match life {
             RunLife::Alive => {
                 return blocked(format!(
                     "Run {r} is still going in another terminal, so nothing was started. Resume it once it stops."
@@ -699,7 +700,7 @@ pub fn check_resume(draft: &Draft, ctx: &Ctx) -> Result<Option<RunLock>, LaunchE
 
 /// enrich commits and pushes the data folder when it ends: the git facts
 /// the user confirmed on the Review (draft.git) are read again now, and the
-/// launch is refused when any differs (review F3). After this moment
+/// launch is refused when any differs. After this moment
 /// nothing is guaranteed: deepsec pushes minutes later, when enrich has
 /// finished, and the repository can change meanwhile (see
 /// [crate::app::git_scope]).
@@ -936,7 +937,7 @@ pub(crate) mod tests {
     // In every theme an invisible non-ASCII character is written
     // as its UTF-8 bytes (\xHH), never \u, so bash reads the line back to
     // the same bytes in the C locale as in C.UTF-8. Visible non-ASCII text
-    // stays as it is in Unicode mode (review F18).
+    // stays as it is in Unicode mode.
     #[test]
     fn shown_command_reads_back_in_every_locale() {
         let arg = "x\u{202e}y \u{200b}z\u{e0041}\u{1b}[1m na\u{ef}ve";
@@ -1045,7 +1046,7 @@ pub(crate) mod tests {
     }
 
     // The plan starts the absolute path found in an
-    // absolute PATH entry, never the bare name (audit finding 1).
+    // absolute PATH entry, never the bare name.
     #[test]
     fn plan_runs_the_resolved_absolute_program() {
         let (tmp, ctx) = ctx_with_run("r1", "done", 1, "web-store");
@@ -1066,7 +1067,7 @@ pub(crate) mod tests {
     }
 
     // A typed, preset or stale run id of a live, foreign or
-    // unknown run blocks the launch; a dead one may resume (review F7).
+    // unknown run blocks the launch; a dead one may resume.
     #[test]
     fn launch_guard_blocks_live_foreign_and_unknown_runs() {
         // The test binary's own pid is alive and its name holds "deepsec".
@@ -1087,7 +1088,7 @@ pub(crate) mod tests {
     }
 
     // Report's run id only filters (Only this run); a missing,
-    // live or foreign run record does not block it, and it takes no lock (review F15).
+    // live or foreign run record does not block it, and it takes no lock.
     #[test]
     fn report_run_id_is_not_a_resume() {
         let me = std::process::id();
@@ -1101,7 +1102,7 @@ pub(crate) mod tests {
         }
     }
 
-    // A resume checks the run's kind against the command (review F7).
+    // A resume checks the run's kind against the command.
     #[test]
     fn resume_needs_a_run_of_the_same_command() {
         let (_t, ctx) = ctx_with_kind("r1", "error", 1, "web-store", "revalidate");
@@ -1119,7 +1120,7 @@ pub(crate) mod tests {
     // failed run (phase error, whose record deepsec does not update when it
     // resumes) cannot be resumed a second time meanwhile, from this or any
     // other copy of the tool (a separate open of the same lock file, as
-    // another process makes); once the lock is gone it can (review F7).
+    // another process makes); once the lock is gone it can.
     #[test]
     fn a_resumed_run_is_owned_until_the_lock_is_dropped() {
         let (_t, ctx) = ctx_with_run("f1", "error", 1, "web-store");
@@ -1184,7 +1185,7 @@ pub(crate) mod tests {
     }
 
     // Script mode resolves without a workspace, to the argv
-    // the selection prints (review F12).
+    // the selection prints.
     #[test]
     fn script_mode_resolves_without_a_workspace() {
         let mut ctx = Ctx::for_tests();

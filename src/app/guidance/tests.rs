@@ -14,6 +14,22 @@ use crate::advice::{
 };
 use crate::workspace::deepsec_content_hash;
 
+thread_local! {
+    /// The content check's window for readings on this thread.
+    static CHECK_WINDOW: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The window set by [set_check_window] on this thread.
+pub(super) fn check_window() -> Option<usize> {
+    CHECK_WINDOW.with(std::cell::Cell::get)
+}
+
+/// A small content check window for readings on this thread (None: the
+/// default).
+pub(super) fn set_check_window(n: Option<usize>) {
+    CHECK_WINDOW.with(|c| c.set(n));
+}
+
 const SCANNED: &str = "2026-11-20T10:00:00.000Z";
 const LATER: &str = "2026-11-21T10:00:00.000Z";
 
@@ -103,8 +119,9 @@ impl Fx {
         crate::testprog::write_program(
             &bin.join("git"),
             &format!(
-                "#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\ntouch '{}'\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
                 marker.display(),
+                base.join("git-log").display(),
                 real_git().display()
             ),
         );
@@ -623,6 +640,169 @@ fn set_trust_turns_hints_on_and_off() {
     assert_eq!(last(&fx.request(2)).git, GitHints::Off);
 }
 
+/// The repository commands the marker git ran so far (not the version
+/// probes).
+fn repo_commands(fx: &Fx) -> usize {
+    std::fs::read_to_string(fx.base.join("git-log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.ends_with("version"))
+        .count()
+}
+
+// Requirement (Astra F17): hints turned off while git is read stop the
+// reading at the next command, and nothing of it is shown.
+#[test]
+fn trust_withdrawn_during_a_reading_stops_it_and_shows_nothing() {
+    let Some(fx) = Fx::new_or_skip(
+        "trust_withdrawn_during_a_reading_stops_it_and_shows_nothing",
+        "",
+    ) else {
+        return;
+    };
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    write(&fx.code.join("b.ts"), "b");
+    fx.trust();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let (config, code, base, s2) = (
+        fx.config.clone(),
+        fx.code.clone(),
+        fx.base.clone(),
+        seen.clone(),
+    );
+    crate::gitfacts::tests::set_mid_read(Some(Box::new(move || {
+        set_trust(&config, &code, false).unwrap();
+        s2.set(
+            std::fs::read_to_string(base.join("git-log"))
+                .unwrap()
+                .lines()
+                .filter(|l| !l.ends_with("version"))
+                .count(),
+        );
+    })));
+    let all = updates(&fx.request(1));
+    crate::gitfacts::tests::set_mid_read(None);
+    assert!(seen.get() > 0);
+    assert_eq!(
+        repo_commands(&fx),
+        seen.get(),
+        "a command ran after the withdrawal"
+    );
+    assert_eq!(all.len(), 1, "only the workspace update: {all:?}");
+    assert_eq!(all[0].guidance.git, GitHints::Loading);
+}
+
+// Requirement (Astra F17): a newer request (another project, hints turned
+// off on the screen) and a screen that is gone give the cancel signal of
+// the readings asked before.
+#[test]
+fn a_newer_request_or_a_gone_screen_cancels_the_reading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(tmp.path()).unwrap());
+    let ctx = Ctx::for_tests();
+    let mut g = Gather::default();
+    let first = g.next(&ctx);
+    let c1 = cancel_for(&first, tmp.path(), &grant);
+    assert!(!c1.is_cancelled());
+    let second = g.next(&ctx);
+    assert!(c1.is_cancelled(), "a newer request supersedes the reading");
+    let c2 = cancel_for(&second, tmp.path(), &grant);
+    g.supersede();
+    assert!(c2.is_cancelled(), "hints turned off on the screen");
+    let third = g.next(&ctx);
+    let c3 = cancel_for(&third, tmp.path(), &grant);
+    assert!(!c3.is_cancelled());
+    drop(g);
+    assert!(c3.is_cancelled(), "the screen that asked is gone");
+}
+
+/// mkfifo at p.
+fn fifo(p: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    // SAFETY: mkfifo reads the NUL-terminated path, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+// Requirement (Astra F21): a workspace config replaced by a FIFO refuses
+// at once instead of stalling the interface (a request is made on it).
+#[test]
+fn a_config_that_is_a_fifo_refuses_without_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let config = dir.join("deepsec.config.ts");
+    fifo(&config);
+    let ws = Workspace {
+        dir: dir.clone(),
+        config_file: Some(config),
+        data_root: dir.join("data"),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(list_root(&ws, "app"));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("list_root waited on the FIFO");
+    assert!(got.unwrap_err().contains("cannot be read"));
+}
+
+/// Sets the modification time of a file or folder an hour back.
+fn age(p: &Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+}
+
+// Requirement (item 4 of the brief): the cheap look sees an edit to a
+// clean tracked file, and a new file in a tracked folder, without git
+// (the work tree stamp); a file written while the facts were read makes
+// the next look gather again.
+#[test]
+fn the_work_tree_stamp_sees_an_edit_to_a_clean_file_without_git() {
+    let Some(fx) = Fx::new_or_skip(
+        "the_work_tree_stamp_sees_an_edit_to_a_clean_file_without_git",
+        "",
+    ) else {
+        return;
+    };
+    write(&fx.code.join("src/a.ts"), "a");
+    write(&fx.code.join("b.ts"), "b");
+    fx.commit_all("one");
+    fx.trust();
+    // Written just now: as if during the reading.
+    let g = last(&fx.request(1));
+    assert_eq!(g.git, GitHints::Read);
+    let req = fx.request(1);
+    assert!(
+        watch::changed(&req, &g),
+        "a file written during the reading"
+    );
+    for p in ["src/a.ts", "b.ts", "src", ""] {
+        age(&fx.code.join(p));
+    }
+    let g = last(&fx.request(2));
+    assert!(!watch::changed(&req, &g));
+    fx.forget_git_ran();
+    // An in-place edit of a clean tracked file (the folder's time stays).
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(fx.code.join("src/a.ts"))
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"more").unwrap();
+    drop(f);
+    age(&fx.code.join("src"));
+    assert!(watch::changed(&req, &g), "an in-place edit");
+    age(&fx.code.join("src/a.ts"));
+    let g = last(&fx.request(3));
+    assert!(!watch::changed(&req, &g));
+    // A new file in a tracked folder.
+    fx.forget_git_ran();
+    write(&fx.code.join("src/new.ts"), "n");
+    assert!(watch::changed(&req, &g), "a new file in a tracked folder");
+    assert!(!fx.git_ran(), "the look ran git");
+}
+
 fn to_check_names(s: &SetList) -> Vec<String> {
     s.to_check
         .iter()
@@ -764,6 +944,37 @@ fn workspace_files_inside_the_code_folder_are_not_changes() {
     let unc = g.files.uncommitted.as_ref().unwrap();
     assert_eq!(to_check_names(unc), ["b.ts"]);
     assert_eq!(unc.files, [PathBuf::from("b.ts")]);
+}
+
+// Requirement (Astra F22): the workspace's own files, which sort first, do
+// not take the content check's window from a real source file.
+#[test]
+fn workspace_files_do_not_take_the_check_window() {
+    let Some(fx) = Fx::new_or_skip("workspace_files_do_not_take_the_check_window", "") else {
+        return;
+    };
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    let inner = fx.code.join(".deepsec");
+    write(
+        &inner.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: ".." }] };"#,
+    );
+    write(&inner.join("pnpm-lock.yaml"), "lock");
+    write(&inner.join("package.json"), "{}");
+    write_json(
+        &inner.join("data/app/project.json"),
+        &json!({"projectId": "app", "rootPath": fx.code.to_str().unwrap()}),
+    );
+    write(&fx.code.join("b.ts"), "b");
+    fx.trust();
+    let mut req = fx.request(1);
+    req.workspace = Some(crate::workspace::discover_with_data_root(&inner, None).unwrap());
+    set_check_window(Some(1));
+    let g = last(&req);
+    set_check_window(None);
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(to_check_names(unc), ["b.ts"], "{:?}", unc.left_out);
 }
 
 // Trust-git report, still open: on a split index the reader still has the counts ahead and

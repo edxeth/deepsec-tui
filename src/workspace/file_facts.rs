@@ -15,7 +15,7 @@
 //! skips (cli.mjs `IGNORE_DIRS`, unless `--no-ignore`).
 //!
 //! A scan overwrites `fileHash` and `lastScannedAt` but never sets an
-//! analyzed record back to pending (review F1), so "reviewed in its current
+//! analyzed record back to pending, so "reviewed in its current
 //! version" needs three things: the hash matches, the status is
 //! `analyzed`, and the newest process entry of `analysisHistory` is not
 //! older than `lastScannedAt`. When the file was scanned again after its
@@ -195,7 +195,7 @@ impl FileSummary {
             // holds its files (deepsec writes done later): the process is
             // the authority while it lives.
             let held = owner.is_some_and(|r| {
-                matches!(r.phase, Some(RunPhase::Running | RunPhase::Error)) && alive(r)
+                RunPhase::life_if_open(r.phase.as_ref(), || alive(r)).unwrap_or(false)
             });
             if held {
                 c.in_progress += n;
@@ -714,7 +714,7 @@ pub fn check_paths(
 /// ([`FileSummary::versions`]); `None` reads each record.
 ///
 /// The window (`limits`) is taken in a stable order that lets repeated
-/// runs work through a set larger than it (review round 2 F16 c): first the
+/// runs work through a set larger than it: first the
 /// files that may need a review, then those that look reviewed (the record
 /// says analyzed, its review is not older than its scan, and the file was
 /// not modified after that review); each group in byte order of the
@@ -722,6 +722,34 @@ pub fn check_paths(
 /// second group, so the files past the window come into it on later runs.
 /// The order only decides which files fit; every file in the window is
 /// still judged by its content.
+///
+/// Names that need no reading take no place in the window: a name that is
+/// not a plain relative path (refused) and a path deepsec skips by default
+/// (skipped) are counted before it. Without `versions`, the records of at
+/// most [PRELOAD_PER_WINDOW] times the window are read for the order (in
+/// byte order of the names); a file past them is ordered as one that may
+/// need a review and its record is read only when it falls in the window.
+/// The one liveness rule of a run record (the waiting-files count, the
+/// resume check, the refresh's process list; `advice::RunState::of` can
+/// call it too): a record that says `running` or `error` is open, and
+/// its process decides while it lives (deepsec writes `error` into the
+/// record of an interrupted run before its process ends, and `done`
+/// later). An inherent impl here, next to its first user.
+impl RunPhase {
+    /// `Some(life())` for an open record (running or error; `life` is
+    /// asked only then), None for any other phase or none.
+    pub fn life_if_open<L>(phase: Option<&RunPhase>, life: impl FnOnce() -> L) -> Option<L> {
+        match phase {
+            Some(RunPhase::Running | RunPhase::Error) => Some(life()),
+            _ => None,
+        }
+    }
+}
+
+/// How many windows of records [check_paths_in] reads ahead for its order
+/// when no versions are given.
+pub const PRELOAD_PER_WINDOW: usize = 4;
+
 pub fn check_paths_in(
     ws: &Workspace,
     project_id: &str,
@@ -732,28 +760,47 @@ pub fn check_paths_in(
 ) -> ReviewCounts {
     let mut out = ReviewCounts::default();
     let unique: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut window: Vec<&str> = Vec::new();
+    for p in unique {
+        match checked_relative(p) {
+            Err(why) => {
+                out.total += 1;
+                out.refused.push((p.to_string(), why));
+            }
+            Ok(rel) if deepsec_skips_path(&rel) => {
+                out.total += 1;
+                out.skipped += 1;
+            }
+            Ok(_) => window.push(p),
+        }
+    }
+    let given = versions.is_some();
     let mut read_versions = BTreeMap::new();
+    // Names whose record was looked for in the preload (found or not).
+    let mut preloaded = std::collections::BTreeSet::new();
     let versions = match versions {
         Some(v) => v,
         None => {
-            for p in &unique {
+            let most = limits.max_files.saturating_mul(PRELOAD_PER_WINDOW);
+            for p in window.iter().take(most) {
                 let Ok(rel) = checked_relative(p) else {
                     continue;
                 };
                 match read_record_version(ws, project_id, p) {
                     Ok(Some(v)) => {
-                        read_versions.insert(rel, Ok(v));
+                        read_versions.insert(rel.clone(), Ok(v));
                     }
                     Ok(None) => {}
                     Err(e) => {
-                        read_versions.insert(rel, Err(e));
+                        read_versions.insert(rel.clone(), Err(e));
                     }
                 }
+                preloaded.insert(rel);
             }
             &read_versions
         }
     };
-    let mut ordered: Vec<(bool, &str)> = unique
+    let mut ordered: Vec<(bool, &str)> = window
         .into_iter()
         .map(|p| (looks_reviewed(project_root, p, versions), p))
         .collect();
@@ -773,7 +820,9 @@ pub fn check_paths_in(
         }
         checked += 1;
         let looked_up = match checked_relative(path) {
-            Ok(rel) => versions.get(&rel).cloned().transpose(),
+            Ok(rel) if given || preloaded.contains(&rel) => versions.get(&rel).cloned().transpose(),
+            // Past the preload: read here, inside the window only.
+            Ok(_) => read_record_version(ws, project_id, path),
             Err(why) => Err(why),
         };
         let record = match looked_up {

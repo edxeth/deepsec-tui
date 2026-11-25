@@ -154,7 +154,7 @@ impl Ctx {
         program_exists(&self.program, self.path_env.as_deref())
     }
 
-    /// The program a launch starts, as an absolute path (audit finding 1):
+    /// The program a launch starts, as an absolute path:
     /// ctx.program when it is a path, else the PATH lookup of the name. A
     /// relative entry is reported against the start folder and the
     /// workspace folder (where the child runs).
@@ -179,7 +179,7 @@ impl Ctx {
     }
 }
 
-/// Where a program was found on PATH (security audit finding 1).
+/// Where a program was found on PATH.
 ///
 /// Only absolute PATH entries count. A relative entry (`.`, `bin`) or an
 /// empty one (a leading, trailing or doubled `:`) is resolved by the
@@ -296,7 +296,7 @@ pub fn cache_dir_from(xdg_cache_home: Option<OsString>, home: Option<OsString>) 
     let base = match xdg {
         Some(p) => p,
         // A relative HOME would put the cache in the current folder
-        // (review F4): no cache folder then.
+        // A relative HOME: no cache folder then.
         None => Some(PathBuf::from(home?))
             .filter(|h| h.is_absolute())?
             .join(".cache"),
@@ -308,7 +308,7 @@ pub fn cache_dir_from(xdg_cache_home: Option<OsString>, home: Option<OsString>) 
 mod cache_dir_tests {
     use super::*;
 
-    // Review F4: a relative HOME or XDG_CACHE_HOME never places the cache
+    // A relative HOME or XDG_CACHE_HOME never places the cache
     // (list files, comments) in the current folder.
     #[test]
     fn a_relative_home_gives_no_cache_dir() {
@@ -370,7 +370,7 @@ mod tests {
     }
 
     // '.', empty and relative PATH entries never supply
-    // the program; only an absolute entry does, and the result is absolute (audit finding 1).
+    // the program; only an absolute entry does, and the result is absolute.
     #[test]
     fn lookup_skips_relative_and_empty_path_entries() {
         let tmp = tempfile::TempDir::new().unwrap();

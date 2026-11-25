@@ -47,6 +47,12 @@ pub(super) fn late_read() {
     });
 }
 
+/// Set (or clear) the [MID_READ] hook of this thread, for tests of the
+/// readers' callers.
+pub(crate) fn set_mid_read(hook: Option<Box<dyn FnMut()>>) {
+    MID_READ.with(|h| *h.borrow_mut() = hook);
+}
+
 /// The hook of [MID_READ] (a no-op when none is set).
 pub(super) fn mid_read() {
     MID_READ.with(|h| {
@@ -909,7 +915,7 @@ fn git_reads_only_the_granted_repository() {
     let r = fx.repo("r");
     fx.commit_all(&r, "base");
     let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&r).unwrap());
-    let f = fx.reader().read_granted(&grant);
+    let f = fx.reader().read_granted(&grant, &Cancel::new());
     let repo = f.repo.unwrap();
     assert_eq!(repo.common_dir, repo.git_dir);
     assert_eq!(same_as_granted(&r, &repo, grant.repo.as_ref()), Ok(()));
@@ -934,7 +940,7 @@ fn git_reads_only_the_granted_repository() {
     std::fs::rename(r.join(".git"), fx.base().join("old.git")).unwrap();
     fx.git(&r, &["init", "-q"]);
     fx.commit_all(&r, "other");
-    let f = fx.reader().read_granted(&grant);
+    let f = fx.reader().read_granted(&grant, &Cancel::new());
     assert_eq!(part_of(&f.repo), Some("git folder"), "{:?}", f.repo);
     assert!(f.head.is_err());
     assert!(
@@ -967,7 +973,7 @@ fn git_reads_only_the_granted_repository() {
             }
         }))
     });
-    let f = fx.reader().read_granted(&grant);
+    let f = fx.reader().read_granted(&grant, &Cancel::new());
     MID_READ.with(|h| *h.borrow_mut() = None);
     assert_eq!(part_of(&f.repo), Some("git folder"), "{:?}", f.repo);
     assert!(f.staged.is_err() && f.head.is_err());
@@ -979,7 +985,7 @@ fn git_reads_only_the_granted_repository() {
     fx.git(&m, &["worktree", "add", "-q", "../wt"]);
     let wt = fx.base().join("wt");
     let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&wt).unwrap());
-    let f = fx.reader().read_granted(&grant);
+    let f = fx.reader().read_granted(&grant, &Cancel::new());
     let wt_repo = f.repo.unwrap();
     assert_eq!(wt_repo.common_dir, m.join(".git"));
     assert!(f.head.is_ok(), "{:?}", f.head);
@@ -989,6 +995,280 @@ fn git_reads_only_the_granted_repository() {
         part_of(&same_as_granted(&wt, &wt_repo, Some(&other_common)).map(|_| wt_repo.clone())),
         Some("shared git folder")
     );
+}
+
+/// A reader whose git logs each command's arguments (one line each) to
+/// the returned log, then runs the real git; a command whose arguments
+/// hold `hang_on` starts `sleep 30` in its process group instead, writes
+/// the sleep's pid to the returned pid file and waits.
+fn logging_reader(fx: &Fx, hang_on: Option<&str>) -> (Reader, PathBuf, PathBuf) {
+    let bin = fx.base().join("logbin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = fx.base().join("commands.log");
+    let pid = fx.base().join("sleep.pid");
+    let real = runner::find_git(Some(&path_env())).unwrap();
+    let hang = match hang_on {
+        Some(w) => format!(
+            "case \" $* \" in *' {w} '*) sleep 30 & echo $! > '{}'; wait; exit 1;; esac\n",
+            pid.display()
+        ),
+        None => String::new(),
+    };
+    crate::testprog::write_program(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{hang}exec '{}' \"$@\"\n",
+            log.display(),
+            real.display()
+        ),
+    );
+    let path = {
+        let mut p = bin.clone().into_os_string();
+        p.push(":");
+        p.push(path_env());
+        p
+    };
+    let reader = Reader::with_env(
+        Some(&path),
+        [
+            (OsString::from("HOME"), fx.home.clone().into_os_string()),
+            (OsString::from("PATH"), path.clone()),
+        ],
+        Options::default(),
+    )
+    .unwrap();
+    (reader, log, pid)
+}
+
+fn commands_in(log: &Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.ends_with("version"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn all_cancelled(f: &Facts) -> bool {
+    let c = |e: &NotAvailable| matches!(e, NotAvailable::Cancelled { .. });
+    f.repo.as_ref().err().is_some_and(c)
+        && f.head.as_ref().err().is_some_and(c)
+        && f.staged.as_ref().err().is_some_and(c)
+        && f.untracked.as_ref().err().is_some_and(c)
+        && f.since_default_base.as_ref().err().is_some_and(c)
+}
+
+// Requirement (Astra F17): a cancel signal given during a reading starts
+// no further command, and nothing read before it is returned.
+#[test]
+fn a_cancelled_reading_starts_no_command_after_the_signal() {
+    let Some(fx) = Fx::new_or_skip("a_cancelled_reading_starts_no_command_after_the_signal") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a");
+    fx.commit_all(&r, "base");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&r).unwrap());
+    let (reader, log, _) = logging_reader(&fx, None);
+    let cancel = Cancel::new();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let (c2, s2, l2) = (cancel.clone(), seen.clone(), log.clone());
+    set_mid_read(Some(Box::new(move || {
+        s2.set(commands_in(&l2).len());
+        c2.cancel("trust was withdrawn");
+    })));
+    let f = reader.read_granted(&grant, &cancel);
+    set_mid_read(None);
+    assert!(seen.get() > 0, "the hook ran after some commands");
+    assert_eq!(
+        commands_in(&log).len(),
+        seen.get(),
+        "{:?}",
+        commands_in(&log)
+    );
+    assert!(all_cancelled(&f), "{f:?}");
+    assert!(
+        f.repo
+            .unwrap_err()
+            .to_string()
+            .contains("trust was withdrawn"),
+        "the reason is kept"
+    );
+    // A signal given before the reading: no repository command at all.
+    let _ = std::fs::remove_file(&log);
+    let cancel = Cancel::new();
+    cancel.cancel("another project");
+    let f = reader.read_granted(&grant, &cancel);
+    assert!(all_cancelled(&f), "{f:?}");
+    assert!(commands_in(&log).is_empty(), "{:?}", commands_in(&log));
+}
+
+// Requirement (Astra F17): a command running when the signal is given is
+// ended with its process group, at once, not at its timeout.
+#[test]
+fn a_cancel_kills_the_running_command_and_its_group() {
+    let Some(fx) = Fx::new_or_skip("a_cancel_kills_the_running_command_and_its_group") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a");
+    fx.commit_all(&r, "base");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&r).unwrap());
+    let (reader, log, pid_file) = logging_reader(&fx, Some("diff-files"));
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let pf = pid_file.clone();
+    let giver = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !pf.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        c2.cancel("the screen is gone");
+        Instant::now()
+    });
+    let f = reader.read_granted(&grant, &cancel);
+    let ended = Instant::now();
+    let given = giver.join().unwrap();
+    assert!(all_cancelled(&f), "{f:?}");
+    assert!(
+        ended.duration_since(given) < Duration::from_secs(1),
+        "ended {:?} after the signal",
+        ended.duration_since(given)
+    );
+    let n = commands_in(&log);
+    assert!(n.last().unwrap().contains("diff-files"), "{n:?}");
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The sleep was in the command's process group: it is gone.
+    let until = Instant::now() + Duration::from_secs(2);
+    // SAFETY: kill with signal 0 only checks that the pid exists.
+    while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: as above.
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "sleep {pid} still lives");
+}
+
+// Requirement (Astra F17): the repository is checked before every command;
+// one replaced in the middle of a reading gets no further command.
+#[test]
+fn a_repository_replaced_mid_read_gets_no_further_command() {
+    let Some(fx) = Fx::new_or_skip("a_repository_replaced_mid_read_gets_no_further_command") else {
+        return;
+    };
+    let s = fx.repo("s");
+    fx.commit_all(&s, "base");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&s).unwrap());
+    let (reader, log, _) = logging_reader(&fx, None);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let (s2, base, l2, seen2) = (s.clone(), fx.base(), log.clone(), seen.clone());
+    let real = runner::find_git(Some(&path_env())).unwrap();
+    set_mid_read(Some(Box::new(move || {
+        if seen2.get() > 0 {
+            return;
+        }
+        std::fs::rename(s2.join(".git"), base.join("s-old.git")).unwrap();
+        let ok = Command::new(&real)
+            .args(["init", "-q"])
+            .current_dir(&s2)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        seen2.set(commands_in(&l2).len());
+    })));
+    let f = reader.read_granted(&grant, &Cancel::new());
+    set_mid_read(None);
+    assert_eq!(part_of(&f.repo), Some("git folder"), "{:?}", f.repo);
+    assert_eq!(
+        commands_in(&log).len(),
+        seen.get(),
+        "{:?}",
+        commands_in(&log)
+    );
+}
+
+// Requirement (Astra F24): the filter and hook inventory is bounded: many
+// distinct drivers refuse the reading quickly, before any other command,
+// without running a helper.
+#[test]
+fn a_huge_driver_inventory_refuses_the_reading() {
+    let Some(fx) = Fx::new_or_skip("a_huge_driver_inventory_refuses_the_reading") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a");
+    fx.commit_all(&r, "base");
+    let m = Markers::new(&fx.base());
+    let prog = m.prog("clean");
+    let mut cfg = std::fs::OpenOptions::new()
+        .append(true)
+        .open(r.join(".git/config"))
+        .unwrap();
+    for i in 0..1500 {
+        writeln!(cfg, "[filter \"d{i}\"]\n\tclean = {prog}").unwrap();
+    }
+    drop(cfg);
+    let t = Instant::now();
+    let f = fx.reader().read(&r);
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    let head = f.head.unwrap_err().to_string();
+    assert!(head.contains("more than 1000 filter drivers"), "{head}");
+    assert!(m.ran().is_empty(), "{:?}", m.ran());
+}
+
+// Requirement (Astra F24): a driver configured during a reading is seen at
+// its end (the inventory is read again) and the reading is made again
+// with it neutralised; no helper runs.
+#[test]
+fn a_driver_configured_mid_read_reads_again() {
+    let Some(fx) = Fx::new_or_skip("a_driver_configured_mid_read_reads_again") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a");
+    fx.commit_all(&r, "base");
+    write(&r.join("a.txt"), "changed");
+    let m = Markers::new(&fx.base());
+    let prog = m.prog("clean");
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&r).unwrap());
+    let (reader, log, _) = logging_reader(&fx, None);
+    let (r2, home) = (r.clone(), fx.home.clone());
+    let mut once = Some(move || {
+        let ok = Command::new(runner::find_git(Some(&path_env())).unwrap())
+            .args(["config", "filter.late.clean", &prog])
+            .current_dir(&r2)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::write(r2.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+    });
+    set_mid_read(Some(Box::new(move || {
+        if let Some(f) = once.take() {
+            f();
+        }
+    })));
+    let f = reader.read_granted(&grant, &Cancel::new());
+    set_mid_read(None);
+    assert!(f.unstaged.is_ok(), "{:?}", f.unstaged);
+    let inventories = commands_in(&log)
+        .iter()
+        .filter(|l| l.contains("^(filter|hook)"))
+        .count();
+    assert!(
+        inventories >= 3,
+        "read at start and end, then again: {inventories}"
+    );
+    assert!(m.ran().is_empty(), "{:?}", m.ran());
 }
 
 /// Run hook once on the next reading's [LATE_READ] point.

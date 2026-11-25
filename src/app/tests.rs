@@ -25,8 +25,15 @@ struct Fx {
 
 const FAKE: &str = "#!/bin/sh\nlog=\"$(dirname \"$0\")/log\"\n{ printf 'argv:'; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; printf '\\n'; printf 'cwd: %s\\n' \"$(pwd -P)\"; printf 'agent: %s\\n' \"${PI_CODING_AGENT_DIR-unset}\"; } >> \"$log\"\n";
 
-fn fixture() -> (Fx, Ctx) {
-    fixture_with(1, true)
+/// One project with a remote, or None (after a line on stderr naming the test) when no
+/// git runs: the fixture's data folder is a git repository.
+fn fixture_or_skip(test: &str) -> Option<(Fx, Ctx)> {
+    fixture_with_or_skip(test, 1)
+}
+
+/// [fixture_with] with a remote, or None when no git runs.
+fn fixture_with_or_skip(test: &str, n: usize) -> Option<(Fx, Ctx)> {
+    crate::gitfacts::testgit::any_git_or_skip(test).then(|| fixture_with(n, true))
 }
 
 /// A fixture with n projects (web-store, api, docs) and, when remote, a git
@@ -180,7 +187,10 @@ fn ran(fx: &Fx, app: &mut App, o: Outcome) -> String {
 // The filter narrows models; enter never picks a hidden model (review F14 / code map D11).
 #[test]
 fn filter_narrows_models_and_enter_never_picks_hidden() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("filter_narrows_models_and_enter_never_picks_hidden")
+    else {
+        return;
+    };
     let mut app = home(ctx);
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Char('/'));
@@ -206,7 +216,10 @@ fn filter_narrows_models_and_enter_never_picks_hidden() {
 // deepsec default plus supported levels, no 'off', cursor on the Pi default by value (review F3 / code map D12).
 #[test]
 fn thinking_offers_real_levels_and_starts_on_pi_default() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("thinking_offers_real_levels_and_starts_on_pi_default")
+    else {
+        return;
+    };
     let mut app = home(ctx);
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Enter);
@@ -225,7 +238,9 @@ fn thinking_offers_real_levels_and_starts_on_pi_default() {
 // esc in export settings goes back to Home (code map D1 / baseline D6 / interface F2).
 #[test]
 fn export_esc_returns_home() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("export_esc_returns_home") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -240,7 +255,9 @@ fn export_esc_returns_home() {
 // Help opens on Home, keys do not leak, esc closes it (code map D6, D13 / interface F3).
 #[test]
 fn help_opens_on_home_and_does_not_leak() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("help_opens_on_home_and_does_not_leak") else {
+        return;
+    };
     let mut app = home(ctx);
     key(&mut app, KeyCode::Char('?'));
     let s = render(&mut app, 120, 36);
@@ -257,7 +274,9 @@ fn help_opens_on_home_and_does_not_leak() {
 // Value keys on the button row never panic (review F6).
 #[test]
 fn keys_on_button_row_do_not_panic() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("keys_on_button_row_do_not_panic") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -277,7 +296,9 @@ fn keys_on_button_row_do_not_panic() {
 // Too small shows its screen and ignores action keys (review F18 / baseline D8).
 #[test]
 fn too_small_blocks_action_keys() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("too_small_blocks_action_keys") else {
+        return;
+    };
     let mut app = home(ctx);
     assert!(
         render(&mut app, 79, 23)
@@ -299,7 +320,9 @@ fn too_small_blocks_action_keys() {
 // the context line.
 #[test]
 fn frame_layout_at_sizes() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("frame_layout_at_sizes") else {
+        return;
+    };
     let mut app = home(ctx);
     for (w, h) in [(120u16, 36u16), (100, 30), (80, 24)] {
         let rows = render(&mut app, w, h);
@@ -332,7 +355,9 @@ fn frame_layout_at_sizes() {
 #[test]
 fn script_steps_do_not_depend_on_format() {
     for format in [Format::Json, Format::Human, Format::Deepsec] {
-        let (_fx, mut ctx) = fixture();
+        let Some((_fx, mut ctx)) = fixture_or_skip("script_steps_do_not_depend_on_format") else {
+            return;
+        };
         ctx.script = Some(format);
         let root = first_step(Draft::new(CommandId::Export), &ctx);
         let mut app = App::new(ctx, root);
@@ -345,7 +370,9 @@ fn script_steps_do_not_depend_on_format() {
 // An invalid value shows an error and r does not leave the form (review F1, form).
 #[test]
 fn invalid_value_blocks_review() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("invalid_value_blocks_review") else {
+        return;
+    };
     let mut app = home(ctx);
     for _ in 0..3 {
         key(&mut app, KeyCode::Enter);
@@ -366,7 +393,9 @@ fn invalid_value_blocks_review() {
 // DESIGN.md §6: a paid run starts on Back; enrich needs 'push'.
 #[test]
 fn paid_and_enrich_confirmation() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("paid_and_enrich_confirmation") else {
+        return;
+    };
     let mut app = home(ctx);
     for _ in 0..3 {
         key(&mut app, KeyCode::Enter);
@@ -375,7 +404,9 @@ fn paid_and_enrich_confirmation() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.titles().last().unwrap(), "Settings");
 
-    let (fx2, ctx) = fixture();
+    let Some((fx2, ctx)) = fixture_or_skip("paid_and_enrich_confirmation") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 7);
     key(&mut app, KeyCode::Enter);
@@ -415,7 +446,9 @@ fn with_gateway_twin(fx: &Fx, ctx: &mut Ctx) {
 // in the form brings back the gateway warning, and it is not set again.
 #[test]
 fn process_pins_the_picked_provider() {
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("process_pins_the_picked_provider") else {
+        return;
+    };
     with_gateway_twin(&fx, &mut ctx);
     let mut app = home(ctx);
     key(&mut app, KeyCode::Enter); // process -> Model (cursor on alpha/a1)
@@ -446,7 +479,9 @@ fn process_pins_the_picked_provider() {
     ));
 
     // Cleared in the form: the flag is gone and the gateway warning is back.
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("process_pins_the_picked_provider") else {
+        return;
+    };
     with_gateway_twin(&fx, &mut ctx);
     let mut app = home(ctx);
     for _ in 0..3 {
@@ -476,7 +511,9 @@ fn process_pins_the_picked_provider() {
 // preset hold the user's values only; loading them pins again from the model.
 #[test]
 fn provider_pin_is_never_saved() {
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("provider_pin_is_never_saved") else {
+        return;
+    };
     with_gateway_twin(&fx, &mut ctx);
     let dir = ctx.presets_dir().unwrap();
     let mut app = home(ctx);
@@ -512,7 +549,10 @@ fn run_fake(fx: &Fx, plan: &super::launch::LaunchPlan) -> String {
 // child, relative paths resolve against the start folder, argv is never split (review F8, F9, F2).
 #[test]
 fn launch_reaches_child_with_cwd_agent_dir_and_paths() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("launch_reaches_child_with_cwd_agent_dir_and_paths")
+    else {
+        return;
+    };
     let agent = ctx.agent_dir.clone();
     let ws_dir = ctx.workspace.as_ref().unwrap().dir.clone();
     let mut app = home(ctx);
@@ -533,7 +573,10 @@ fn launch_reaches_child_with_cwd_agent_dir_and_paths() {
         "{log}"
     );
 
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("launch_reaches_child_with_cwd_agent_dir_and_paths")
+    else {
+        return;
+    };
     let repo = ctx.start_dir.clone();
     let mut app = home(ctx);
     home_to(&mut app, 11);
@@ -558,7 +601,9 @@ fn launch_reaches_child_with_cwd_agent_dir_and_paths() {
 // not export, which runs in the live run view (review F7 / code map D10 / DESIGN.md §8.1).
 #[test]
 fn after_handoff_exit_codes() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("after_handoff_exit_codes") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 0);
     for _ in 0..3 {
@@ -614,7 +659,9 @@ fn after_handoff_exit_codes() {
 // result says so instead of the generic exit-code sentence.
 #[test]
 fn handover_words_setup_exits_2_and_3() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("handover_words_setup_exits_2_and_3") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 0);
     for _ in 0..3 {
@@ -651,7 +698,10 @@ fn handover_words_setup_exits_2_and_3() {
 // A missing Pi config blocks only model commands; a missing workspace does not block init (review F10, app).
 #[test]
 fn missing_pi_or_workspace_blocks_only_what_needs_it() {
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) = fixture_or_skip("missing_pi_or_workspace_blocks_only_what_needs_it")
+    else {
+        return;
+    };
     ctx.pi = PiState::Missing {
         agent_dir: PathBuf::from("/nope"),
     };
@@ -664,7 +714,10 @@ fn missing_pi_or_workspace_blocks_only_what_needs_it() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.titles(), vec!["Home", "Error"]);
 
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) = fixture_or_skip("missing_pi_or_workspace_blocks_only_what_needs_it")
+    else {
+        return;
+    };
     ctx.workspace = None;
     let mut app = App::new(ctx, Box::new(HomeScreen::new()));
     let e = ErrorScreen::no_workspace(&app.ctx, true);
@@ -678,18 +731,21 @@ fn ctrl(app: &mut App, c: char) -> Outcome {
 }
 
 /// Home with three projects loaded; the current project is the first.
-fn home3() -> (Fx, App) {
-    let (fx, ctx) = fixture_with(3, true);
+/// None (after a skip line naming test) when no git runs.
+fn home3(test: &str) -> Option<(Fx, App)> {
+    let (fx, ctx) = fixture_with_or_skip(test, 3)?;
     let app = home(ctx);
     assert_eq!(app.ctx.projects.len(), 3);
-    (fx, app)
+    Some((fx, app))
 }
 
 // DESIGN.md §8.6: at 80x24 the command line and the cost block are pinned at the top, the Details
 // rule follows, and the button row is the last inner row.
 #[test]
 fn review_pins_command_cost_and_buttons_at_80x24() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("review_pins_command_cost_and_buttons_at_80x24") else {
+        return;
+    };
     let mut app = home(ctx);
     for _ in 0..3 {
         key(&mut app, KeyCode::Enter);
@@ -727,7 +783,9 @@ fn review_pins_command_cost_and_buttons_at_80x24() {
 // DESIGN.md §8.6: a token longer than the box breaks with ↩; nothing is cut.
 #[test]
 fn review_breaks_long_tokens() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("review_breaks_long_tokens") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -751,7 +809,9 @@ fn review_breaks_long_tokens() {
 // moves focus; without a remote the input is not drawn and the button stays disabled.
 #[test]
 fn enrich_review_reads_the_remote() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("enrich_review_reads_the_remote") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 7);
     key(&mut app, KeyCode::Enter);
@@ -792,7 +852,9 @@ fn enrich_review_reads_the_remote() {
 // the form with the cursor on the first error.
 #[test]
 fn review_validates_on_open() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("review_validates_on_open") else {
+        return;
+    };
     let mut d = Draft::new(CommandId::Scan);
     d.values.insert("limit".into(), "ten".into());
     if CommandId::Scan.spec().field("limit").is_none() {
@@ -814,7 +876,9 @@ fn review_validates_on_open() {
 // DESIGN.md §8.1: one hand-over message per way deepsec ends; the app returns to Home.
 #[test]
 fn handover_results_on_home() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("handover_results_on_home") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 0);
     for _ in 0..3 {
@@ -865,7 +929,9 @@ fn handover_results_on_home() {
 // brings its own project.
 #[test]
 fn current_project_reaches_launched_commands() {
-    let (fx, mut app) = home3();
+    let Some((fx, mut app)) = home3("current_project_reaches_launched_commands") else {
+        return;
+    };
     let cur = app.ctx.project.clone().unwrap();
     home_to(&mut app, 3);
     key(&mut app, KeyCode::Enter);
@@ -903,7 +969,9 @@ fn current_project_reaches_launched_commands() {
     let (argv, _) = super::launch::resolve(form.draft(), &app.ctx).unwrap();
     assert!(super::launch::command_line(&argv, false).contains("--project-id docs"));
 
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("current_project_reaches_launched_commands") else {
+        return;
+    };
     let app = home(ctx);
     let (argv, _) = super::launch::resolve(&Draft::new(CommandId::Scan), &app.ctx).unwrap();
     assert!(!super::launch::command_line(&argv, false).contains("--project-id"));
@@ -914,7 +982,9 @@ fn current_project_reaches_launched_commands() {
 // line of a paid command; the top block starts with the next step and holds the code folder.
 #[test]
 fn home_matches_the_design_rows() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("home_matches_the_design_rows") else {
+        return;
+    };
     let runs = fx.root.join("repo/.deepsec/data/web-store/runs");
     std::fs::create_dir_all(&runs).unwrap();
     std::fs::write(
@@ -968,7 +1038,9 @@ fn home_matches_the_design_rows() {
 // 'stop run…'), the help overlay, Home while it loads, notes.
 #[test]
 fn ascii_mode_draws_only_ascii() {
-    let (_fx, mut ctx) = fixture_with(3, true);
+    let Some((_fx, mut ctx)) = fixture_with_or_skip("ascii_mode_draws_only_ascii", 3) else {
+        return;
+    };
     ctx.theme = crate::ui::theme::Theme::new(false, true);
     let non_ascii = |rows: &[String]| -> Vec<String> {
         rows.iter().filter(|r| !r.is_ascii()).cloned().collect()
@@ -1004,7 +1076,9 @@ fn ascii_mode_draws_only_ascii() {
 // advanced, default, quit; keys the table does not list come after the listed ones.
 #[test]
 fn form_hints_follow_the_priority_table() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("form_hints_follow_the_priority_table") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1032,7 +1106,9 @@ fn form_hints_follow_the_priority_table() {
 // DESIGN.md §4: above 160 columns prose wraps at 100 cells inside its pane: the help text.
 #[test]
 fn prose_wraps_at_100_cells_above_160_columns() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("prose_wraps_at_100_cells_above_160_columns") else {
+        return;
+    };
     let mut app = home(ctx);
     key(&mut app, KeyCode::Char('?'));
     let rows = render(&mut app, 300, 40);
@@ -1070,7 +1146,9 @@ fn command_opened_before_projects_load_gets_the_current_project() {
 // never blocks the launch.
 #[test]
 fn launch_saves_last_used_settings() {
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("launch_saves_last_used_settings") else {
+        return;
+    };
     let dir = fx.root.join("presets");
     ctx.presets_dir = Some(dir.clone());
     let ws = ctx.workspace.as_ref().unwrap().dir.clone();
@@ -1083,7 +1161,9 @@ fn launch_saves_last_used_settings() {
     let store = crate::presets::PresetStore::load(&dir).unwrap();
     assert!(store.last_used("scan", &ws).is_some());
 
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("launch_saves_last_used_settings") else {
+        return;
+    };
     let file = fx.root.join("not-a-dir");
     std::fs::write(&file, "x").unwrap();
     ctx.presets_dir = Some(file);
@@ -1103,7 +1183,9 @@ fn launch_saves_last_used_settings() {
 // DESIGN.md §5: ctrl+c in type mode cancels typing and never quits; type mode shows its own hints.
 #[test]
 fn ctrl_c_cancels_typing_and_type_hints_show() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("ctrl_c_cancels_typing_and_type_hints_show") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1125,7 +1207,9 @@ fn ctrl_c_cancels_typing_and_type_hints_show() {
 // DESIGN.md §6: enter on a choice row opens the option list and never changes a value; enter picks.
 #[test]
 fn enter_on_choice_row_opens_option_list() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("enter_on_choice_row_opens_option_list") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1146,7 +1230,9 @@ fn enter_on_choice_row_opens_option_list() {
 // DESIGN.md §5: q with changed settings opens the discard dialog, safe button first.
 #[test]
 fn quit_with_changes_asks_first() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("quit_with_changes_asks_first") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1177,7 +1263,9 @@ fn quit_with_changes_asks_first() {
 // error line sits directly under its field from the label column.
 #[test]
 fn form_rows_use_the_shared_columns() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("form_rows_use_the_shared_columns") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1245,7 +1333,9 @@ impl super::screen::Screen for FailsToStart {
 // start that works makes the stack [Home, Run].
 #[test]
 fn failed_start_keeps_the_review_with_the_reason() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("failed_start_keeps_the_review_with_the_reason") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 3);
     key(&mut app, KeyCode::Enter);
@@ -1279,7 +1369,9 @@ fn failed_start_keeps_the_review_with_the_reason() {
 // DESIGN.md §4: below 80x24 a going run keeps running; q and ctrl+c do nothing there.
 #[test]
 fn too_small_with_a_run_going() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("too_small_with_a_run_going") else {
+        return;
+    };
     let mut app = home(ctx);
     app.push(Box::new(Going));
     let all = render(&mut app, 70, 20).join("\n");
@@ -1295,7 +1387,9 @@ fn too_small_with_a_run_going() {
 // key instead of acting.
 #[test]
 fn context_line_wraps_and_pages() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("context_line_wraps_and_pages") else {
+        return;
+    };
     let mut app = home(ctx);
     let long = "word ".repeat(80);
     let _ = app.apply(
@@ -1323,7 +1417,10 @@ fn context_line_wraps_and_pages() {
 // which is marked; providers are labelled 'added by you' only when they are.
 #[test]
 fn model_cursor_starts_on_last_used_then_pi_default() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("model_cursor_starts_on_last_used_then_pi_default")
+    else {
+        return;
+    };
     let mut app = home(ctx);
     key(&mut app, KeyCode::Enter);
     let all = render(&mut app, 120, 36).join("\n");
@@ -1356,7 +1453,9 @@ fn model_cursor_starts_on_last_used_then_pi_default() {
 #[test]
 fn provider_label_tells_the_truth() {
     use crate::config::{Model, ModelEntry, Provider, Source};
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) = fixture_or_skip("provider_label_tells_the_truth") else {
+        return;
+    };
     let mut cfg = (*ctx.config().unwrap()).clone();
     cfg.providers.push(Provider {
         name: "gamma".into(),
@@ -1386,7 +1485,11 @@ fn provider_label_tells_the_truth() {
 #[test]
 fn provider_label_names_built_in_providers_changed_in_models_json() {
     use crate::config::{Model, ModelEntry, Provider, Source};
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) =
+        fixture_or_skip("provider_label_names_built_in_providers_changed_in_models_json")
+    else {
+        return;
+    };
     let mut cfg = (*ctx.config().unwrap()).clone();
     let model = |id: &str, source| Model {
         entry: ModelEntry {
@@ -1419,7 +1522,10 @@ fn provider_label_names_built_in_providers_changed_in_models_json() {
 // supported level below), never on the deepsec default row.
 #[test]
 fn thinking_cursor_without_pi_default_starts_on_medium() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("thinking_cursor_without_pi_default_starts_on_medium")
+    else {
+        return;
+    };
     let mut ctx = ctx;
     let mut cfg = (*ctx.config().unwrap()).clone();
     cfg.default_thinking_level = None;
@@ -1542,7 +1648,10 @@ fn golden_clip_rule_for_shell_screens() {
     let mut faults = Vec::new();
     for (name, step) in &steps {
         for (w, h) in [(80u16, 24u16), (100, 30), (120, 36), (160, 40)] {
-            let (_fx, ctx) = fixture_with(3, true);
+            let Some((_fx, ctx)) = fixture_with_or_skip("golden_clip_rule_for_shell_screens", 3)
+            else {
+                return;
+            };
             let mut app = home(ctx);
             app.ctx.size = (w, h);
             step(&mut app);
@@ -1557,7 +1666,9 @@ fn golden_clip_rule_for_shell_screens() {
 // A missing deepsec keeps the review screen and names the command line.
 #[test]
 fn missing_program_keeps_review() {
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) = fixture_or_skip("missing_program_keeps_review") else {
+        return;
+    };
     ctx.program = "/nonexistent/deepsec".into();
     let mut app = home(ctx);
     home_to(&mut app, 3);
@@ -1576,7 +1687,10 @@ fn missing_program_keeps_review() {
 // presets folder of Ctx, never the user's own config folder.
 #[test]
 fn form_presets_key_uses_the_ctx_presets_folder() {
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("form_presets_key_uses_the_ctx_presets_folder")
+    else {
+        return;
+    };
     let dir = fx.root.join("presets");
     ctx.presets_dir = Some(dir.clone());
     let mut store = crate::presets::PresetStore::load(&dir).unwrap();
@@ -1607,7 +1721,11 @@ fn form_presets_key_uses_the_ctx_presets_folder() {
 // the presets screen and the model picker read, also without a workspace (init).
 #[test]
 fn launch_records_last_used_where_the_presets_screen_reads_it() {
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) =
+        fixture_or_skip("launch_records_last_used_where_the_presets_screen_reads_it")
+    else {
+        return;
+    };
     let dir = fx.root.join("presets");
     ctx.presets_dir = Some(dir.clone());
     ctx.workspace = None;
@@ -1636,7 +1754,10 @@ fn launch_records_last_used_where_the_presets_screen_reads_it() {
 #[test]
 fn a_busy_presets_store_never_delays_the_launch() {
     use std::os::unix::io::AsRawFd;
-    let (fx, mut ctx) = fixture();
+    let Some((fx, mut ctx)) = fixture_or_skip("a_busy_presets_store_never_delays_the_launch")
+    else {
+        return;
+    };
     let dir = fx.root.join("presets");
     std::fs::create_dir_all(&dir).unwrap();
     ctx.presets_dir = Some(dir.clone());
@@ -1682,7 +1803,9 @@ fn a_busy_presets_store_never_delays_the_launch() {
 #[test]
 fn metrics_and_export_say_all_projects() {
     for (row, cmd) in [(13, "metrics"), (11, "export")] {
-        let (fx, mut app) = home3();
+        let Some((fx, mut app)) = home3("metrics_and_export_say_all_projects") else {
+            return;
+        };
         home_to(&mut app, row);
         key(&mut app, KeyCode::Enter);
         if app.titles().last().unwrap() == "Settings" {
@@ -1711,7 +1834,9 @@ fn metrics_and_export_say_all_projects() {
 // must be filled before the review, and the value reaches the command line.
 #[test]
 fn process_files_to_investigate_is_one_group() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("process_files_to_investigate_is_one_group") else {
+        return;
+    };
     let mut app = home(ctx);
     for _ in 0..3 {
         key(&mut app, KeyCode::Enter);
@@ -1762,7 +1887,9 @@ fn process_files_to_investigate_is_one_group() {
 // option sends --format md-dir.
 #[test]
 fn export_format_is_one_group() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("export_format_is_one_group") else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
@@ -1784,7 +1911,11 @@ fn export_format_is_one_group() {
 #[test]
 fn built_in_provider_redefined_in_models_json_is_not_added_by_you() {
     use crate::config::{Model, ModelEntry, Provider, Source};
-    let (_fx, mut ctx) = fixture();
+    let Some((_fx, mut ctx)) =
+        fixture_or_skip("built_in_provider_redefined_in_models_json_is_not_added_by_you")
+    else {
+        return;
+    };
     let mut cfg = (*ctx.config().unwrap()).clone();
     let model = |id: &str| Model {
         entry: ModelEntry {
@@ -1849,7 +1980,10 @@ fn write_run(fx: &Fx, id: &str, kind: &str, created: &str, stats: &str) {
 // does not hide it (screen review #12, DESIGN.md §8.6).
 #[test]
 fn review_last_cost_comes_from_the_newest_run_with_a_cost() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("review_last_cost_comes_from_the_newest_run_with_a_cost")
+    else {
+        return;
+    };
     write_run(
         &fx,
         "20261120100000-aaaaaaaaaaaaaaaa",
@@ -1893,7 +2027,10 @@ fn review_last_cost_comes_from_the_newest_run_with_a_cost() {
 // skipped too. The line names that run's start and draws $0.0035, not $0.00.
 #[test]
 fn review_last_cost_keeps_a_small_cost_and_skips_zero() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("review_last_cost_keeps_a_small_cost_and_skips_zero")
+    else {
+        return;
+    };
     write_run(
         &fx,
         "20261125162931-ef69ab4387747ec1",
@@ -1929,7 +2066,9 @@ fn review_last_cost_keeps_a_small_cost_and_skips_zero() {
 // project once (Project); neither is repeated as a changed setting (screen review #12).
 #[test]
 fn resume_review_names_run_and_project_once() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("resume_review_names_run_and_project_once") else {
+        return;
+    };
     let mut d = process_draft();
     d.values
         .insert("run-id".into(), "20261122100000-cccccccccccccccc".into());
@@ -1956,7 +2095,9 @@ fn resume_review_names_run_and_project_once() {
 // a '/', never inside a folder name (screen review #13, DESIGN.md §8.8).
 #[test]
 fn review_paths_break_after_a_slash() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("review_paths_break_after_a_slash") else {
+        return;
+    };
     let deep = "/srv/code/with/a/rather/long/folder/name/that/must/wrap/web-store-repository";
     std::fs::write(
         fx.root.join("repo/.deepsec/data/web-store/project.json"),
@@ -1998,7 +2139,9 @@ fn review_paths_break_after_a_slash() {
 // has exited (review F7).
 #[test]
 fn resume_lock_lives_as_long_as_the_child() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("resume_lock_lives_as_long_as_the_child") else {
+        return;
+    };
     write_run(&fx, "f1", "process", "2026-01-01T00:00:00.000Z", "{}");
     crate::testprog::write_program(&fx.root.join("bin/deepsec"), "#!/bin/sh\nsleep 1\n");
     let mut app = home(ctx);
@@ -2021,7 +2164,11 @@ fn resume_lock_lives_as_long_as_the_child() {
 // authority), and allowed once it is gone.
 #[test]
 fn a_resume_waits_for_a_live_process_whose_record_says_error() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("a_resume_waits_for_a_live_process_whose_record_says_error")
+    else {
+        return;
+    };
     let mut child = std::process::Command::new("sh")
         .args(["-c", "while :; do sleep 1; done", "deepsec"])
         .stdin(std::process::Stdio::null())
@@ -2056,7 +2203,9 @@ fn a_resume_waits_for_a_live_process_whose_record_says_error() {
 // at once: the Review comes back and the run can be launched again (review F7).
 #[test]
 fn resume_lock_goes_when_the_child_never_starts() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("resume_lock_goes_when_the_child_never_starts") else {
+        return;
+    };
     write_run(&fx, "f1", "process", "2026-01-01T00:00:00.000Z", "{}");
     crate::testprog::write_program(
         &fx.root.join("bin/deepsec"),
@@ -2086,7 +2235,11 @@ fn resume_lock_goes_when_the_child_never_starts() {
 // over today and neither resumes, so the lock is placed directly here (review F7).
 #[test]
 fn handover_lock_goes_when_the_child_has_ended_or_never_started() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("handover_lock_goes_when_the_child_has_ended_or_never_started")
+    else {
+        return;
+    };
     write_run(&fx, "f1", "process", "2026-01-01T00:00:00.000Z", "{}");
     let mut app = home(ctx);
     let mut d = process_draft();
@@ -2116,7 +2269,11 @@ fn handover_lock_goes_when_the_child_has_ended_or_never_started() {
 // starts. A draft that never passed the Review is refused too (review F3).
 #[test]
 fn enrich_launch_refuses_a_remote_changed_after_the_review() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("enrich_launch_refuses_a_remote_changed_after_the_review")
+    else {
+        return;
+    };
     let mut app = home(ctx);
     home_to(&mut app, 7);
     key(&mut app, KeyCode::Enter);
@@ -2154,7 +2311,9 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
 // check, w opens the guide at its setup section.
 #[test]
 fn home_routes_the_scan_step_and_the_setup_pause() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("home_routes_the_scan_step_and_the_setup_pause") else {
+        return;
+    };
     write_run(
         &fx,
         "20261120100000-scan",
@@ -2213,7 +2372,11 @@ fn home_routes_the_scan_step_and_the_setup_pause() {
 // left) and after a hand-over ended (a run ends), so the next step follows the workspace.
 #[test]
 fn home_reads_the_guidance_again_on_return_and_after_a_run() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("home_reads_the_guidance_again_on_return_and_after_a_run")
+    else {
+        return;
+    };
     write_run(
         &fx,
         "20261120100000-scan",

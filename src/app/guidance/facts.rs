@@ -7,7 +7,7 @@ use super::*;
 /// A stopped check of chosen files: how many files the check that makes
 /// the same kind of list would pass now (`count` gives it for a recipe's
 /// file set when it is known). The advice holds the re-run only while that
-/// is more than none (review F4).
+/// is more than none.
 pub(super) fn fill_list_now(
     p: &mut ProjectFacts,
     count: impl Fn(crate::deepsec::FileSet) -> Option<usize>,
@@ -118,10 +118,9 @@ pub fn setup_fact(read: &SetupRead, setup_alive: bool) -> SetupFact {
 /// A stopped setup the user has moved on from: a run the user started
 /// after the stop (the time of `lastError`, else the checkpoint's
 /// `updatedAt`): a full scan whose record says done, or a process run.
-/// The files those runs left are what the advice names then, not setup
-/// (review F1).
+/// The files those runs left are what the advice names then, not setup.
 ///
-/// Setup's own runs never count (review round 2 F12): the runs the state
+/// Setup's own runs never count: the runs the state
 /// names (`baselineScanRunId`, `finalScanRunId`, `processRunId`), and a
 /// scan that is not done. A setup killed during its own scan leaves the
 /// phase running with `updatedAt` from the phase's start (startPhase,

@@ -10,9 +10,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The oldest git on which every protection this module relies on exists:
@@ -78,6 +78,9 @@ pub enum GitError {
     },
     /// git succeeded but printed something that cannot be parsed.
     Unexpected { args: String, output: String },
+    /// The reading's [Cancel] signal was given: the command was not
+    /// started, or its process group was killed while it ran.
+    Cancelled { args: String },
 }
 
 impl std::fmt::Display for GitError {
@@ -110,6 +113,7 @@ impl std::fmt::Display for GitError {
             GitError::Unexpected { args, output } => {
                 write!(f, "git {args} printed something unexpected: {output}")
             }
+            GitError::Cancelled { args } => write!(f, "git {args} was stopped"),
         }
     }
 }
@@ -147,6 +151,103 @@ impl std::fmt::Display for LocateError {
 }
 
 impl std::error::Error for LocateError {}
+
+/// The signal that stops a reading: given by the caller (trust withdrawn,
+/// the project changed, the screen that asked is gone) or found by a check
+/// that runs before each command. A command that is running when it is
+/// given is ended (its whole process group is killed within a few
+/// milliseconds), and no command starts after it. Clones share the signal.
+#[derive(Clone, Default)]
+pub struct Cancel {
+    inner: Arc<CancelState>,
+}
+
+#[derive(Default)]
+struct CancelState {
+    set: AtomicBool,
+    why: Mutex<Option<String>>,
+    /// Superseded once this counter holds another value than the number.
+    latest: Option<(Arc<AtomicU64>, u64)>,
+    /// Asked before each command; an Err gives the signal with its words.
+    check: Option<Check>,
+}
+
+/// The check of [Cancel::with]: Err(words) stops the reading.
+pub type Check = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+impl std::fmt::Debug for Cancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cancel")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Cancel {
+    /// A signal given only by [Cancel::cancel].
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+
+    /// A signal that is also given when `latest` no longer holds
+    /// `generation` (a newer request superseded this one), and when
+    /// `check` answers an Err before a command.
+    pub fn with(latest: Option<(Arc<AtomicU64>, u64)>, check: Option<Check>) -> Cancel {
+        Cancel {
+            inner: Arc::new(CancelState {
+                set: AtomicBool::new(false),
+                why: Mutex::new(None),
+                latest,
+                check,
+            }),
+        }
+    }
+
+    /// Give the signal; the first reason is kept.
+    pub fn cancel(&self, why: impl Into<String>) {
+        let mut w = self.inner.why.lock().unwrap_or_else(|e| e.into_inner());
+        if w.is_none() {
+            *w = Some(why.into());
+        }
+        self.inner.set.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the signal was given or the request superseded. Cheap: the
+    /// runner asks it while a command runs.
+    pub fn is_cancelled(&self) -> bool {
+        if self.inner.set.load(Ordering::SeqCst) {
+            return true;
+        }
+        match &self.inner.latest {
+            Some((latest, generation)) => latest.load(Ordering::SeqCst) != *generation,
+            None => false,
+        }
+    }
+
+    /// [Cancel::is_cancelled], after the check (when there is one): asked
+    /// before each command.
+    pub fn check_now(&self) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        if let Some(check) = &self.inner.check
+            && let Err(why) = check()
+        {
+            self.cancel(why);
+            return true;
+        }
+        false
+    }
+
+    /// Why the signal was given.
+    pub fn why(&self) -> String {
+        let w = self.inner.why.lock().unwrap_or_else(|e| e.into_inner());
+        match (&*w, self.inner.set.load(Ordering::SeqCst)) {
+            (Some(w), _) => w.clone(),
+            _ => "a newer reading replaced it".to_string(),
+        }
+    }
+}
 
 /// What a finished command gave: its exit code (None: ended by a signal),
 /// stdout in full and the first [STDERR_KEEP] bytes of stderr.
@@ -331,6 +432,20 @@ impl Git {
         args: &[&OsStr],
         deadline: Instant,
     ) -> Result<Output, GitError> {
+        self.run_until(dir, extra_config, args, deadline, None)
+    }
+
+    /// [Git::run], ended early when `cancel` is given: not started when
+    /// it was given before, its process group killed when it is given
+    /// while the command runs.
+    pub fn run_until(
+        &self,
+        dir: &Path,
+        extra_config: &[(OsString, OsString)],
+        args: &[&OsStr],
+        deadline: Instant,
+        cancel: Option<&Cancel>,
+    ) -> Result<Output, GitError> {
         let shown = args
             .iter()
             .map(|a| a.to_string_lossy())
@@ -364,7 +479,7 @@ impl Git {
             cmd.env(format!("GIT_CONFIG_KEY_{i}"), k);
             cmd.env(format!("GIT_CONFIG_VALUE_{i}"), v);
         }
-        run_bounded(cmd, shown, deadline, budget, self.max_output)
+        run_bounded_until(cmd, shown, deadline, budget, self.max_output, cancel)
     }
 }
 
@@ -376,12 +491,27 @@ impl Git {
 /// environment. shown names the command in errors; budget is the time
 /// reported on a timeout.
 pub fn run_bounded(
-    mut cmd: Command,
+    cmd: Command,
     shown: String,
     deadline: Instant,
     budget: Duration,
     max_output: usize,
 ) -> Result<Output, GitError> {
+    run_bounded_until(cmd, shown, deadline, budget, max_output, None)
+}
+
+/// [run_bounded], ended early when `cancel` is given (see [Cancel]).
+pub fn run_bounded_until(
+    mut cmd: Command,
+    shown: String,
+    deadline: Instant,
+    budget: Duration,
+    max_output: usize,
+    cancel: Option<&Cancel>,
+) -> Result<Output, GitError> {
+    if cancel.is_some_and(Cancel::is_cancelled) {
+        return Err(GitError::Cancelled { args: shown });
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -424,6 +554,7 @@ pub fn run_bounded(
         Exited,
         TimedOut,
         Overflow,
+        Cancelled,
         WaitFailed(io::Error),
     }
     let mut pause = Duration::from_micros(200);
@@ -435,6 +566,9 @@ pub fn run_bounded(
         }
         if overflow.load(Ordering::SeqCst) {
             break End::Overflow;
+        }
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            break End::Cancelled;
         }
         if Instant::now() >= deadline {
             break End::TimedOut;
@@ -465,6 +599,7 @@ pub fn run_bounded(
                 limit: max_output,
             });
         }
+        End::Cancelled => return Err(GitError::Cancelled { args: shown }),
         End::WaitFailed(e) => {
             return Err(GitError::Spawn {
                 args: shown,

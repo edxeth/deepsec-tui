@@ -16,7 +16,7 @@
 //! the guidance reads it, canonical), and [with_recipe_list] always passes
 //! it as `--root`: with `--root`, deepsec takes that folder for a declared
 //! project too (74070-74079), so it can never pick another one (a config
-//! `root` that differs from project.json's rootPath, review F2).
+//! `root` that differs from project.json's rootPath).
 //!
 //! The set is listed once, off the interface thread, when Run is pressed
 //! on the Review ([check_job]); the result travels with the draft it
@@ -37,8 +37,14 @@
 //! The file: created exclusively (never over an existing name), mode 0600,
 //! never through a symbolic link, in `<cache>/lists` (0700, this user's,
 //! not a link) inside a cache folder that must be absolute, this user's and
-//! not writable by others (a link to such a folder is resolved once and
-//! used as that folder). It holds an `flock` while its owner lives; the
+//! not writable by others. A link to such a folder is resolved once
+//! ([lists_dir]) and that one resolved path is used everywhere: the name
+//! the Review shows and `--files-from` passes, the folder the file is
+//! created in (opened once, the file made with `openat` in it), and the
+//! removal (`unlinkat` in that same open folder, only when the entry is
+//! still the file this process made). A link retargeted after the Review
+//! refuses the launch; one retargeted during the run changes nothing for
+//! the list. It holds an `flock` while its owner lives; the
 //! startup sweep ([sweep_lists]) checks the folders the same way and
 //! removes only a list whose writer process is gone and whose lock nobody
 //! holds. A pull-request comment asked for without a path gets a name new
@@ -65,15 +71,41 @@ pub const LISTS: &str = "lists";
 /// sweep of another copy of the tool never removes it while it is in use.
 #[derive(Debug)]
 pub struct ListFile {
+    /// The resolved path (the one passed as `--files-from`).
     pub path: PathBuf,
     /// Names the last check left out ([eligible]); shown after the start.
     pub left_out: usize,
     _lock: std::fs::File,
+    /// The lists folder the file was made in, open, and the file's name
+    /// and (device, inode) there: the removal touches only that entry.
+    dir: std::fs::File,
+    name: std::ffi::CString,
+    id: (u64, u64),
 }
 
 impl Drop for ListFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: stat is plain data; all-zero is a valid value that
+        // fstatat overwrites.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: dir is an open descriptor this guard owns; name is
+        // NUL-terminated and outlives the call; st is a valid out pointer.
+        let r = unsafe {
+            libc::fstatat(
+                self.dir.as_raw_fd(),
+                self.name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if r == 0 && (st.st_dev as u64, st.st_ino as u64) == self.id {
+            // SAFETY: as above; unlinkat removes the one entry by name in
+            // the folder this guard holds open.
+            unsafe {
+                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+            }
+        }
     }
 }
 
@@ -82,8 +114,22 @@ pub fn file_set(draft: &Draft) -> Option<FileSet> {
     draft.recipe.as_ref().and_then(|r| r.file_set)
 }
 
-/// A fresh path for a list file of recipe: `<cache>/lists/<name>`, the
-/// name from [crate::deepsec::list_file_name]. Nothing is created.
+/// The lists folder, resolved: `<cache>/lists` with the cache folder
+/// resolved once through a link, both checked (see [checked_lists_dir])
+/// and made when missing. The one resolution the list name, the write and
+/// the removal use (the startup sweep resolves the same way).
+pub fn lists_dir(ctx: &Ctx) -> Result<PathBuf, String> {
+    let lists = ctx.cache_dir()?.join(LISTS);
+    match checked_lists_dir(&lists, true) {
+        Ok(Some(d)) => Ok(d),
+        Ok(None) => Err(format!("{} could not be made", lists.display())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A fresh path for a list file of recipe: `<lists>/<name>` in the
+/// resolved lists folder ([lists_dir], made when missing), the name from
+/// [crate::deepsec::list_file_name]. The file is not created.
 pub fn new_list_path(ctx: &Ctx, recipe: &str) -> Result<PathBuf, String> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
@@ -95,7 +141,7 @@ pub fn new_list_path(ctx: &Ctx, recipe: &str) -> Result<PathBuf, String> {
         stamp,
         SEQ.fetch_add(1, Ordering::SeqCst),
     );
-    Ok(ctx.cache_dir()?.join(LISTS).join(name))
+    Ok(lists_dir(ctx)?.join(name))
 }
 
 /// The folder a file list is computed and written against, and passed as
@@ -172,7 +218,7 @@ pub fn with_recipe_list(draft: &Draft, ctx: &Ctx) -> Draft {
 /// with every character other than A-Z, a-z, 0-9, '.', '_' and '-' made
 /// '-'. The process id, the time in nanoseconds and a counter make it
 /// unique per run, so two projects whose ids clean to the same text, or
-/// two runs of one project, never share a file (review F9).
+/// two runs of one project, never share a file.
 pub fn comment_path(cache: &Path, project: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
@@ -214,7 +260,7 @@ fn is_comment_name(name: &str) -> bool {
 /// nothing may be there yet. deepsec writes the file only when the run
 /// found something (cli.mjs 79353-79364), so a file already there would
 /// read as this run's; it is never removed (it is not the tool's to
-/// remove, review F9): the launch is refused. Any other path (the user's
+/// remove): the launch is refused. Any other path (the user's
 /// own, in the cache folder or not) is left alone and not checked.
 pub fn clear_old_comment(draft: &Draft, ctx: &Ctx) -> Result<(), LaunchError> {
     if draft.recipe.is_none() {
@@ -302,18 +348,20 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
                 .into(),
         );
     };
+    // The lists folder resolved now; the draft's name must be in it (a
+    // cache link retargeted since the Review named it is refused).
+    let dir = match lists_dir(ctx) {
+        Ok(d) => d,
+        Err(e) => {
+            return refuse(format!(
+                "deepsec-tui cannot use its cache folder for the list of files: {e}. Nothing was started."
+            ));
+        }
+    };
     let Some(path) = draft.values.get("files-from").map(PathBuf::from) else {
         return refuse("The check has no list file to write. Nothing was started.".into());
     };
     let recipe = draft.recipe.as_ref().map_or("", |r| r.id.as_str());
-    let dir = match ctx.cache_dir() {
-        Ok(c) => c.join(LISTS),
-        Err(e) => {
-            return refuse(format!(
-                "deepsec-tui has no cache folder for the list of files: {e}. Nothing was started."
-            ));
-        }
-    };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if path.parent() != Some(dir.as_path())
         || parse_list_file_name(name).is_none_or(|(r, _)| r.id != recipe)
@@ -325,7 +373,7 @@ pub fn prepare_list(draft: &Draft, ctx: &Ctx) -> Result<Option<ListFile>, Launch
     }
     // The set now, for the project and the folder the list is written
     // against: the Review's background check carried with the draft
-    // (no git on the interface thread, review F8). Without one, or with
+    // (no git on the interface thread). Without one, or with
     // one too old or made for another list or folder, nothing is listed
     // here: the user presses Run again, which checks in the background.
     let root = match list_root(draft, ctx) {
@@ -518,11 +566,21 @@ pub fn checked_now(draft: &Draft, ctx: &Ctx) -> Draft {
 /// last a regular file of at most [crate::workspace::DEFAULT_MAX_FILE_BYTES]
 /// (opened non-blocking, never read; type and size from the open file).
 /// Returns them in order and how many were left out.
+/// The root is opened once, as a folder, non-blocking: a root replaced by
+/// a FIFO or a file since the background check leaves every name out at
+/// once instead of waiting.
 pub fn eligible(root: &Path, names: &[Vec<u8>]) -> (Vec<Vec<u8>>, usize) {
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(root);
+    let Ok(dir) = dir else {
+        return (Vec::new(), names.len());
+    };
     let mut out = Vec::new();
     let mut left_out = 0;
     for n in names {
-        if plain_file_under(root, n) {
+        if plain_file_under(&dir, n) {
             out.push(n.clone());
         } else {
             left_out += 1;
@@ -531,7 +589,7 @@ pub fn eligible(root: &Path, names: &[Vec<u8>]) -> (Vec<Vec<u8>>, usize) {
     (out, left_out)
 }
 
-fn plain_file_under(root: &Path, name: &[u8]) -> bool {
+fn plain_file_under(root: &std::fs::File, name: &[u8]) -> bool {
     use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
     let parts: Vec<&[u8]> = name.split(|b| *b == b'/').collect();
     if parts
@@ -540,7 +598,7 @@ fn plain_file_under(root: &Path, name: &[u8]) -> bool {
     {
         return false;
     }
-    let Ok(dir) = std::fs::File::open(root) else {
+    let Ok(dir) = root.try_clone() else {
         return false;
     };
     let mut fd: OwnedFd = dir.into();
@@ -565,7 +623,7 @@ fn plain_file_under(root: &Path, name: &[u8]) -> bool {
         fd = unsafe { OwnedFd::from_raw_fd(next) };
     }
     // Judged on the open file, not by name: a regular file within the
-    // size limit of the content check (review F1).
+    // size limit of the content check.
     let f = std::fs::File::from(fd);
     f.metadata().is_ok_and(|m| {
         m.file_type().is_file() && m.len() <= crate::workspace::DEFAULT_MAX_FILE_BYTES
@@ -655,25 +713,54 @@ fn try_lock(f: &std::fs::File) -> bool {
 }
 
 /// One name per line, a newline after each (deepsec splits on newlines
-/// and skips the empty last piece). Created exclusively, 0600, never
-/// through a symlink, and locked while the guard lives.
+/// and skips the empty last piece). `dir` is the resolved lists folder
+/// ([lists_dir]) and `path` a name in it. The folder is opened once (not
+/// through a link) and checked on the open folder; the file is created in
+/// it exclusively, 0600, never through a symlink, and locked while the
+/// guard lives; the guard removes it from that same open folder.
 fn write_list(dir: &Path, path: &Path, names: &[Vec<u8>]) -> std::io::Result<ListFile> {
-    let resolved = checked_lists_dir(dir, true)?.expect("made when missing");
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    if path.parent() != Some(dir) {
+        return Err(std::io::Error::other(format!(
+            "the list file is not in {}",
+            dir.display()
+        )));
+    }
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("the list file has no name"))?;
-    // Opened in the checked folder, not through the path's own folders.
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(resolved.join(name))?;
+    let name = std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| std::io::Error::other("the list file name holds a NUL byte"))?;
+    let dir_f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)?;
+    owned_private(dir, &dir_f.metadata()?)?;
+    // SAFETY: openat reads the NUL-terminated name, which outlives the
+    // call; dir_f is an open folder descriptor; the mode is passed as the
+    // variadic argument O_CREAT needs.
+    let fd = unsafe {
+        libc::openat(
+            dir_f.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a descriptor openat just returned, owned by nobody else.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let m = f.metadata()?;
     let lock = f.try_clone()?;
     let guard = ListFile {
         path: path.to_path_buf(),
         left_out: 0,
         _lock: lock,
+        dir: dir_f,
+        name,
+        id: (m.dev(), m.ino()),
     };
     if !try_lock(&guard._lock) {
         return Err(std::io::Error::other(
@@ -705,7 +792,7 @@ fn process_exists(pid: u32) -> bool {
 /// Only names [crate::deepsec::parse_list_file_name] accepts, only regular
 /// files of this user (never through a symlink), only when no process with
 /// the writer's id exists (whatever its name: a renamed or unreadable
-/// process counts as alive, review F9) and nobody holds the file's lock.
+/// process counts as alive) and nobody holds the file's lock.
 /// Returns how many were removed.
 pub fn sweep_lists(cache: &Path) -> usize {
     // The checks of the write ([checked_lists_dir]), without making
@@ -788,6 +875,10 @@ mod tests {
     // folder is passed as --root.
     #[test]
     fn the_draft_root_is_the_folder_deepsec_reads() {
+        if !crate::gitfacts::testgit::any_git_or_skip("the_draft_root_is_the_folder_deepsec_reads")
+        {
+            return;
+        }
         let (fx, mut ctx) = fixture();
         let other = fx.root.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
@@ -918,7 +1009,7 @@ mod tests {
         );
     }
 
-    // Review F1: a file that grew past the size limit after the listing
+    // A file that grew past the size limit after the listing
     // (here after the Review's background check) is left out at the write
     // and counted, judged on the open file; with nothing else left the
     // launch is refused.
@@ -973,7 +1064,7 @@ mod tests {
         assert!(e.to_string().contains("larger than"), "{e}");
     }
 
-    // Review F10: a failed untracked probe does not drop the staged set
+    // A failed untracked probe does not drop the staged set
     // that was read; the set that needs it (uncommitted) is refused with
     // the probe's own reason at the launch.
     #[test]
@@ -1055,6 +1146,89 @@ mod tests {
         assert!(e.to_string().contains("written by other users"), "{e}");
     }
 
+    // Requirement (Astra F21): a code folder replaced by a FIFO since the
+    // background check leaves every name out at once (no waiting).
+    #[test]
+    fn a_root_that_became_a_fifo_is_refused_without_waiting() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("code");
+        let c = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+        // SAFETY: mkfifo reads the NUL-terminated path, which outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(eligible(&root, &[b"a.js".to_vec(), b"b.js".to_vec()]));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("eligible waited on the FIFO");
+        assert_eq!(got, (Vec::new(), 2));
+    }
+
+    // Requirement (Astra F18): a linked cache folder is resolved once; the
+    // name shown and passed, the file made and the file removed are that
+    // one resolved path, also when the link is retargeted later.
+    #[test]
+    fn a_linked_cache_folder_is_resolved_once_for_the_list() {
+        if crate::gitfacts::testgit::git_or_skip(
+            "a_linked_cache_folder_is_resolved_once_for_the_list",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let (fx, mut ctx) = fixture();
+        change(&fx.repo);
+        let base = std::fs::canonicalize(&fx.root).unwrap();
+        let (real1, real2) = (base.join("cache-1"), base.join("cache-2"));
+        for r in [&real1, &real2] {
+            std::fs::create_dir_all(r.join(LISTS)).unwrap();
+            std::fs::set_permissions(r, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(r.join(LISTS), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let link = base.join("cache-link");
+        std::os::unix::fs::symlink(&real1, &link).unwrap();
+        ctx.cache_dir = Some(link.clone());
+        let d = check_draft(
+            recipe_ids::CHECK_UNCOMMITTED,
+            FileSet::Uncommitted,
+            &[b"a.js", b"c.js"],
+        );
+        let d = checked_now(&d, &ctx);
+        let shown = PathBuf::from(d.values.get("files-from").unwrap());
+        assert_eq!(shown.parent(), Some(real1.join(LISTS).as_path()));
+        let (plan, _) = crate::app::launch::prepare(&d, &ctx).unwrap();
+        let list = plan.list.clone().unwrap();
+        assert_eq!(list.path, shown);
+        let passed = plan
+            .argv
+            .iter()
+            .position(|a| a == "--files-from")
+            .map(|i| PathBuf::from(&plan.argv[i + 1]));
+        assert_eq!(passed, Some(shown.clone()));
+        // Retargeted during the run: the removal touches only the file
+        // made, not the same name in the new target.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&real2, &link).unwrap();
+        let decoy = real2.join(LISTS).join(shown.file_name().unwrap());
+        std::fs::write(&decoy, "decoy\n").unwrap();
+        drop(list);
+        drop(plan);
+        assert!(!shown.exists(), "the list made is removed");
+        assert_eq!(std::fs::read_to_string(&decoy).unwrap(), "decoy\n");
+        // A launch of the Review's name after the link moved is refused.
+        std::fs::remove_file(&decoy).unwrap();
+        let e = crate::app::launch::prepare(&d, &ctx).unwrap_err();
+        assert!(
+            e.to_string().contains("files-from names another file"),
+            "{e}"
+        );
+        // The sweep resolves the same way: it sees the new target's lists.
+        assert_eq!(sweep_lists(&link), 0);
+    }
+
     fn key(app: &mut crate::app::App, code: crossterm::event::KeyCode) {
         use crossterm::event::{KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
         app.handle_key(KeyEvent {
@@ -1133,7 +1307,7 @@ mod tests {
         assert_eq!(n, 0);
     }
 
-    // Review F8 / GLM F12: the launch takes the check carried with its
+    // The launch takes the check carried with its
     // draft; with none, or one too old, it lists nothing on the interface
     // thread and says to press Run again. A result that reaches the Review
     // too old (the message waited, as across a suspend) is asked for again
@@ -1203,7 +1377,7 @@ mod tests {
         assert_eq!(log.lines().count(), 1, "{log}");
     }
 
-    // Review F9: generated comment names never collide between projects
+    // Generated comment names never collide between projects
     // (two ids that clean to the same text) or runs, and a file that
     // exists at such a name is never removed: the launch is refused.
     #[test]
@@ -1237,7 +1411,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "someone's\n");
     }
 
-    // Review F9 and GLM F8: the startup sweep checks the cache folder as
+    // The startup sweep checks the cache folder as
     // the write does (absolute; resolved once, so a link to this user's
     // own folder works for both; the folder this user's and not writable
     // by others; the lists folder not a link), and touches nothing
@@ -1289,7 +1463,7 @@ mod tests {
         assert!(other.join(p.file_name().unwrap()).exists());
     }
 
-    // Review F11: a name is left out for its edges only when deepsec's
+    // A name is left out for its edges only when deepsec's
     // `line.trim()` would change it: exactly the ECMAScript WhiteSpace and
     // LineTerminator characters (the set node's trim removes, checked
     // over every code point). U+0085, U+180E and U+200B stay; U+FEFF goes.

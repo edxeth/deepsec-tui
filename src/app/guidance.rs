@@ -224,15 +224,23 @@ pub fn gather(req: &Request, mut send: impl FnMut(Update) -> bool) {
         return;
     };
     let versions = summary.as_ref().map(|s| &s.versions);
-    let (git, files) = match checked_root(ws, id, root) {
-        Ok(root) => read_git(req, ws, id, root, versions),
-        Err(why) => (Fact::Unknown(why), FileSets::default()),
+    let (git, files, tracked) = match checked_root(ws, id, root) {
+        Ok(root) => match read_git(req, ws, id, root, versions) {
+            Ok(read) => read,
+            // A stopped reading (trust withdrawn, another project, a newer
+            // request, the screen gone): nothing of it is shown.
+            Err(Stopped(_)) => return,
+        },
+        Err(why) => (Fact::Unknown(why), FileSets::default(), None),
     };
+    if !req.current() {
+        return;
+    }
     facts.git = Some(git);
     if let Some(WorkspaceFacts { project: Some(p) }) = facts.workspace.as_mut() {
         fill_list_now(p, |set| files.get(set).map(|s| s.to_check_total));
     }
-    stamp.set_listed(root, &files);
+    stamp.set_listed(root, &files, tracked);
     let last = guidance(req, &facts, files, repo, GitHints::Read, stamp);
     send(Update {
         generation: req.generation,
@@ -333,14 +341,62 @@ fn refname_short(r: &std::ffi::OsStr) -> String {
         .to_string()
 }
 
-/// Reads git and checks the files of every set against the records.
+/// The content check's limits ([CheckLimits::default]; tests set a small
+/// window through [tests::set_check_window]).
+fn check_limits() -> CheckLimits {
+    #[cfg(test)]
+    if let Some(n) = tests::check_window() {
+        return CheckLimits {
+            max_files: n,
+            ..CheckLimits::default()
+        };
+    }
+    CheckLimits::default()
+}
+
+/// A git reading stopped by its cancel signal, with why.
+struct Stopped(String);
+
+/// The cancel signal of a reading for a request (module docs of
+/// [crate::gitfacts::Cancel]): given when a newer request supersedes this
+/// one (another project, Home entered again, hints turned off, the screen
+/// gone: [Gather]), and found before each command when the trust store no
+/// longer holds this very grant.
+fn cancel_for(req: &Request, root: &Path, grant: &crate::trust::TrustEntry) -> gitfacts::Cancel {
+    let latest = req.latest.clone().map(|l| (l, req.generation));
+    let check: Option<gitfacts::Check> = req.trust_dir.as_ref().ok().map(|dir| {
+        let (dir, root, grant) = (dir.clone(), root.to_path_buf(), grant.clone());
+        Box::new(move || match TrustStore::new(&dir).check(&root) {
+            Ok(TrustState::Trusted(e)) if e == grant => Ok(()),
+            Ok(TrustState::Trusted(_)) => {
+                Err("git hints were turned on again for this folder".to_string())
+            }
+            Ok(TrustState::NotTrusted) => Err("git hints were turned off for this project".into()),
+            Ok(TrustState::RepositoryChanged { .. }) => {
+                Err("the repository in the code folder changed since you trusted it".into())
+            }
+            Err(e) => Err(format!("the list of trusted folders cannot be used ({e})")),
+        }) as gitfacts::Check
+    });
+    gitfacts::Cancel::with(latest, check)
+}
+
+/// Every tracked file of the code folder (relative to it), for the
+/// refresh's work tree stamp ([watch]); None when git was not read, the
+/// index could not be listed or it holds more than
+/// [crate::gitfacts::TRACKED_CAP] files.
+type Tracked = Option<Arc<Vec<PathBuf>>>;
+
+/// Reads git and checks the files of every set against the records; also
+/// the tracked files ([Tracked]).
+/// Err: the reading was stopped by its cancel signal ([cancel_for]).
 fn read_git(
     req: &Request,
     ws: &Workspace,
     id: &str,
     root: &Path,
     versions: Option<&BTreeMap<String, Result<workspace::RecordVersion, String>>>,
-) -> (Fact<GitSummary>, FileSets) {
+) -> Result<(Fact<GitSummary>, FileSets, Tracked), Stopped> {
     let opts = gitfacts::Options::default();
     let reader = match &req.git_env {
         Some(env) => gitfacts::Reader::with_env(req.path_env.as_deref(), env.clone(), opts),
@@ -351,14 +407,14 @@ fn read_git(
     let none_listed = |why: String| {
         let mut sets = FileSets::default();
         sets.unlisted(&ALL, &why);
-        (Fact::Unknown(why), sets)
+        Ok((Fact::Unknown(why), sets, None))
     };
     let reader = match reader {
         Ok(r) => r,
         Err(e) => return none_listed(e.to_string()),
     };
     // The grant as saved, looked up now: the reader compares what git
-    // reports with it, not with a fresh look at the folder (review F3).
+    // reports with it, not with a fresh look at the folder.
     let grant = match &req.trust_dir {
         Ok(dir) => match TrustStore::new(dir).check(root) {
             Ok(TrustState::Trusted(entry)) => entry,
@@ -376,7 +432,11 @@ fn read_git(
         },
         Err(e) => return none_listed(format!("the list of trusted folders cannot be used ({e})")),
     };
-    let f = reader.read_granted(&grant);
+    let cancel = cancel_for(req, root, &grant);
+    let f = reader.read_granted(&grant, &cancel);
+    if let Err(NotAvailable::Cancelled { why }) = &f.repo {
+        return Err(Stopped(why.clone()));
+    }
     if let Err(e) = &f.repo {
         return none_listed(not_available(e));
     }
@@ -394,11 +454,19 @@ fn read_git(
     {
         all.extend(&s.files);
     }
+    // The workspace's own files inside the code folder are not code
+    // changes (its config, lockfile and package files). They are taken
+    // out before any count is made (the headline, the breakdown and the
+    // list count one set), and before the content check, so they never
+    // take its window from a real source file.
+    let own = own_folders(ws, root);
+    let is_own = |p: &Path| own.iter().any(|o| p.starts_with(o));
     let names: Vec<String> = all
         .iter()
+        .filter(|p| !is_own(p))
         .filter_map(|p| p.to_str().map(str::to_string))
         .collect();
-    let counts = workspace::check_paths_in(ws, id, root, &names, CheckLimits::default(), versions);
+    let counts = workspace::check_paths_in(ws, id, root, &names, check_limits(), versions);
     let not_reviewed: BTreeSet<&str> = counts.not_reviewed.iter().map(String::as_str).collect();
     let unknown: BTreeSet<&str> = counts.unknown.iter().map(|(p, _)| p.as_str()).collect();
     let refused: BTreeMap<&str, &str> = counts
@@ -436,12 +504,6 @@ fn read_git(
             Judged::Fine
         }
     };
-    // The workspace's own files inside the code folder are not code
-    // changes (review P2: its config, lockfile and package files).
-    // They are taken out before any count is made: the headline, the
-    // breakdown and the list count one set (real run, difference 4).
-    let own = own_folders(ws, root);
-    let is_own = |p: &Path| own.iter().any(|o| p.starts_with(o));
     // The files of one git list that are counted: not the workspace's own.
     let counted = |s: &gitfacts::FileSet| s.files.iter().filter(|p| !is_own(p)).count() + s.more;
     let build = |files: Vec<PathBuf>, more: usize, deleted: usize| -> (SetList, advice::FileSet) {
@@ -507,8 +569,7 @@ fn read_git(
     };
     let mut sets = FileSets::default();
     // Each set from its own facts: the staged set needs only the staged
-    // probe, so a failed unstaged or untracked probe does not drop it
-    // (review F10).
+    // probe, so a failed unstaged or untracked probe does not drop it.
     let staged = match &f.staged {
         Ok(st) => {
             let (staged_list, staged_set) = build(st.files.clone(), st.more, st.deleted);
@@ -634,7 +695,11 @@ fn read_git(
             }
         },
     };
-    (
+    let tracked = match &f.tracked {
+        Ok(t) if t.more == 0 => Some(Arc::new(t.files.clone())),
+        _ => None,
+    };
+    Ok((
         Fact::Known(GitSummary {
             uncommitted,
             staged,
@@ -642,7 +707,8 @@ fn read_git(
             branch,
         }),
         sets,
-    )
+        tracked,
+    ))
 }
 
 /// The file set of a recipe, read again now (at launch): the failed files
@@ -689,7 +755,9 @@ pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, S
         GitHints::Read => {}
     }
     let root = checked_root(ws, id, root)?;
-    let (git, sets) = read_git(req, ws, id, root, None);
+    let (git, sets, _) = read_git(req, ws, id, root, None).map_err(|Stopped(why)| {
+        format!("git could not list these files (the git reading was stopped: {why})")
+    })?;
     match sets.get(set) {
         Some(s) => Ok(s.clone()),
         // The reason recorded for this set, else the reading's.

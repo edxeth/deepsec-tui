@@ -283,8 +283,9 @@ impl HomeScreen {
         true
     }
 
-    /// The look of the refresh (module docs), on a tick or on focus.
-    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+    /// The look of the refresh (module docs), on a tick, on focus or on a
+    /// key (which looks only after an idle spell).
+    fn look(&mut self, ctx: &Ctx, how: watch::Cause) -> Action {
         if self.loading {
             // The first load gathers the guidance itself.
             return Action::None;
@@ -298,12 +299,65 @@ impl HomeScreen {
             }
             _ => gather.next(ctx),
         };
-        let a = if focus {
-            self.watch.focus(self.guidance.as_ref(), make)
-        } else {
-            self.watch.tick(self.guidance.as_ref(), make)
-        };
-        a.unwrap_or(Action::None)
+        self.watch
+            .on(how, self.guidance.as_ref(), make)
+            .unwrap_or(Action::None)
+    }
+
+    /// What a key does on Home.
+    fn key_action(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
+        match key {
+            KeyId::Move => {
+                if let Some(n) = nav(ev) {
+                    self.cursor = apply_nav(self.cursor, ROWS.len(), self.page, n);
+                }
+                Action::None
+            }
+            KeyId::Open => self.open(ctx),
+            KeyId::NextStep => match &self.guidance {
+                Some(g) => match &g.advice.next {
+                    Some(s) => guidance::activate(s.answer, g, ctx),
+                    None => Action::None,
+                },
+                None => Action::None,
+            },
+            KeyId::AllHints => match &self.guidance {
+                Some(g) => Action::Push(Box::new(HintsScreen::new(g.clone(), ctx))),
+                None => Action::None,
+            },
+            KeyId::GitHints => {
+                let on = self
+                    .guidance
+                    .as_ref()
+                    .is_some_and(|g| matches!(g.git, GitHints::Read | GitHints::Loading));
+                match self.guidance.as_ref().and_then(|g| g.root.clone()) {
+                    // On: t turns them off (as the key's help says), then
+                    // Home reads its hints again.
+                    Some(root) if on => {
+                        let req = self.request(ctx, None);
+                        let dir = guidance::trust_dir(ctx);
+                        Action::spawn(move |r| {
+                            let set = dir.and_then(|d| guidance::set_trust(&d, &root, false));
+                            let ok = set.is_ok();
+                            if !r.send(TrustSet(false, set)) || !ok {
+                                return;
+                            }
+                            guidance::gather(&req, |u| r.send(u));
+                        })
+                    }
+                    _ => match self.guidance.as_ref().and_then(TrustDialog::for_guidance) {
+                        Some(d) => Action::Push(Box::new(d)),
+                        None => Action::None,
+                    },
+                }
+            }
+            KeyId::Project => match &ctx.workspace {
+                Some(_) => Action::Push(Box::new(ProjectsScreen::new(ctx))),
+                None => Action::err("There is no workspace here, so there is no project to pick."),
+            },
+            KeyId::Back => Action::note("This is the first screen. q quits."),
+            _ => Action::None,
+        }
     }
 
     fn open(&self, ctx: &Ctx) -> Action {
@@ -649,11 +703,11 @@ impl Screen for HomeScreen {
     }
 
     fn on_tick(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, false)
+        self.look(ctx, watch::Cause::Tick)
     }
 
     fn on_focus(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, true)
+        self.look(ctx, watch::Cause::Focus)
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
@@ -746,57 +800,12 @@ impl Screen for HomeScreen {
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
-        match key {
-            KeyId::Move => {
-                if let Some(n) = nav(ev) {
-                    self.cursor = apply_nav(self.cursor, ROWS.len(), self.page, n);
-                }
-                Action::None
-            }
-            KeyId::Open => self.open(ctx),
-            KeyId::NextStep => match &self.guidance {
-                Some(g) => match &g.advice.next {
-                    Some(s) => guidance::activate(s.answer, g, ctx),
-                    None => Action::None,
-                },
-                None => Action::None,
-            },
-            KeyId::AllHints => match &self.guidance {
-                Some(g) => Action::Push(Box::new(HintsScreen::new(g.clone(), ctx))),
-                None => Action::None,
-            },
-            KeyId::GitHints => {
-                let on = self
-                    .guidance
-                    .as_ref()
-                    .is_some_and(|g| matches!(g.git, GitHints::Read | GitHints::Loading));
-                match self.guidance.as_ref().and_then(|g| g.root.clone()) {
-                    // On: t turns them off (as the key's help says), then
-                    // Home reads its hints again.
-                    Some(root) if on => {
-                        let req = self.request(ctx, None);
-                        let dir = guidance::trust_dir(ctx);
-                        Action::spawn(move |r| {
-                            let set = dir.and_then(|d| guidance::set_trust(&d, &root, false));
-                            let ok = set.is_ok();
-                            if !r.send(TrustSet(false, set)) || !ok {
-                                return;
-                            }
-                            guidance::gather(&req, |u| r.send(u));
-                        })
-                    }
-                    _ => match self.guidance.as_ref().and_then(TrustDialog::for_guidance) {
-                        Some(d) => Action::Push(Box::new(d)),
-                        None => Action::None,
-                    },
-                }
-            }
-            KeyId::Project => match &ctx.workspace {
-                Some(_) => Action::Push(Box::new(ProjectsScreen::new(ctx))),
-                None => Action::err("There is no workspace here, so there is no project to pick."),
-            },
-            KeyId::Back => Action::note("This is the first screen. q quits."),
-            _ => Action::None,
+        // A key after an idle spell catches the refresh up first.
+        let caught = self.look(ctx, watch::Cause::Key);
+        let a = self.key_action(key, ev, ctx);
+        match caught {
+            Action::None => a,
+            c => Action::Batch(vec![c, a]),
         }
     }
 

@@ -83,9 +83,21 @@ pub fn lock(dir: &Path, name: &str, wait: Duration) -> Result<fs::File, LockErro
 /// regular file (opened non-blocking, so a FIFO never hangs) and a file
 /// over max bytes.
 pub fn read_private(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
+    read_bounded(path, max, libc::O_NOFOLLOW)
+}
+
+/// The bytes of a regular file reached through any links (a user's config
+/// file may be one), opened non-blocking (a FIFO or a device never hangs,
+/// it is refused) and read up to max bytes (an `InvalidData` error above).
+/// A missing file is a `NotFound` error.
+pub fn read_regular(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    read_bounded(path, max, 0)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+}
+
+fn read_bounded(path: &Path, max: u64, extra: libc::c_int) -> io::Result<Option<Vec<u8>>> {
     let mut f = match fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .custom_flags(extra | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
     {
         Ok(f) => f,
@@ -178,6 +190,24 @@ mod tests {
         // SAFETY: mkfifo reads the NUL-terminated path, which outlives the call.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         assert!(read_private(&d.join("p"), 10).is_err());
+    }
+
+    // Requirement (Astra F21): a file read on the interface thread (the
+    // workspace config) follows links but never waits on a FIFO, and is
+    // bounded.
+    #[test]
+    fn read_regular_follows_links_and_refuses_fifos_and_big_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        assert!(read_regular(&d.join("none"), 10).is_err());
+        fs::write(d.join("f"), "12345").unwrap();
+        std::os::unix::fs::symlink(d.join("f"), d.join("l")).unwrap();
+        assert_eq!(read_regular(&d.join("l"), 5).unwrap(), b"12345");
+        assert!(read_regular(&d.join("f"), 4).is_err());
+        let c = std::ffi::CString::new(d.join("p").to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo reads the NUL-terminated path, which outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(read_regular(&d.join("p"), 10).is_err());
     }
 
     // The shared helper: a lock file that is a symbolic link is refused.

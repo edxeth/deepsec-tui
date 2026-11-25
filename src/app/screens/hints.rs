@@ -105,8 +105,9 @@ impl HintsScreen {
             .next_for(ctx, self.g.project.clone(), self.g.root.clone())
     }
 
-    /// The look of the refresh, on a tick or on focus.
-    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+    /// The look of the refresh, on a tick, on focus or on a key (which
+    /// looks only after an idle spell).
+    fn look(&mut self, ctx: &Ctx, how: watch::Cause) -> Action {
         let (project, root) = (self.g.project.clone(), self.g.root.clone());
         let gather = &mut self.gather;
         let make = |full: bool| {
@@ -116,12 +117,9 @@ impl HintsScreen {
                 guidance::Request::for_project(ctx, gather.generation(), project, root)
             }
         };
-        let a = if focus {
-            self.watch.focus(Some(&self.g), make)
-        } else {
-            self.watch.tick(Some(&self.g), make)
-        };
-        a.unwrap_or(Action::None)
+        self.watch
+            .on(how, Some(&self.g), make)
+            .unwrap_or(Action::None)
     }
 
     fn items(&self, ctx: &Ctx) -> Vec<Item> {
@@ -213,6 +211,8 @@ impl HintsScreen {
                 None => Action::None,
             };
         }
+        // Turning hints off stops a reading of this list that is going.
+        self.gather.supersede();
         trust_job(ctx, root, None)
     }
 }
@@ -284,7 +284,9 @@ impl Screen for HintsScreen {
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
-        match key {
+        // A key after an idle spell catches the refresh up first.
+        let caught = self.look(ctx, watch::Cause::Key);
+        let a = match key {
             KeyId::Move => {
                 let n = self.items(ctx).len();
                 if let Some(m) = nav(ev) {
@@ -299,6 +301,10 @@ impl Screen for HintsScreen {
             KeyId::GitHints => self.toggle(ctx),
             KeyId::Back => Action::Pop,
             _ => Action::None,
+        };
+        match caught {
+            Action::None => a,
+            c => Action::Batch(vec![c, a]),
         }
     }
 
@@ -316,11 +322,11 @@ impl Screen for HintsScreen {
     }
 
     fn on_tick(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, false)
+        self.look(ctx, watch::Cause::Tick)
     }
 
     fn on_focus(&mut self, ctx: &Ctx) -> Action {
-        self.look(ctx, true)
+        self.look(ctx, watch::Cause::Focus)
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {

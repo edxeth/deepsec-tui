@@ -5,7 +5,7 @@ use super::*;
 
 /// The code folder deepsec resolves the file list of `project` against;
 /// the one place that decides it, for the guidance, the recipes and the
-/// launch (review item 7).
+/// launch.
 ///
 /// deepsec 2.3.16 picks the root of a direct-mode run in
 /// resolveProjectIdForDirect (cli.mjs 74063-74081): with a project id and
@@ -25,13 +25,22 @@ use super::*;
 /// the config cannot be read to tell whether the project is declared, or
 /// the project has no code folder.
 pub fn list_root(ws: &Workspace, project: &str) -> Result<PathBuf, String> {
+    /// The largest workspace config read.
+    const CONFIG_MAX: u64 = 1024 * 1024;
     if let Some(config) = &ws.config_file {
-        let text = std::fs::read_to_string(config).map_err(|e| {
-            format!(
-                "the workspace config {} cannot be read ({e})",
-                config.display()
-            )
-        })?;
+        // Bounded and never waiting on a FIFO: this runs on the interface
+        // thread too (a request is made there).
+        let text = crate::privfile::read_regular(config, CONFIG_MAX)
+            .and_then(|b| {
+                String::from_utf8(b)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })
+            .map_err(|e| {
+                format!(
+                    "the workspace config {} cannot be read ({e})",
+                    config.display()
+                )
+            })?;
         let scan = workspace::scan_config_projects(&text);
         let config_dir = config.parent().unwrap_or(&ws.dir);
         match scan.projects.iter().find(|p| p.id == project) {

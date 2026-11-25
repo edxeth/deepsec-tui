@@ -2,7 +2,7 @@
 //! commitAndPushData): in the workspace data folder deepsec runs `git add
 //! -A`, `git commit`, `git pull --rebase origin <branch>` and `git push
 //! origin HEAD:<branch>`. The Review reads these facts and shows them
-//! (DESIGN.md §7, §8.6; review F2, F3, F14); the launch reads them again and
+//! (DESIGN.md §7, §8.6); the launch reads them again and
 //! refuses when anything differs from what the user confirmed (F3).
 //!
 //! What cannot be guaranteed after the launch: deepsec pushes only when
@@ -30,6 +30,12 @@ pub struct GitFacts {
     /// Settings that are set but do not change this push, one plain line
     /// each, for the git block (F14).
     pub notes: Vec<String>,
+    /// A digest of every effective setting with its value (`git config
+    /// -z --list`, all scopes, includes followed): a value changed under
+    /// an unchanged key (an SSH command, a proxy, a filter command) since
+    /// the Review refuses the launch. Never shown (values can hold
+    /// secrets).
+    pub settings: u64,
 }
 
 /// The result of reading the data repository.
@@ -178,20 +184,32 @@ enum HooksUnknown {
 /// the `.sample` files git installs. Sorted names; none when the folder
 /// does not exist. An error when git cannot say where its hooks are or the
 /// folder cannot be listed in full (the caller refuses).
+///
+/// The path is git's raw bytes less exactly one line end (a name may itself
+/// end in CR or LF, or not be UTF-8). A hooks path that is not a folder
+/// (`core.hooksPath=/dev/null`, the usual way to turn hooks off) holds no
+/// hook.
 fn active_hooks(data: &Path) -> Result<(PathBuf, Vec<String>), HooksUnknown> {
+    use std::os::unix::ffi::OsStrExt;
     let dir = git(data, &["rev-parse", "--git-path", "hooks"])
         .filter(|o| o.code == Some(0))
-        .map(|o| {
-            let p = String::from_utf8_lossy(&o.stdout)
-                .trim_end_matches(['\n', '\r'])
-                .to_string();
-            data.join(p)
+        .and_then(|o| {
+            let raw = o.stdout.strip_suffix(b"\n")?;
+            (!raw.is_empty()).then(|| data.join(OsStr::from_bytes(raw)))
         })
         .ok_or(HooksUnknown::NoAnswer)?;
     let unlistable = |e| HooksUnknown::Unlistable(dir.clone(), e);
     let rd = match std::fs::read_dir(&dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((dir, Vec::new())),
+        Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) => {
+            // Not a folder (a device such as /dev/null, or a file): git
+            // finds no hook there. Anything else (permission, I/O) refuses.
+            return match std::fs::metadata(&dir) {
+                Ok(m) if !m.is_dir() => Ok((dir, Vec::new())),
+                _ => Err(unlistable(e)),
+            };
+        }
         Err(e) => return Err(unlistable(e)),
     };
     let mut names = Vec::new();
@@ -224,7 +242,7 @@ fn config_names(data: &Path, pattern: &str) -> Result<Vec<String>, ()> {
 }
 
 /// The git settings of the data repository that widen or change deepsec's
-/// `git push origin HEAD:<branch>` (review F14). Err: refuse enrich, with
+/// `git push origin HEAD:<branch>`. Err: refuse enrich, with
 /// (why, button). Ok: the lines to show for settings that are set but do
 /// not change this push.
 ///
@@ -400,23 +418,33 @@ pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, S
         }
     }
     let mut notes = Vec::new();
-    for key in ["commit.gpgSign", "push.gpgSign"] {
-        let v = get(&["--get", key], key)?;
-        if v.last().is_some_and(|v| {
-            !matches!(
-                v.to_ascii_lowercase().as_str(),
-                "" | "false" | "no" | "off" | "0"
-            )
-        }) {
-            notes.push(format!(
-                "{key} is on; git runs the signing program (gpg.program) for deepsec's {}.",
-                if key == "commit.gpgSign" {
-                    "commit"
-                } else {
-                    "push"
-                }
-            ));
-        }
+    // Booleans as git reads them (a key without a value is true).
+    if is_true(&get(
+        &["--type=bool", "--get", "commit.gpgSign"],
+        "commit.gpgSign",
+    )?) {
+        notes.push(
+            "commit.gpgSign is on; git runs the signing program (gpg.program) for deepsec's commit."
+                .into(),
+        );
+    }
+    // push.gpgSign is a boolean or "if-asked" (sign when the remote
+    // supports it).
+    let push_sign = get(&["--get", "push.gpgSign"], "push.gpgSign")?;
+    let if_asked = push_sign
+        .last()
+        .is_some_and(|v| v.eq_ignore_ascii_case("if-asked"));
+    if if_asked
+        || (!push_sign.is_empty()
+            && is_true(&get(
+                &["--type=bool", "--get", "push.gpgSign"],
+                "push.gpgSign",
+            )?))
+    {
+        notes.push(format!(
+            "push.gpgSign is {}; git runs the signing program (gpg.program) for deepsec's push.",
+            if if_asked { "if-asked" } else { "on" }
+        ));
     }
     if !get(&["--get", "core.sshCommand"], "core.sshCommand")?.is_empty() {
         notes.push("core.sshCommand is set; git runs it to reach origin over ssh.".into());
@@ -469,7 +497,7 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
         };
     }
     // git that could not run, timed out or printed too much is not "no
-    // repository": it refuses (review F12).
+    // repository": it refuses.
     let no_answer = || GitRead::Refused {
         why: format!(
             "git did not answer in {shown} (it could not run, took over {} s or printed too much), so deepsec-tui cannot tell what the push would do. Open this review again.",
@@ -521,16 +549,35 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
         };
     }
     match push_settings(data, ascii) {
-        Ok(notes) => GitRead::Facts(GitFacts {
-            top: top_real,
-            push_urls,
-            notes,
-        }),
+        Ok(notes) => {
+            let Some(settings) = settings_digest(data) else {
+                return no_answer();
+            };
+            GitRead::Facts(GitFacts {
+                top: top_real,
+                push_urls,
+                notes,
+                settings,
+            })
+        }
         Err((why, button)) => GitRead::Refused { why, button },
     }
 }
 
-/// The launch check (review F3): read the facts and the branch again and
+/// The digest of [GitFacts::settings]; None when git did not answer.
+fn settings_digest(data: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let o = git(data, &["config", "-z", "--list"])?;
+    // Exit 1 with nothing printed: no setting at all.
+    if o.code != Some(0) && !(o.code == Some(1) && o.stdout.is_empty()) {
+        return None;
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    o.stdout.hash(&mut h);
+    Some(h.finish())
+}
+
+/// The launch check: read the facts and the branch again and
 /// compare them with what the user confirmed. Err: why nothing starts.
 pub fn recheck(
     confirmed: &Confirmed,
@@ -557,7 +604,7 @@ pub fn recheck(
     if facts.push_urls != confirmed.facts.push_urls {
         changed.push("where origin pushes");
     }
-    if facts.notes != confirmed.facts.notes {
+    if facts.notes != confirmed.facts.notes || facts.settings != confirmed.facts.settings {
         changed.push("the git push settings");
     }
     match data_branch(std::env::var_os("DEEPSEC_DATA_BRANCH").as_deref(), ascii) {
@@ -639,7 +686,7 @@ mod tests {
     // Settings that widen the push or run programs refuse
     // enrich with the fix named; push refspecs and remote.pushDefault, which
     // git ignores for deepsec's explicit `git push origin HEAD:<branch>`,
-    // are shown (review F14).
+    // are shown.
     #[test]
     fn push_widening_settings_refuse_or_show() {
         if crate::gitfacts::testgit::git_or_skip("push_widening_settings_refuse_or_show").is_none()
@@ -701,7 +748,7 @@ mod tests {
         assert!(f.notes[0].contains("remote.origin.push and remote.pushDefault"));
     }
 
-    // Review F12 (Astra): the rest of what can run a program or redirect
+    // The rest of what can run a program or redirect
     // at commit, pull and push. Refused: configured hooks (hook.<name>.*,
     // which the hooks folder does not show), an fsmonitor program, a
     // receive-pack or upload-pack program for origin, and a hooks folder
@@ -762,7 +809,7 @@ mod tests {
     }
 
     // The launch check refuses a push URL, a setting or a
-    // repository that changed since the review (review F3).
+    // repository that changed since the review.
     #[test]
     fn recheck_refuses_changed_facts() {
         if crate::gitfacts::testgit::git_or_skip("recheck_refuses_changed_facts").is_none() {
@@ -793,5 +840,81 @@ mod tests {
         git_ok(&data, &["remote", "remove", "origin"]);
         let e = recheck(&c, &data, &data, true).unwrap_err();
         assert!(e.contains("gone since the review"), "{e}");
+    }
+
+    // Requirement (Astra F19): the hooks folder is the exact path git
+    // prints (raw bytes, one line end removed): a name ending in CR or one
+    // that is not UTF-8 is listed there (the hooks are never run); a
+    // hooks path that is not a folder (core.hooksPath=/dev/null) holds
+    // no hook and does not block enrich.
+    #[test]
+    fn the_hooks_folder_is_the_exact_path_git_names() {
+        use std::os::unix::ffi::OsStrExt;
+        if crate::gitfacts::testgit::git_or_skip("the_hooks_folder_is_the_exact_path_git_names")
+            .is_none()
+        {
+            return;
+        }
+        let (_t, data) = repo();
+        let odd = data.parent().unwrap().join("hooks\r");
+        exe(&odd.join("pre-push"));
+        git_ok(&data, &["config", "core.hooksPath", odd.to_str().unwrap()]);
+        let why = refused(&data);
+        assert!(why.contains("pre-push"), "{why}");
+        let bad = data.parent().unwrap().join(OsStr::from_bytes(b"hooks\xff"));
+        exe(&bad.join("pre-commit"));
+        let ok = std::process::Command::new("git")
+            .current_dir(&data)
+            .arg("config")
+            .arg("core.hooksPath")
+            .arg(bad.as_os_str())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let why = refused(&data);
+        assert!(why.contains("pre-commit"), "{why}");
+        git_ok(&data, &["config", "core.hooksPath", "/dev/null"]);
+        assert!(
+            matches!(read(&data, &data, true), GitRead::Facts(_)),
+            "{:?}",
+            read(&data, &data, true)
+        );
+    }
+
+    // Requirement (Astra F20): signing as git reads it (a commit.gpgSign
+    // without a value is on; push.gpgSign may be if-asked), and a value
+    // changed under an unchanged key since the review refuses the launch.
+    #[test]
+    fn signing_as_git_reads_it_and_a_changed_value_refuses() {
+        if crate::gitfacts::testgit::git_or_skip(
+            "signing_as_git_reads_it_and_a_changed_value_refuses",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let (_t, data) = repo();
+        let mut cfg = std::fs::OpenOptions::new()
+            .append(true)
+            .open(data.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut cfg, b"[commit]\n\tgpgSign\n").unwrap();
+        drop(cfg);
+        git_ok(&data, &["config", "push.gpgSign", "if-asked"]);
+        git_ok(&data, &["config", "core.sshCommand", "ssh -i key-a"]);
+        let GitRead::Facts(facts) = read(&data, &data, true) else {
+            panic!("shown, not refused")
+        };
+        let all = facts.notes.join("\n");
+        assert!(all.contains("commit.gpgSign is on"), "{all}");
+        assert!(all.contains("push.gpgSign is if-asked"), "{all}");
+        let branch = data_branch(std::env::var_os("DEEPSEC_DATA_BRANCH").as_deref(), true).unwrap();
+        let c = Confirmed { facts, branch };
+        assert_eq!(recheck(&c, &data, &data, true), Ok(()));
+        git_ok(&data, &["config", "core.sshCommand", "ssh -i key-b"]);
+        let e = recheck(&c, &data, &data, true).unwrap_err();
+        assert!(e.contains("the git push settings"), "{e}");
+        assert!(!e.contains("key-"), "values are never shown: {e}");
     }
 }

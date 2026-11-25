@@ -689,6 +689,29 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
     assert!(got.refused[0].1.contains("larger than"), "{got:?}");
 }
 
+// Requirement (Astra F22): names that need no reading (refused, skipped by
+// deepsec) take no place in the check window, so a real source sorting
+// after them is still checked.
+#[test]
+fn refused_and_skipped_names_take_no_place_in_the_window() {
+    let (tmp, ws) = workspace();
+    let root = tmp.path().join("code");
+    write(&root.join("z.ts"), b"z");
+    write(&root.join("a/node_modules/x.ts"), b"x");
+    let paths: Vec<String> = ["../bad.ts", "a/node_modules/x.ts", "b/test/y.ts", "z.ts"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let one = CheckLimits {
+        max_files: 1,
+        ..CheckLimits::default()
+    };
+    let got = check_paths(&ws, "demo", &root, &paths, one);
+    assert_eq!(got.not_reviewed, vec!["z.ts".to_string()], "{got:?}");
+    assert_eq!((got.skipped, got.refused.len(), got.over_limit), (2, 1, 0));
+    assert_eq!(got.total, 4);
+}
+
 // Batch check (brief): counts, the paths not reviewed, and an honest
 // "unknown for n" when the file or byte cap is hit.
 #[test]
@@ -738,14 +761,20 @@ fn check_paths_counts_and_caps() {
     };
     // The window is taken in byte order of the names (every file here was
     // written after its review time, so none looks reviewed): changed.ts
-    // and deleted.ts fit.
+    // and deleted.ts fit; notes.md, which deepsec skips, takes no place in
+    // it (Astra F22) and is counted as skipped.
     let got = check_paths(&ws, "demo", &root, &paths, few);
     assert_eq!(
-        (got.reviewed, got.not_reviewed.len(), got.over_limit),
-        (0, 1, 3)
+        (
+            got.reviewed,
+            got.not_reviewed.len(),
+            got.over_limit,
+            got.skipped
+        ),
+        (0, 1, 2, 1)
     );
     // Past a limit is "not checked", never offered as unknown.
-    assert_eq!((got.unknown.len(), got.not_checked.len()), (0, 3));
+    assert_eq!((got.unknown.len(), got.not_checked.len()), (0, 2));
 
     let small = CheckLimits {
         max_total_bytes: 5,
