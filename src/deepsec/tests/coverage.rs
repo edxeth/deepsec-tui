@@ -28,7 +28,7 @@ const EXCLUDED: &[(&str, &str)] = &[
 ];
 
 /// Long flags and the positional names from one help text.
-fn parse_help(help: &str) -> (BTreeSet<String>, Vec<String>) {
+pub(super) fn parse_help(help: &str) -> (BTreeSet<String>, Vec<String>) {
     let mut flags = BTreeSet::new();
     let mut positionals = Vec::new();
     for line in help.lines() {
@@ -65,7 +65,7 @@ fn parse_help(help: &str) -> (BTreeSet<String>, Vec<String>) {
     (flags, positionals)
 }
 
-fn deepsec_on_path() -> bool {
+pub(super) fn deepsec_on_path() -> bool {
     probe(std::ffi::OsStr::new("deepsec"))
 }
 
@@ -139,7 +139,7 @@ fn problems_for(cmd: CommandId, help: &str, fields: &[FieldSpec]) -> Vec<String>
     problems
 }
 
-fn all_help() -> Vec<(CommandId, String)> {
+pub(super) fn all_help() -> Vec<(CommandId, String)> {
     // One thread per command: each --help start takes a few seconds.
     let handles: Vec<_> = CommandId::ALL
         .into_iter()

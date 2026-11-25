@@ -11,6 +11,7 @@
 mod argv;
 mod commands;
 mod fields;
+mod recipes;
 mod rules;
 mod thinking;
 mod validate;
@@ -25,6 +26,10 @@ pub use commands::{
     CommandId, CommandSpec, ModelUse, NOT_SAVED, NotSaved, not_saved, not_saved_ids, savable,
 };
 pub use fields::{Arg, FieldSpec, Kind, Level, LineRule, ListItem, MAX_SAFE_INTEGER, TextRule};
+pub use recipes::{
+    FileList, FileSet, Input, Recipe, RecipeContext, RecipeError, RecipeSettings, recipe, recipes,
+    settings_for,
+};
 pub use rules::{Cond, Group, GroupOption, Rule};
 pub use thinking::{
     ThinkingChoice, ThinkingChoices, ThinkingLevel, UnsupportedLevel, thinking_choices,
