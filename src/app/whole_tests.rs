@@ -114,16 +114,22 @@ fn world(d: Deco) -> World {
     // The workspace: the current project with records, a second one empty.
     let project = d.id("web-store");
     let empty = d.id("docs");
-    write(
-        &repo.join(".deepsec/deepsec.config.ts"),
-        &format!(
-            "export default {{ projects: [{{ id: \"{project}\", root: \"..\" }}, {{ id: \"{empty}\", root: \"..\" }}] }};"
-        ),
-    );
     let data = repo.join(".deepsec/data");
     // Code folders that exist: the current project's is a git repository
     // with changes deepsec has not reviewed (for the git hints states).
     let code_of = |id: &str| root.join(d.seg("code")).join(d.seg(id));
+    // The declared roots are the code folders, as deepsec reads them
+    // (resolveProjectIdForDirect, cli.mjs 74068-74073): relative to the
+    // config's folder; the decorations hold no quote or backslash.
+    let declared = |id: &str| format!("\"../../../{}/{}\"", d.seg("code"), d.seg(id));
+    write(
+        &repo.join(".deepsec/deepsec.config.ts"),
+        &format!(
+            "export default {{ projects: [{{ id: \"{project}\", root: {} }}, {{ id: \"{empty}\", root: {} }}] }};",
+            declared(&project),
+            declared(&empty)
+        ),
+    );
     for id in [&project, &empty] {
         std::fs::create_dir_all(code_of(id)).unwrap();
         write(

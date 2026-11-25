@@ -171,10 +171,18 @@ pub fn check_files(
         .filter(|p| list_line_unfit(p.as_os_str().as_encoded_bytes()).is_none())
         .count();
     if set.to_check.is_empty() {
-        let long = if list.set == FileSet::Failed {
-            "Nothing to check: no file failed."
+        // Worded by its cause (review F4): never a false "reviewed".
+        let long = if set.files.is_empty() && list.set == FileSet::Failed {
+            "Nothing to check: no file failed.".to_string()
+        } else if set.files.is_empty() {
+            "Nothing to check: there are no files in this set.".to_string()
+        } else if !set.left_out.is_empty() {
+            format!(
+                "Nothing to check: nothing in this set is left to review that deepsec-tui can pass ({} left out).",
+                set.left_out.len()
+            )
         } else {
-            "Nothing to check: every file of this set was reviewed in its current version."
+            "Nothing to check: nothing in this set is left to review.".to_string()
         };
         return Err(blocked("nothing to check", long));
     }
@@ -308,13 +316,13 @@ fn context(recipe: &Recipe, disk: Option<&DiskFacts>, ctx: &Ctx) -> Result<Recip
                 rc.file_list = Some(text(dir.join("lists").join(format!("{}.list", recipe.id)))?);
             }
             Input::Wave => {
-                let wave = disk
-                    .map(|d| d.wave.clone())
+                let pass = disk
+                    .map(|d| d.pass.clone())
                     .unwrap_or_else(|| Err("not read".into()));
-                rc.wave =
-                    Some(wave.map_err(|e| {
-                        format!("The wave number of a new pass cannot be read: {e}")
-                    })?);
+                rc.wave = Some(
+                    pass.map_err(|e| format!("The wave number of a new pass cannot be read: {e}"))?
+                        .wave,
+                );
             }
             Input::ExportFolder => {
                 let (Some(ws), Some(p)) = (ws, &ctx.project) else {
@@ -327,15 +335,15 @@ fn context(recipe: &Recipe, disk: Option<&DiskFacts>, ctx: &Ctx) -> Result<Recip
                 rc.export_folder = Some(text(dir)?);
             }
             Input::CodeFolder => {
-                // Only for a project the workspace config does not declare
-                // (see RecipeContext::code_folder).
-                let Some(s) = ctx.project_summary().filter(|s| !s.declared_in_config) else {
+                // The folder the list is made against, passed as --root
+                // for every project (guidance::list_root, brief item 7).
+                let (Some(ws), Some(p)) = (ws, &ctx.project) else {
                     continue;
                 };
-                if let (Some(root), Some(ws)) = (&s.root_path, ws) {
-                    rc.code_folder =
-                        Some(text(absolute(root, &absolute(&ws.dir, &ctx.start_dir)))?);
-                }
+                let root = crate::app::guidance::list_root(ws, p).map_err(|e| {
+                    format!("deepsec-tui cannot tell which folder deepsec reads this list in: {e}.")
+                })?;
+                rc.code_folder = Some(text(absolute(&root, &ctx.start_dir))?);
             }
             Input::Project | Input::CommentFile => {}
         }
@@ -377,6 +385,17 @@ fn rerun_direct(
             let mut context_values = deepsec::Values::new();
             if let Some(p) = &ctx.project {
                 context_values.insert("project-id".into(), p.clone());
+                // The code folder deepsec lists the ref's files in (review
+                // P2: without it an undeclared project reads the workspace
+                // folder, cli.mjs 74076-74077).
+                if let Some(ws) = &ctx.workspace
+                    && let Ok(root) = crate::app::guidance::list_root(ws, p)
+                {
+                    context_values.insert(
+                        "root".into(),
+                        absolute(&root, &ctx.start_dir).display().to_string(),
+                    );
+                }
             }
             let link = RecipeRef {
                 id: ids::RERUN_DIRECT.to_string(),

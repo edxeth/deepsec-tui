@@ -287,7 +287,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::FIRST_AUDIT,
         name: "First audit of this repository",
-        when: "No deepsec workspace here yet. Sets everything up and stops before the AI reads files one by one.",
+        when: "For a repository without a deepsec workspace. Sets everything up and stops before the AI reads files one by one.",
         command: CommandId::Init,
         values: &[("through", "coverage")],
         file_list: None,
@@ -297,7 +297,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::CONTINUE_SETUP,
         name: "Continue a setup that stopped",
-        when: "The first setup was interrupted. Finishes it up to the same point; then investigate the waiting files.",
+        when: "Setup stopped before its AI review. Finishes it up to the same point; then investigate the waiting files.",
         command: CommandId::Setup,
         values: &[("through", "coverage")],
         file_list: None,
@@ -372,7 +372,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::NEW_PASS,
         name: "Look at everything again with a new pass",
-        when: "Every file was investigated once. Reads 50 files again in a fresh pass; run it again to continue the pass.",
+        when: "Every file was investigated once. Reads files again, 50 per run; continues the newest pass while files are left in it, else starts a new one.",
         command: CommandId::Process,
         values: &[("limit", "50")],
         file_list: None,

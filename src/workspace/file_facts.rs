@@ -21,6 +21,24 @@
 //! older than `lastScannedAt`. When the file was scanned again after its
 //! last review, deepsec does not record which version was reviewed; the
 //! answer is then [`Reviewed::Unknown`].
+//!
+//! # Two questions (review of the guidance build, Opus F3 and Astra F1)
+//!
+//! 1. May this path go on a list at all? No ([`Reviewed::Refused`]) when the
+//!    name is not a plain path inside the project, the path is or passes a
+//!    symbolic link (deepsec's list reader follows links, cli.mjs
+//!    78883-78885, so it could read a file outside the project), it is not
+//!    a regular file, it is larger than the per-file cap, or it cannot be
+//!    read. Such a file is never passed and the caller says why.
+//! 2. Was it reviewed in its current version? Yes, no, or
+//!    [`Reviewed::Unknown`]. An unknown file is offered to a check: its
+//!    one cause after the refusals is "scanned again after its last
+//!    review" (or a record without times), and a direct-mode run reviews
+//!    every file it is given again (`inForceMode`, cli.mjs 72809), so the
+//!    check pays again for it; after that review the record has a review
+//!    newer than its scan and the file is judged again. A path past a
+//!    limit of [`check_paths`], or whose record cannot be read, is "not
+//!    checked" and is not offered.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -58,6 +76,79 @@ pub struct FileSummary {
     /// false`).
     pub unchecked_by_severity: BTreeMap<Severity, usize>,
     pub warnings: Vec<LoadWarning>,
+    /// `filePath` of every record with status `error`, sorted, no repeats.
+    pub error_paths: Vec<String>,
+    /// The `--reinvestigate` waves (see [`Passes`]).
+    pub passes: Passes,
+    /// The version fields of every record, by the record's path below
+    /// `files/` without `.json` (cli.mjs fileRecordPath), or why they
+    /// cannot be used. Lets [`check_paths_in`] judge files without reading
+    /// the records again (one parse per gathering, review GLM F5).
+    pub versions: BTreeMap<String, Result<RecordVersion, String>>,
+}
+
+/// The agent every run of deepsec-tui uses (`--agent pi`); deepsec counts
+/// a wave per agent.
+pub const PASS_AGENT: &str = "pi";
+
+/// The waves of `process --reinvestigate <N>` over a project's records.
+/// deepsec takes every record without a productive entry of wave N by the
+/// same agent: `usage.outputTokens > 0`, the same `agentType`, not a
+/// revalidation, `reinvestigateMarker === N` (cli.mjs 72737-72746).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Passes {
+    /// The highest marker of an entry of [`PASS_AGENT`] that is not a
+    /// revalidation (the newest pass that was started).
+    pub top: Option<u64>,
+    /// Per wave, the records done in it by deepsec's rule.
+    pub done: BTreeMap<u64, usize>,
+    /// Records read (each is in a wave or not).
+    pub records: usize,
+}
+
+/// The pass a new-pass recipe runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pass {
+    pub wave: u64,
+    /// True: wave `wave` was started and some record is not done in it, so
+    /// the run continues it; false: a new pass.
+    pub continues: bool,
+    /// Records the pass still takes (`--limit` cuts each run).
+    pub left: usize,
+    pub records: usize,
+}
+
+impl Passes {
+    /// Continue the newest pass while a record is left in it, else start
+    /// the next one (1 when none was started).
+    pub fn next(&self) -> Pass {
+        match self.top {
+            Some(m) => {
+                let done = self.done.get(&m).copied().unwrap_or(0);
+                if done < self.records {
+                    Pass {
+                        wave: m,
+                        continues: true,
+                        left: self.records - done,
+                        records: self.records,
+                    }
+                } else {
+                    Pass {
+                        wave: m.saturating_add(1),
+                        continues: false,
+                        left: self.records,
+                        records: self.records,
+                    }
+                }
+            }
+            None => Pass {
+                wave: 1,
+                continues: false,
+                left: self.records,
+                records: self.records,
+            },
+        }
+    }
 }
 
 /// Files by what `process` will do with them.
@@ -122,12 +213,22 @@ impl FileSummary {
 /// unchecked findings. Records are read through the bounded reader; an
 /// unreadable one is counted and warned about, and the pass goes on.
 pub fn summarize_files(ws: &Workspace, project_id: &str) -> Result<FileSummary, WorkspaceError> {
+    summarize_files_while(ws, project_id, &|| true).map(Option::unwrap_or_default)
+}
+
+/// [`summarize_files`] that asks `keep_going` before each record and
+/// stops with `Ok(None)` when it says no (a superseded job).
+pub fn summarize_files_while(
+    ws: &Workspace,
+    project_id: &str,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Option<FileSummary>, WorkspaceError> {
     let files_dir = ws.project_data_dir(project_id)?.join("files");
     let mut paths = Vec::new();
     match collect_json_files(&files_dir, &mut paths) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound && paths.is_empty() => {
-            return Ok(FileSummary::default());
+            return Ok(Some(FileSummary::default()));
         }
         Err(source) => {
             return Err(WorkspaceError::Io {
@@ -142,7 +243,17 @@ pub fn summarize_files(ws: &Workspace, project_id: &str) -> Result<FileSummary, 
         ..FileSummary::default()
     };
     let reader = DataReader::new(&ws.data_root);
+    let mut error_paths = std::collections::BTreeSet::new();
     for path in &paths {
+        if !keep_going() {
+            return Ok(None);
+        }
+        let key = path
+            .strip_prefix(&files_dir)
+            .ok()
+            .and_then(Path::to_str)
+            .and_then(|s| s.strip_suffix(".json"))
+            .map(str::to_string);
         let parsed = reader
             .read(path)
             .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| json_error(&e)));
@@ -154,10 +265,17 @@ pub fn summarize_files(ws: &Workspace, project_id: &str) -> Result<FileSummary, 
                     path: path.clone(),
                     message: "expected a JSON object".to_string(),
                 });
+                if let Some(k) = key {
+                    sum.versions
+                        .insert(k, Err("record is not a JSON object".to_string()));
+                }
                 continue;
             }
             Err(message) => {
                 sum.unreadable += 1;
+                if let Some(k) = key {
+                    sum.versions.insert(k, Err(message.clone()));
+                }
                 sum.warnings.push(LoadWarning {
                     path: path.clone(),
                     message,
@@ -165,11 +283,21 @@ pub fn summarize_files(ws: &Workspace, project_id: &str) -> Result<FileSummary, 
                 continue;
             }
         };
+        if let Some(k) = key {
+            sum.versions.insert(k, version_of(&obj));
+        }
+        sum.passes.records += 1;
+        count_passes(&obj, &mut sum.passes);
         let text = |k: &str| obj.get(k).and_then(Value::as_str);
         match text("status").map(FileStatus::parse) {
             Some(FileStatus::Pending) => sum.pending += 1,
             Some(FileStatus::Analyzed) => sum.analyzed += 1,
-            Some(FileStatus::Error) => sum.error += 1,
+            Some(FileStatus::Error) => {
+                sum.error += 1;
+                if let Some(p) = text("filePath") {
+                    error_paths.insert(p.to_string());
+                }
+            }
             Some(FileStatus::Processing) => match (text("lockedByRunId"), text("lockedAt")) {
                 (Some(run), Some(_)) => {
                     *sum.processing_by_run.entry(run.to_string()).or_insert(0) += 1
@@ -193,7 +321,40 @@ pub fn summarize_files(ws: &Workspace, project_id: &str) -> Result<FileSummary, 
             }
         }
     }
-    Ok(sum)
+    sum.error_paths = error_paths.into_iter().collect();
+    Ok(Some(sum))
+}
+
+/// Adds one record to the wave counts (see [`Passes`]).
+fn count_passes(obj: &serde_json::Map<String, Value>, passes: &mut Passes) {
+    let mut done = std::collections::BTreeSet::new();
+    for h in obj
+        .get("analysisHistory")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let ours = h.get("agentType").and_then(Value::as_str) == Some(PASS_AGENT)
+            && h.get("phase").and_then(Value::as_str) != Some("revalidate");
+        let Some(m) = h.get("reinvestigateMarker").and_then(Value::as_u64) else {
+            continue;
+        };
+        if !ours {
+            continue;
+        }
+        passes.top = Some(passes.top.map_or(m, |t| t.max(m)));
+        let tokens = h
+            .get("usage")
+            .and_then(|u| u.get("outputTokens"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if tokens > 0.0 {
+            done.insert(m);
+        }
+    }
+    for m in done {
+        *passes.done.entry(m).or_insert(0) += 1;
+    }
 }
 
 /// The fields of a file record that tell which version deepsec reviewed.
@@ -231,6 +392,11 @@ pub fn read_record_version(
     let obj = value
         .as_object()
         .ok_or_else(|| "record is not a JSON object".to_string())?;
+    version_of(obj).map(Some)
+}
+
+/// The version fields of a parsed record.
+fn version_of(obj: &serde_json::Map<String, Value>) -> Result<RecordVersion, String> {
     let text = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_string);
     let file_hash = text("fileHash").ok_or_else(|| "record has no fileHash".to_string())?;
     let last_review_at = obj
@@ -248,12 +414,12 @@ pub fn read_record_version(
         .filter(|t| is_iso_instant(t))
         .max()
         .map(str::to_string);
-    Ok(Some(RecordVersion {
+    Ok(RecordVersion {
         file_hash,
         status: text("status").map(|s| FileStatus::parse(&s)),
         last_scanned_at: text("lastScannedAt"),
         last_review_at,
-    }))
+    })
 }
 
 /// The answer of the content check for one file.
@@ -273,8 +439,12 @@ pub enum Reviewed {
     Skipped,
     /// The file does not exist (deleted); nothing to review.
     Gone,
-    /// Cannot tell; the text says why.
+    /// Cannot tell; the text says why. The file may still be passed (see
+    /// the module docs).
     Unknown(String),
+    /// The path may not go on a list (see the module docs); the text says
+    /// why.
+    Refused(String),
 }
 
 impl Reviewed {
@@ -313,28 +483,30 @@ fn check_one(
 ) -> (Reviewed, u64) {
     let rel = match checked_relative(relative_path) {
         Ok(r) => r,
-        Err(why) => return (Reviewed::Unknown(why), 0),
+        Err(why) => return (Reviewed::Refused(why), 0),
     };
-    if record.is_none() && deepsec_skips_path(&rel) {
+    // deepsec's list reader drops an ignored path whether or not it has a
+    // record (resolveFiles 78884).
+    if deepsec_skips_path(&rel) {
         return (Reviewed::Skipped, 0);
     }
     let (file, meta) = match open_record(project_root, Path::new(&rel)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (Reviewed::Gone, 0),
-        Err(e) => return (Reviewed::Unknown(open_problem(&e)), 0),
-    };
-    let Some(record) = record else {
-        return (Reviewed::NoRecord, 0);
+        Err(e) => return (Reviewed::Refused(open_problem(&e)), 0),
     };
     if meta.len() > max_bytes {
         return (
-            Reviewed::Unknown(format!("larger than {max_bytes} bytes; not read")),
+            Reviewed::Refused(format!("larger than {max_bytes} bytes")),
             0,
         );
     }
+    let Some(record) = record else {
+        return (Reviewed::NoRecord, 0);
+    };
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     if let Err(e) = file.take(max_bytes + 1).read_to_end(&mut bytes) {
-        return (Reviewed::Unknown(format!("cannot read: {e}")), 0);
+        return (Reviewed::Refused(format!("cannot be read: {e}")), 0);
     }
     let read = bytes.len() as u64;
     if read > max_bytes {
@@ -373,9 +545,10 @@ fn judge(record: &RecordVersion, current_hash: &str) -> Reviewed {
 fn open_problem(e: &io::Error) -> String {
     match e.raw_os_error() {
         Some(libc::ELOOP) | Some(libc::ENOTDIR) => {
-            "is or is reached through a symbolic link; not followed".to_string()
+            "is or is reached through a symbolic link".to_string()
         }
-        _ => format!("cannot open: {e}"),
+        _ if e.kind() == io::ErrorKind::InvalidData => "is not a regular file".to_string(),
+        _ => format!("cannot be opened: {e}"),
     }
 }
 
@@ -505,10 +678,16 @@ pub struct ReviewCounts {
     pub skipped: usize,
     /// Paths that no longer exist.
     pub gone: usize,
-    /// Paths that could not be judged, with the reason; includes those past
-    /// a limit.
+    /// Paths that could not be judged but may be passed (see the module
+    /// docs), with the reason.
     pub unknown: Vec<(String, String)>,
-    /// How many of `unknown` were not checked because a limit was reached.
+    /// Paths that may not go on a list, with the reason.
+    pub refused: Vec<(String, String)>,
+    /// Paths not checked (a limit was reached, or the record cannot be
+    /// read), with the reason; not offered.
+    pub not_checked: Vec<(String, String)>,
+    /// How many of `not_checked` were not checked because a limit was
+    /// reached.
     pub over_limit: usize,
 }
 
@@ -521,6 +700,19 @@ pub fn check_paths(
     paths: &[String],
     limits: CheckLimits,
 ) -> ReviewCounts {
+    check_paths_in(ws, project_id, project_root, paths, limits, None)
+}
+
+/// [`check_paths`] with the records' versions already read
+/// ([`FileSummary::versions`]); `None` reads each record.
+pub fn check_paths_in(
+    ws: &Workspace,
+    project_id: &str,
+    project_root: &Path,
+    paths: &[String],
+    limits: CheckLimits,
+    versions: Option<&BTreeMap<String, Result<RecordVersion, String>>>,
+) -> ReviewCounts {
     let mut out = ReviewCounts::default();
     let mut seen = std::collections::BTreeSet::new();
     let mut bytes_used = 0u64;
@@ -532,37 +724,45 @@ pub fn check_paths(
         out.total += 1;
         if checked >= limits.max_files {
             out.over_limit += 1;
-            out.unknown
-                .push((path.clone(), "not checked: file limit reached".to_string()));
+            out.not_checked
+                .push((path.clone(), "too many files to check at once".to_string()));
             continue;
         }
         checked += 1;
-        let record = match read_record_version(ws, project_id, path) {
+        let looked_up = match versions {
+            Some(v) => match checked_relative(path) {
+                Ok(rel) => v.get(&rel).cloned().transpose(),
+                Err(why) => Err(why),
+            },
+            None => read_record_version(ws, project_id, path),
+        };
+        let record = match looked_up {
             Ok(r) => r,
+            // A name that is not a plain path is refused by check_one.
+            Err(_) if checked_relative(path).is_err() => None,
             Err(why) => {
-                out.unknown.push((path.clone(), why));
+                out.not_checked
+                    .push((path.clone(), format!("its deepsec record: {why}")));
                 continue;
             }
         };
         let room = limits.max_total_bytes.saturating_sub(bytes_used);
-        if record.is_some() && size_of(project_root, path).is_some_and(|n| n > room) {
+        if record.is_some()
+            && size_of(project_root, path).is_some_and(|n| n > room && n <= limits.max_file_bytes)
+        {
             out.over_limit += 1;
-            out.unknown
-                .push((path.clone(), "not checked: byte limit reached".to_string()));
+            out.not_checked
+                .push((path.clone(), "too many bytes to check at once".to_string()));
             continue;
         }
-        let (answer, read) = check_one(
-            project_root,
-            path,
-            record.as_ref(),
-            limits.max_file_bytes.min(room),
-        );
+        let (answer, read) = check_one(project_root, path, record.as_ref(), limits.max_file_bytes);
         bytes_used += read;
         match answer {
             Reviewed::Reviewed => out.reviewed += 1,
             Reviewed::Skipped => out.skipped += 1,
             Reviewed::Gone => out.gone += 1,
             Reviewed::Unknown(why) => out.unknown.push((path.clone(), why)),
+            Reviewed::Refused(why) => out.refused.push((path.clone(), why)),
             Reviewed::Changed | Reviewed::NotReviewed | Reviewed::NoRecord => {
                 out.not_reviewed.push(path.clone())
             }

@@ -81,6 +81,9 @@ pub struct RecipesScreen {
     generation: u64,
     guidance: Option<Guidance>,
     disk: Option<DiskFacts>,
+    /// The newest generation, shared with the guidance job so that a
+    /// superseded one stops early (review GLM F5).
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl RecipesScreen {
@@ -94,6 +97,7 @@ impl RecipesScreen {
             generation: 0,
             guidance: None,
             disk: None,
+            latest: Default::default(),
         }
     }
 
@@ -101,7 +105,10 @@ impl RecipesScreen {
     fn refresh(&mut self, ctx: &Ctx) -> Action {
         self.generation += 1;
         let generation = self.generation;
-        let mut out = vec![guidance::job(Request::new(ctx, generation))];
+        self.latest
+            .store(generation, std::sync::atomic::Ordering::SeqCst);
+        let req = Request::new(ctx, generation).with_latest(self.latest.clone());
+        let mut out = vec![guidance::job(req)];
         if let (Some(ws), Some(p)) = (ctx.workspace.clone(), ctx.project.clone()) {
             out.push(Action::spawn(move |r| {
                 r.send(DiskMsg(generation, facts::read(&ws, &p)));
@@ -156,15 +163,24 @@ impl RecipesScreen {
         }
         if r.file_list.is_some() {
             return match check_files(r, self.guidance.as_ref(), self.disk.as_ref(), ctx) {
+                // Owner decision: at most 50 per run, the rest next time.
+                Ok(Some(s)) if s.to_check_total > s.to_check.len() => Fact::Ready(format!(
+                    "{} of {}",
+                    s.to_check.len(),
+                    files(s.to_check_total)
+                )),
                 Ok(Some(s)) => Fact::Ready(files(s.to_check.len())),
                 Ok(None) => Fact::None,
                 Err(b) => Fact::Blocked(b),
             };
         }
         if r.inputs.contains(&Input::Wave) {
-            return match self.disk.as_ref().map(|d| &d.wave) {
+            return match self.disk.as_ref().map(|d| &d.pass) {
                 None => Fact::Ready("reading".into()),
-                Some(Ok(n)) => Fact::Ready(format!("pass {n}")),
+                Some(Ok(p)) if p.continues => {
+                    Fact::Ready(format!("pass {}: {} left", p.wave, p.left))
+                }
+                Some(Ok(p)) => Fact::Ready(format!("new pass {}", p.wave)),
                 Some(Err(e)) => Fact::Blocked(Blocked {
                     short: "cannot read".into(),
                     long: format!("The wave number of a new pass cannot be read: {e}"),
@@ -243,6 +259,21 @@ impl RecipesScreen {
             out.push(second);
         }
         (out, cur)
+    }
+}
+
+/// Which pass a new-pass run takes, in words (review F2).
+fn pass_words(p: &facts::Pass) -> String {
+    if p.continues {
+        format!(
+            "Continues pass {}: {} of {} files left.",
+            p.wave, p.left, p.records
+        )
+    } else {
+        format!(
+            "Starts pass {}: every file is read again ({} files).",
+            p.wave, p.records
+        )
     }
 }
 
@@ -409,6 +440,11 @@ impl Screen for RecipesScreen {
             Fact::Ready(_) | Fact::None => {
                 if let Some(names) = self.file_names(r, ctx) {
                     parts.push(vec![Piece::raw(clean_line(&names, a))]);
+                }
+                if r.inputs.contains(&Input::Wave)
+                    && let Some(Ok(p)) = self.disk.as_ref().map(|d| &d.pass)
+                {
+                    parts.push(vec![Piece::raw(clean_line(&pass_words(p), a))]);
                 }
             }
         }

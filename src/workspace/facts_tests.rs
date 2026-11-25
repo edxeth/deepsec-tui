@@ -600,6 +600,19 @@ fn reviewed_in_current_version_cases() {
     assert_eq!(check("src/a.ts", None), Reviewed::NoRecord);
     assert_eq!(check("src/gone.ts", Some(&same)), Reviewed::Gone);
     assert_eq!(check("docs/readme.md", None), Reviewed::Skipped);
+    // deepsec's list reader drops an ignored path also when it has a record
+    // (resolveFiles 78884: the ignore filter does not look at records), so
+    // passing it again would never review it.
+    write(&root.join("docs/readme.md"), b"x");
+    assert_eq!(
+        check(
+            "docs/readme.md",
+            Some(&version(b"y", "analyzed", Some(LATER)))
+        ),
+        Reviewed::Skipped
+    );
+    // Brief item 3 (a): a name that is not a plain path inside the project
+    // may not go on a list at all: refused, not "unknown".
     for bad in [
         "../code/src/a.ts",
         "/etc/passwd",
@@ -608,7 +621,7 @@ fn reviewed_in_current_version_cases() {
         "a\\b",
     ] {
         assert!(
-            matches!(check(bad, Some(&same)), Reviewed::Unknown(_)),
+            matches!(check(bad, Some(&same)), Reviewed::Refused(_)),
             "{bad:?}"
         );
     }
@@ -629,9 +642,13 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
     for rel in ["link.ts", "dirlink/b.ts"] {
         let got = reviewed_in_current_version(&root, rel, Some(&rec));
         assert!(
-            matches!(&got, Reviewed::Unknown(w) if w.contains("symbolic link")),
+            matches!(&got, Reviewed::Refused(w) if w.contains("symbolic link")),
             "{rel}: {got:?}"
         );
+        // Also without a record: such a file is never passed (Astra F1:
+        // deepsec follows the link, 78883-78885).
+        let got = reviewed_in_current_version(&root, rel, None);
+        assert!(matches!(&got, Reviewed::Refused(_)), "{rel}: {got:?}");
     }
     let fifo = root.join("pipe.ts");
     let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
@@ -639,7 +656,7 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     let got = reviewed_in_current_version(&root, "pipe.ts", Some(&rec));
     assert!(
-        matches!(&got, Reviewed::Unknown(w) if w.contains("regular")),
+        matches!(&got, Reviewed::Refused(w) if w.contains("regular")),
         "{got:?}"
     );
 
@@ -658,9 +675,14 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
         max_total_bytes: 1000,
         max_file_bytes: 99,
     };
-    let got = check_paths(&ws, "demo", &root, &["big.ts".to_string()], limits);
-    assert_eq!(got.unknown.len(), 1, "{got:?}");
-    assert!(got.unknown[0].1.contains("larger than"), "{got:?}");
+    write(&root.join("big-new.ts"), &[b'a'; 100]);
+    let names = ["big.ts".to_string(), "big-new.ts".to_string()];
+    let got = check_paths(&ws, "demo", &root, &names, limits);
+    // Brief item 3: too large is refused, with or without a record (it can
+    // never be judged, so it must not come back on every run).
+    assert!(got.unknown.is_empty(), "{got:?}");
+    assert_eq!(got.refused.len(), 2, "{got:?}");
+    assert!(got.refused[0].1.contains("larger than"), "{got:?}");
 }
 
 // Batch check (brief): counts, the paths not reviewed, and an honest
@@ -704,6 +726,7 @@ fn check_paths_counts_and_caps() {
         (got.skipped, got.gone, got.unknown.len(), got.over_limit),
         (1, 1, 0, 0)
     );
+    assert!(got.refused.is_empty() && got.not_checked.is_empty());
 
     let few = CheckLimits {
         max_files: 2,
@@ -714,7 +737,8 @@ fn check_paths_counts_and_caps() {
         (got.reviewed, got.not_reviewed.len(), got.over_limit),
         (1, 1, 3)
     );
-    assert_eq!(got.unknown.len(), 3);
+    // Past a limit is "not checked", never offered as unknown.
+    assert_eq!((got.unknown.len(), got.not_checked.len()), (0, 3));
 
     let small = CheckLimits {
         max_total_bytes: 5,
@@ -723,6 +747,7 @@ fn check_paths_counts_and_caps() {
     let got = check_paths(&ws, "demo", &root, &paths, small);
     // ok.ts (4 bytes) fits; changed.ts (3 more) would pass 5.
     assert_eq!((got.reviewed, got.over_limit), (1, 1), "{got:?}");
+    assert_eq!(got.not_checked.len(), 1, "{got:?}");
 }
 
 proptest! {

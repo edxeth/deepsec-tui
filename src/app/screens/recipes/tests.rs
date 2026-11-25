@@ -1,7 +1,9 @@
 //! Recipes with synthetic workspaces and disposable git repositories (no
 //! network; config, cache and HOME in temp folders). Expected values come
 //! from the recipe table (deepsec::recipes) and the recipes report: the wave
-//! of a new pass is the highest marker plus 1, the export folder is
+//! of a new pass follows deepsec's own selection (cli.mjs 72737-72746: a
+//! pass is unfinished while a record has no productive entry of it), the
+//! export folder is
 //! `<data>/<project>/reports/findings-md`, the code folder is set only for a
 //! project the config does not declare, the list file is never in the draft.
 
@@ -252,6 +254,9 @@ fn refused(r: Result<Draft, Action>) -> Note {
 /// A trusted fixture with every set non-empty, failed files and waves.
 fn full() -> (Fx, Ctx, Guidance, DiskFacts) {
     let fx = Fx::new();
+    // The failed file exists (a deleted one is never passed: deepsec drops
+    // a missing path, resolveFiles 78882), committed with the base.
+    write(&fx.repo.join("broken.ts"), "x");
     fx.branch_with_upstream();
     write(&fx.repo.join("staged.ts"), "s");
     fx.git(&["add", "staged.ts"]);
@@ -293,8 +298,15 @@ fn each_recipe_opens_with_the_values_of_the_table() {
         assert_eq!(link.id, r.id);
         assert_eq!(link.file_set, r.file_list.map(|l| l.set));
         assert!(!d.values.contains_key("files-from"), "{}", r.id);
-        // A declared project: deepsec takes its root from the config.
-        assert!(!d.values.contains_key("root"), "{}", r.id);
+        // Brief item 7: a file-list run names the folder its list was made
+        // against (guidance::list_root), declared project or not.
+        let want_root = r.file_list.is_some().then(|| fx.repo.to_str().unwrap());
+        assert_eq!(
+            d.values.get("root").map(String::as_str),
+            want_root,
+            "{}",
+            r.id
+        );
         let want_project = r.file_list.is_some() || r.id == ids::EXPORT_MARKDOWN;
         assert_eq!(
             d.values.get("project-id").map(String::as_str),
@@ -316,11 +328,13 @@ fn each_recipe_opens_with_the_values_of_the_table() {
         let extra: Vec<&String> = d
             .values
             .keys()
-            .filter(|k| !r.values.iter().any(|(f, _)| f == k) && *k != "project-id")
+            .filter(|k| !r.values.iter().any(|(f, _)| f == k) && *k != "project-id" && *k != "root")
             .collect();
         match r.id {
             ids::NEW_PASS => {
-                assert_eq!(d.values.get("reinvestigate").map(String::as_str), Some("3"));
+                // a.ts has an entry of wave 2 without output tokens, so no
+                // record is done in wave 2 by deepsec's filter: continue it.
+                assert_eq!(d.values.get("reinvestigate").map(String::as_str), Some("2"));
             }
             ids::EXPORT_MARKDOWN => {
                 let out = data.join("reports/findings-md");
@@ -336,11 +350,12 @@ fn each_recipe_opens_with_the_values_of_the_table() {
     );
 }
 
-// Recipes report: the code folder goes to deepsec only for a project the workspace config does
-// not declare (in direct mode deepsec would otherwise take the workspace folder as its root).
+// Recipes report and brief item 7: an undeclared project gets its code folder too (in direct
+// mode deepsec would otherwise take the workspace folder as its root, cli.mjs 74076-74077).
 #[test]
 fn an_undeclared_project_gets_its_code_folder() {
     let fx = Fx::new();
+    write(&fx.repo.join("broken.ts"), "x");
     fx.record("loose", "broken.ts", "error", None);
     let ctx = fx.ctx("loose");
     let g = fx.guidance(&ctx);
@@ -402,6 +417,7 @@ fn empty_or_incomplete_sets_are_refused() {
         to_check: vec!["x.ts".into()],
         more: 4,
         deleted: 0,
+        ..SetList::default()
     });
     let n = refused(prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx));
     assert!(
@@ -415,6 +431,7 @@ fn empty_or_incomplete_sets_are_refused() {
         to_check: vec![" x.ts".into()],
         more: 0,
         deleted: 0,
+        ..SetList::default()
     });
     let n = refused(prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx));
     assert!(n.text.starts_with("Nothing to check"), "{}", n.text);
@@ -486,6 +503,7 @@ fn a_preset_saved_from_a_recipe_form_holds_no_recipe_value() {
         }
     }
     let fx = Fx::new();
+    write(&fx.repo.join("broken.ts"), "x");
     fx.record("loose", "broken.ts", "error", None);
     let ctx = fx.ctx("loose");
     let d = prepare(ids::PROCESS_ERRORS, None, Some(&fx.disk(&ctx)), &ctx).unwrap();
@@ -603,6 +621,7 @@ fn hostile_guidance(ctx: &Ctx) -> Guidance {
         to_check: vec![evil.clone(), "b.ts".into()],
         more,
         deleted: 0,
+        ..SetList::default()
     };
     Guidance {
         advice: Advice {
@@ -658,8 +677,49 @@ fn the_screen_keeps_the_clip_rule_at_every_size() {
                 assert!(shown.contains("list incomplete"), "{shown}");
             }
             if at == ids::NEW_PASS {
-                assert!(shown.contains("pass 3"), "{shown}");
+                assert!(shown.contains("pass 2: 3 left"), "{shown}");
             }
         }
     }
+}
+
+/// A file record of project "app" with this analysis history.
+fn history(fx: &Fx, rel: &str, entries: serde_json::Value) {
+    write(
+        &fx.ws_dir.join(format!("data/app/files/{rel}.json")),
+        &json!({"filePath": rel, "projectId": "app", "status": "analyzed",
+            "fileHash": "", "lastScannedAt": AT, "findings": [], "candidates": [],
+            "analysisHistory": entries})
+        .to_string(),
+    );
+}
+
+fn entry(marker: u64, tokens: u64, agent: &str, phase: &str) -> serde_json::Value {
+    json!({"runId": "r", "investigatedAt": AT, "agentType": agent, "model": "m", "phase": phase,
+        "usage": {"inputTokens": 1, "outputTokens": tokens, "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0},
+        "reinvestigateMarker": marker})
+}
+
+// Review F2 (repro review_repro_r3, r3-wave-selection.js): deepsec's --reinvestigate N takes
+// every record without a productive entry of wave N by the same agent (outputTokens > 0, same
+// agentType, not a revalidation; cli.mjs 72737-72746). A pass is complete when no record is
+// left; until then the recipe continues it (same N), else it starts N + 1.
+#[test]
+fn a_new_pass_continues_an_unfinished_pass() {
+    let fx = Fx::new();
+    let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
+    history(&fx, "a.ts", json!([entry(1, 10, "pi", "process")]));
+    history(&fx, "b.ts", json!([]));
+    // Entries that do not make a file done in wave 1 by deepsec's filter.
+    history(&fx, "c.ts", json!([entry(1, 0, "pi", "process")]));
+    history(&fx, "d.ts", json!([entry(1, 10, "codex", "process")]));
+    history(&fx, "e.ts", json!([entry(1, 10, "pi", "revalidate")]));
+    let p = facts::next_pass(&ws, "app").unwrap();
+    assert_eq!((p.wave, p.continues, p.left, p.records), (1, true, 4, 5));
+    for rel in ["b.ts", "c.ts", "d.ts", "e.ts"] {
+        history(&fx, rel, json!([entry(1, 10, "pi", "process")]));
+    }
+    let p = facts::next_pass(&ws, "app").unwrap();
+    assert_eq!((p.wave, p.continues, p.left, p.records), (2, false, 5, 5));
 }

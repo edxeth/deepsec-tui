@@ -24,6 +24,7 @@ fn set(files: usize, not_reviewed: usize, unknown: usize) -> FileSet {
         review: Fact::Known(ReviewTally {
             not_reviewed,
             unknown,
+            ..ReviewTally::default()
         }),
     }
 }
@@ -144,16 +145,48 @@ fn rule_table() {
             Answer::Screen(SCREEN_PAST_RUNS),
         ),
         (
-            "setup stopped",
+            "setup stopped early",
+            |f| {
+                project(f).setup = SetupFact::Stopped {
+                    at: Some(SetupPhase::Info),
+                    why: SetupStop::Failed,
+                }
+            },
+            STEP_CONTINUE_SETUP,
+            true,
+            Answer::Recipe(RECIPE_CONTINUE_SETUP),
+        ),
+        // Review F1 (b): at the coverage gate, setup again retries up to two
+        // paid matcher proposals (cli.mjs 77124-77140); the step is free and
+        // sends the user to read why first.
+        (
+            "setup paused at the coverage check",
             |f| {
                 project(f).setup = SetupFact::Stopped {
                     at: Some(SetupPhase::Coverage),
                     why: SetupStop::NeedsInput,
                 }
             },
-            STEP_CONTINUE_SETUP,
+            STEP_SETUP_PAUSED,
+            false,
+            Answer::Screen(SCREEN_GUIDE),
+        ),
+        // Review F1 (a): a setup that stopped inside its AI review (limit,
+        // failure, interruption) has passed the coverage gate; what is left
+        // is the review of the waiting files, which process does
+        // (continue-setup's --through coverage returns before it, 77308).
+        (
+            "setup stopped in its AI review, files wait",
+            |f| {
+                project(f).setup = SetupFact::Stopped {
+                    at: Some(SetupPhase::Process),
+                    why: SetupStop::Limit,
+                };
+                project(f).files = Fact::Known(files(7, 0));
+            },
+            STEP_PROCESS_WAITING,
             true,
-            Answer::Recipe(RECIPE_CONTINUE_SETUP),
+            Answer::Recipe(RECIPE_PROCESS_WAITING),
         ),
         (
             "never fully scanned, no setup record",
@@ -189,11 +222,46 @@ fn rule_table() {
                     run_id: "r".into(),
                     source: Some("git-diff:staged".into()),
                     files_left: 3,
+                    list_now: Some(3),
                 })
             },
             STEP_RERUN_DIRECT,
             true,
             Answer::Recipe(RECIPE_RERUN_DIRECT),
+        ),
+        // Review F4 (repro review_repro_r4): the stopped check's list
+        // cannot be made again (its files were committed, or deepsec kept
+        // no list): the files it left wait, and a plain review takes them
+        // (their locks are reclaimable, cli.mjs 72703-72717).
+        (
+            "interrupted direct process whose list is gone",
+            |f| {
+                runs(f).interrupted = Some(Interrupted::Direct {
+                    run_id: "r".into(),
+                    source: Some("files:cli".into()),
+                    files_left: 3,
+                    list_now: None,
+                });
+                project(f).files = Fact::Known(files(3, 0));
+            },
+            STEP_PROCESS_WAITING,
+            true,
+            Answer::Recipe(RECIPE_PROCESS_WAITING),
+        ),
+        (
+            "interrupted direct process, its set now empty",
+            |f| {
+                runs(f).interrupted = Some(Interrupted::Direct {
+                    run_id: "r".into(),
+                    source: Some("git-diff:working".into()),
+                    files_left: 3,
+                    list_now: Some(0),
+                });
+                project(f).unchecked_serious = Fact::Known(7);
+            },
+            STEP_RECHECK_SERIOUS,
+            true,
+            Answer::Recipe(RECIPE_RECHECK_SERIOUS),
         ),
         (
             "interrupted revalidate",
@@ -270,6 +338,20 @@ fn rule_table() {
             false,
             Answer::Screen(SCREEN_STATUS),
         ),
+        // Validation note (f): no file records at all is not "everything
+        // checked"; a scan (free) finds the files worth a review.
+        (
+            "no file records",
+            |f| {
+                project(f).files = Fact::Known(FileCounts {
+                    analyzed: 0,
+                    ..files(0, 0)
+                })
+            },
+            STEP_NO_RECORDS,
+            false,
+            Answer::Screen(SCREEN_SCAN),
+        ),
         (
             "all checked",
             |_| {},
@@ -313,37 +395,50 @@ fn step_words_carry_counts_limits_and_reasons() {
     assert_eq!(next(&f).words, "1 file waits for an AI review: review it");
     project(&mut f).files = Fact::Unknown("permission denied".into());
     assert!(next(&f).words.contains("permission denied"));
+    // Validation defect 9: the verb follows the parenthesis.
+    let mut g = base();
+    project(&mut g).unchecked_serious = Fact::Known(2);
+    assert!(
+        next(&g)
+            .words
+            .starts_with("2 serious findings (high or critical) were never re-checked"),
+        "{}",
+        next(&g).words
+    );
 
     let mut f = base();
     runs(&mut f).interrupted = Some(Interrupted::Direct {
         run_id: "r".into(),
         source: Some("git-diff:staged".into()),
         files_left: 3,
+        list_now: Some(3),
     });
     assert_eq!(
         next(&f).words,
         "A check of your staged files stopped before it finished (3 files left): run it again with the list of files made again now"
     );
-    // A direct run whose list nobody kept says so (brief: an interrupted
-    // direct run keeps no file list in its record).
+    // A stopped check against a ref: deepsec lists the files again itself.
     runs(&mut f).interrupted = Some(Interrupted::Direct {
         run_id: "r".into(),
-        source: Some("files:cli".into()),
+        source: Some("git-diff:origin/main".into()),
         files_left: 2,
+        list_now: None,
     });
     assert_eq!(
         next(&f).words,
-        "A check of a list of files stopped before it finished (2 files left): deepsec kept no list of its files, so choose them again"
+        "A check of the files changed against origin/main stopped before it finished (2 files left): run it again"
     );
 
+    // Before the AI review only a duration limit stops setup (the cost
+    // limit is passed to the process phase alone, cli.mjs 77325).
     let mut f = base();
     project(&mut f).setup = SetupFact::Stopped {
-        at: Some(SetupPhase::Process),
+        at: Some(SetupPhase::Info),
         why: SetupStop::Limit,
     };
     assert_eq!(
         next(&f).words,
-        "Setup stopped at its spending or time limit during the AI review: continue setup to go on"
+        "Setup stopped at its time limit during the threat model: continue setup to go on"
     );
 }
 
@@ -378,11 +473,9 @@ fn reminder_table() {
         new: 0,
         set: set(1, 0, 1),
     });
-    assert!(
-        advise(&f).reminders[0]
-            .words
-            .ends_with("0 not reviewed in their current version, unknown for 1")
-    );
+    assert!(advise(&f).reminders[0].words.ends_with(
+        "0 not reviewed in their current version, 1 may have changed since its last review"
+    ));
     // Review not computable: the reason is shown, count is the set.
     git(&mut f).uncommitted = Fact::Known(Uncommitted {
         staged: 2,
@@ -457,6 +550,57 @@ fn reminder_table() {
     let r = advise(&f).reminders;
     assert_eq!((r.len(), r[0].id), (1, REMINDER_GIT_UNKNOWN));
     assert!(r[0].words.contains("not a git repository"));
+}
+
+// Review F3 (repro review_repro_r2): after a full scan every earlier review is unknown; the
+// next step must not call those files "not reviewed", and its words agree with the reminder.
+#[test]
+fn step_never_calls_unknown_files_not_reviewed() {
+    let mut f = base();
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 4,
+        behind: Some(0),
+        set: set(40, 0, 40),
+    };
+    let a = advise(&f);
+    let s = a.next.unwrap();
+    assert_eq!(s.id, STEP_CHECK_BRANCH);
+    assert!(!s.words.contains("not reviewed"), "{}", s.words);
+    assert!(
+        s.words
+            .contains("40 files that may have changed since their last review"),
+        "{}",
+        s.words
+    );
+    assert!(
+        a.reminders[0].words.contains("0 not reviewed"),
+        "{}",
+        a.reminders[0].words
+    );
+    // Left-out files are named in the reminder and never counted.
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 4,
+        behind: Some(0),
+        set: FileSet {
+            files: 12,
+            review: Fact::Known(ReviewTally {
+                not_reviewed: 9,
+                unknown: 0,
+                left_out: 2,
+                not_checked: 0,
+            }),
+        },
+    };
+    let a = advise(&f);
+    assert_eq!(a.reminders[0].count, Some(9));
+    assert!(
+        a.reminders[0].words.contains("2 left out"),
+        "{}",
+        a.reminders[0].words
+    );
+    assert!(a.next.unwrap().words.contains("9 files not reviewed"));
 }
 
 // Owner decision: without trust there is one line that offers git hints and
@@ -563,7 +707,8 @@ fn run_facts_from_records() {
         Some(Interrupted::Direct {
             run_id: "p2".into(),
             source: Some("git-diff:working".into()),
-            files_left: 4
+            files_left: 4,
+            list_now: None,
         })
     );
 
@@ -688,12 +833,49 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         if s.id == "recheck-serious" && !matches!(p.unchecked_serious, Fact::Known(n) if n > 0) {
             return Err("recheck without known unchecked findings".into());
         }
+        // Review F1: continue-setup runs setup --through coverage, which
+        // returns before the AI review (cli.mjs 77308) and, at a failed
+        // coverage gate, pays for new matcher proposals again (77124-77140):
+        // it cannot finish a setup stopped in its AI review, and is not the
+        // answer to a paused coverage gate.
+        if s.id == "continue-setup"
+            && matches!(
+                &p.setup,
+                SetupFact::Stopped {
+                    at: Some(SetupPhase::Process),
+                    ..
+                } | SetupFact::Stopped {
+                    at: Some(SetupPhase::Coverage),
+                    why: SetupStop::NeedsInput
+                }
+            )
+        {
+            return Err(format!("continue-setup for {:?}", p.setup));
+        }
+        // Review F4: a stopped check is run again only when its list can be
+        // made again with files in it (or deepsec lists them itself from a
+        // ref); else that step could not complete and would hide the rest.
+        if s.id == "rerun-direct"
+            && !known_runs.is_some_and(|r| {
+                matches!(&r.interrupted, Some(Interrupted::Direct { source, list_now, .. })
+                    if source.as_deref().is_some_and(|s| s.starts_with("git-diff:") && s.len() > 9 && s != "git-diff:working" && s != "git-diff:staged")
+                        || list_now.is_some_and(|n| n > 0))
+            })
+        {
+            return Err("rerun-direct whose list cannot be made again".into());
+        }
         if s.id.starts_with("rerun-") && !known_runs.is_some_and(|r| r.interrupted.is_some()) {
             return Err(format!("{} without an interrupted run", s.id));
         }
         if s.id == "all-checked" {
             let setup_done = match &p.setup {
-                SetupFact::Complete => true,
+                // Past the coverage gate: what is left are its files
+                // (review F1).
+                SetupFact::Complete
+                | SetupFact::Stopped {
+                    at: Some(SetupPhase::Process),
+                    ..
+                } => true,
                 SetupFact::NeverRan | SetupFact::Unknown(_) => {
                     known_runs.is_some_and(|r| r.has_full_scan)
                 }
@@ -712,6 +894,9 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
             }
             if a.reminders.iter().any(|r| r.count.is_some_and(|n| n > 0)) {
                 return Err("everything checked while a reminder counts files".into());
+            }
+            if files.is_some_and(|c| c.analyzed == 0) {
+                return Err("everything checked without one reviewed file".into());
             }
         }
     }
@@ -755,12 +940,60 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     if present.windows(2).any(|w| w[0] > w[1]) {
         return Err("reminders out of order".into());
     }
+    // Review F3: a step's "n ... not reviewed" never exceeds the files known
+    // to be not reviewed in the set it checks.
+    for (rid, step) in [
+        ("uncommitted", "check-uncommitted"),
+        ("unpushed", "check-unpushed"),
+        ("branch", "check-branch"),
+    ] {
+        if s.id != step {
+            continue;
+        }
+        let known = known_not_reviewed(f, rid);
+        if let Some(n) = number_before(&s.words, " not reviewed")
+            && known.is_none_or(|k| n > k)
+        {
+            return Err(format!(
+                "{step} says {n} not reviewed, the set knows {known:?}"
+            ));
+        }
+    }
     for words in std::iter::once(&s.words).chain(a.reminders.iter().map(|r| &r.words)) {
         if words.is_empty() || words.chars().any(char::is_control) || words.contains("--") {
             return Err(format!("words not one plain line: {words:?}"));
         }
     }
     Ok(())
+}
+
+/// The not-reviewed count of a reminder's set in the facts.
+fn known_not_reviewed(f: &Facts, reminder: &str) -> Option<usize> {
+    let Some(Fact::Known(g)) = &f.git else {
+        return None;
+    };
+    let set = match (reminder, &g.uncommitted, &g.upstream, &g.branch) {
+        ("uncommitted", Fact::Known(u), _, _) => &u.set,
+        ("unpushed", _, Upstream::Known { set, .. }, _) => set,
+        ("branch", _, _, BranchVsDefault::Known { set, .. }) => set,
+        _ => return None,
+    };
+    match &set.review {
+        Fact::Known(t) => Some(t.not_reviewed),
+        Fact::Unknown(_) => None,
+    }
+}
+
+/// The number written before `tail` ("12 files not reviewed" -> 12).
+fn number_before(words: &str, tail: &str) -> Option<usize> {
+    let head = &words[..words.find(tail)?];
+    let head = head.trim_end_matches(" files").trim_end_matches(" file");
+    let digits: String = head
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.chars().rev().collect::<String>().parse().ok()
 }
 
 fn reason() -> impl Strategy<Value = String> {
@@ -781,12 +1014,14 @@ fn small() -> impl Strategy<Value = usize> {
 fn file_set() -> impl Strategy<Value = FileSet> {
     (
         small(),
-        fact(
-            (small(), small()).prop_map(|(not_reviewed, unknown)| ReviewTally {
+        fact((small(), small(), small(), small()).prop_map(
+            |(not_reviewed, unknown, left_out, not_checked)| ReviewTally {
                 not_reviewed,
                 unknown,
-            }),
-        ),
+                left_out,
+                not_checked,
+            },
+        )),
     )
         .prop_map(|(files, review)| FileSet { files, review })
 }
@@ -842,6 +1077,7 @@ fn setup() -> impl Strategy<Value = SetupFact> {
         SetupStop::NotFinished,
     ]);
     let at = prop::option::of(prop::sample::select(vec![
+        SetupPhase::Info,
         SetupPhase::Coverage,
         SetupPhase::Process,
         SetupPhase::Other("x\ny".into()),
@@ -860,7 +1096,7 @@ fn interrupted() -> impl Strategy<Value = Option<Interrupted>> {
         3 => Just(None),
         1 => Just(Some(Interrupted::Process { run_id: "r".into() })),
         1 => (prop::option::of(prop::sample::select(vec!["git-diff:HEAD~2", "files:cli", "files-from:/tmp/a\nb", "odd"])), small())
-            .prop_map(|(s, files_left)| Some(Interrupted::Direct { run_id: "r".into(), source: s.map(str::to_string), files_left })),
+            .prop_map(|(s, files_left)| Some(Interrupted::Direct { run_id: "r".into(), source: s.map(str::to_string), files_left, list_now: (files_left % 3 != 0).then_some(files_left % 4) })),
         1 => Just(Some(Interrupted::Revalidate { run_id: "r".into() })),
         1 => Just(Some(Interrupted::Triage { run_id: "r".into() })),
     ]

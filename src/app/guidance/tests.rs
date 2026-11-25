@@ -71,9 +71,16 @@ impl Fx {
         let home = base.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let ws_dir = base.join("ws");
+        // The declared root is the code folder: deepsec reads a list there
+        // (resolveProjectIdForDirect 74063-74081).
+        let declared = if sub.is_empty() {
+            "../repo".to_string()
+        } else {
+            format!("../repo/{sub}")
+        };
         write(
             &ws_dir.join("deepsec.config.ts"),
-            r#"export default { projects: [{ id: "app", root: "../repo" }] };"#,
+            &format!(r#"export default {{ projects: [{{ id: "app", root: "{declared}" }}] }};"#),
         );
         write_json(
             &ws_dir.join("data/app/project.json"),
@@ -170,6 +177,7 @@ impl Fx {
                 (OsString::from("HOME"), self.home.clone().into_os_string()),
                 (OsString::from("PATH"), path),
             ]),
+            latest: None,
         }
     }
 
@@ -509,4 +517,318 @@ fn set_trust_turns_hints_on_and_off() {
     assert_eq!(last(&fx.request(1)).git, GitHints::Read);
     set_trust(&fx.config, &fx.code, false).unwrap();
     assert_eq!(last(&fx.request(2)).git, GitHints::Off);
+}
+
+fn to_check_names(s: &SetList) -> Vec<String> {
+    s.to_check
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+// Brief item 3 (Opus F3, Astra F1): a path that may not go on a list (a symbolic link, whose
+// target deepsec would read, cli.mjs 78883-78885; a name deepsec trims, 78875) is never passed,
+// is counted as left out with its reason, and the reminder counts only what a check passes.
+#[test]
+fn refused_paths_are_left_out_with_their_reason() {
+    let fx = Fx::new("");
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    write(&fx.base.join("outside.ts"), "secret");
+    std::os::unix::fs::symlink(fx.base.join("outside.ts"), fx.code.join("link.ts")).unwrap();
+    write(&fx.code.join(" top.ts"), "t");
+    write(&fx.code.join("new.ts"), "n");
+    fx.trust();
+    let g = last(&fx.request(1));
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(to_check_names(unc), ["new.ts"]);
+    let left: Vec<(String, &str)> = unc
+        .left_out
+        .iter()
+        .map(|(p, why)| (p.to_string_lossy().into_owned(), why.as_str()))
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left.iter()
+            .any(|(p, w)| p == " top.ts" && w.contains("space")),
+        "{left:?}"
+    );
+    assert!(
+        left.iter()
+            .any(|(p, w)| p == "link.ts" && w.contains("symbolic link")),
+        "{left:?}"
+    );
+    let r = reminder(&g, REMINDER_UNCOMMITTED).unwrap();
+    assert_eq!(r.count, Some(1));
+    assert!(r.words.contains("1 not reviewed"), "{}", r.words);
+    assert!(r.words.contains("2 left out"), "{}", r.words);
+}
+
+// Brief item 3 (b): a file scanned again after its review is "unknown", offered to the check
+// (deepsec's direct mode reviews every given file again, inForceMode 72809), and its words never
+// say "not reviewed".
+#[test]
+fn scanned_again_files_are_offered_as_unknown() {
+    let fx = Fx::new("");
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    write(&fx.code.join("a.ts"), "a2");
+    write_json(
+        &fx.ws_dir.join("data/app/files/a.ts.json"),
+        &json!({"filePath": "a.ts", "projectId": "app", "status": "analyzed",
+            "fileHash": deepsec_content_hash(b"a2"),
+            "lastScannedAt": "2026-11-22T10:00:00.000Z", "findings": [], "candidates": [],
+            "analysisHistory": [{"runId": "r1", "investigatedAt": LATER,
+                "agentType": "pi", "model": "m", "phase": "process"}]}),
+    );
+    fx.trust();
+    let g = last(&fx.request(1));
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(to_check_names(unc), ["a.ts"]);
+    let r = reminder(&g, REMINDER_UNCOMMITTED).unwrap();
+    assert_eq!(r.count, Some(1));
+    assert!(r.words.contains("0 not reviewed"), "{}", r.words);
+    let next = g.advice.next.unwrap();
+    assert!(
+        !next.words.contains("1 file not reviewed"),
+        "{}",
+        next.words
+    );
+}
+
+// Owner decision (brief item 5): a change check passes at most 50 files, in a stable order; the
+// set keeps the full count. Reviewed files drop out of the set, so the next run takes the next 50.
+#[test]
+fn a_check_passes_at_most_50_and_the_next_run_takes_the_next() {
+    let fx = Fx::new("");
+    write(&fx.code.join("base.ts"), "b");
+    fx.commit_all("one");
+    let names: Vec<String> = (0..120).map(|i| format!("f{i:03}.ts")).collect();
+    for n in &names {
+        write(&fx.code.join(n), n);
+    }
+    fx.trust();
+    let g = last(&fx.request(1));
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(unc.to_check_total, 120);
+    assert_eq!(to_check_names(unc), names[..50]);
+    assert_eq!(reminder(&g, REMINDER_UNCOMMITTED).unwrap().count, Some(120));
+    for n in &names[..50] {
+        fx.reviewed(n, n);
+    }
+    let g = last(&fx.request(2));
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(unc.to_check_total, 70);
+    assert_eq!(to_check_names(unc), names[50..100]);
+}
+
+// Opus P2 (F8): the workspace's own files inside the code folder (its config, lockfile, package
+// files) are not code changes: no set lists them.
+#[test]
+fn workspace_files_inside_the_code_folder_are_not_changes() {
+    let fx = Fx::new("");
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    let inner = fx.code.join(".deepsec");
+    write(
+        &inner.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: ".." }] };"#,
+    );
+    write(&inner.join("pnpm-lock.yaml"), "lock");
+    write(&inner.join("package.json"), "{}");
+    write_json(
+        &inner.join("data/app/project.json"),
+        &json!({"projectId": "app", "rootPath": fx.code.to_str().unwrap()}),
+    );
+    write(&fx.code.join("b.ts"), "b");
+    fx.trust();
+    let mut req = fx.request(1);
+    req.workspace = Some(crate::workspace::discover_with_data_root(&inner, None).unwrap());
+    let g = last(&req);
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(to_check_names(unc), ["b.ts"]);
+    assert_eq!(unc.files, [PathBuf::from("b.ts")]);
+}
+
+// Brief item 7 (Astra F2): the folder the list is made against is the folder deepsec reads it
+// in. A declared project's config root wins over project.json (cli.mjs 74068-74073); when the
+// folder the request names is another one, git sets are not computed and a check refuses.
+#[test]
+fn the_list_root_is_the_folder_deepsec_reads() {
+    let fx = Fx::new("");
+    let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
+    assert_eq!(list_root(&ws, "app").unwrap(), fx.repo);
+    // project.json names another folder (inside the repository, so git can
+    // list it) with a file of the same name in it.
+    let other = fx.repo.join("pkg");
+    write(&other.join("a.ts"), "a");
+    write(&fx.code.join("a.ts"), "a");
+    write_json(
+        &fx.ws_dir.join("data/app/project.json"),
+        &json!({"projectId": "app", "rootPath": other.to_str().unwrap()}),
+    );
+    assert_eq!(
+        list_root(&ws, "app").unwrap(),
+        fx.repo,
+        "the declared root wins"
+    );
+    fx.trust();
+    let mut req = fx.request(1);
+    req.root = Some(other.clone());
+    crate::trust::TrustStore::new(&fx.config)
+        .trust(&other)
+        .unwrap();
+    let g = last(&req);
+    assert_eq!(g.files, FileSets::default());
+    let err = set_now(&req, crate::deepsec::FileSet::Uncommitted).unwrap_err();
+    assert!(err.contains("deepsec reads the files"), "{err}");
+    // An undeclared project: project.json's rootPath.
+    write(
+        &fx.ws_dir.join("deepsec.config.ts"),
+        "export default { projects: [] };",
+    );
+    assert_eq!(list_root(&ws, "app").unwrap(), other);
+    // A root that is not plain text: refused with the reason.
+    write(
+        &fx.ws_dir.join("deepsec.config.ts"),
+        "export default { projects: [{ id: \"app\", root: dir }] };",
+    );
+    assert!(
+        list_root(&ws, "app")
+            .unwrap_err()
+            .contains("not plain text")
+    );
+}
+
+// Astra F1: the failed-files set comes from the records' own filePath, so each name passes the
+// same check as a git set before it may go on a list: a name that leaves the project, a symbolic
+// link and a deleted file are never passed.
+#[test]
+fn failed_files_pass_the_same_eligibility_check() {
+    let fx = Fx::new("");
+    write(&fx.code.join("ok.ts"), "a");
+    write(&fx.base.join("outside.ts"), "secret");
+    std::os::unix::fs::symlink(fx.base.join("outside.ts"), fx.code.join("link.ts")).unwrap();
+    for rel in ["ok.ts", "link.ts", "gone.ts"] {
+        fx.record(rel, "error", "a");
+    }
+    write_json(
+        &fx.ws_dir.join("data/app/files/up.ts.json"),
+        &json!({"filePath": "../outside.ts", "projectId": "app", "status": "error",
+            "fileHash": "", "lastScannedAt": SCANNED, "findings": [], "candidates": [],
+            "analysisHistory": []}),
+    );
+    let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
+    let s = failed_set(&ws, "app").unwrap();
+    assert_eq!(to_check_names(&s), ["ok.ts"]);
+    assert_eq!(s.deleted, 1, "{s:?}");
+    let left: Vec<String> = s
+        .left_out
+        .iter()
+        .map(|(p, _)| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["../outside.ts", "link.ts"], "{s:?}");
+}
+
+fn setup_state_json(fx: &Fx, v: Value) {
+    write_json(&fx.ws_dir.join("data/app/setup/setup-state.json"), &v);
+}
+
+fn phases_with(last: Option<(&str, &str)>) -> Value {
+    let mut m: serde_json::Map<String, Value> = THROUGH_COVERAGE
+        .iter()
+        .map(|p| {
+            (
+                p.to_string(),
+                json!({"status": "complete", "startedAt": SCANNED}),
+            )
+        })
+        .collect();
+    if let Some((p, status)) = last {
+        m.insert(p.into(), json!({"status": status, "startedAt": SCANNED}));
+    }
+    Value::Object(m)
+}
+
+// Review F1 (a), repro review_repro_r1: a setup that stopped inside its AI review (cost limit:
+// failPhase writes status error and lastError code "SetupProtocolError", cli.mjs 76579-76589;
+// a kill leaves status running and no lock) has passed its coverage gate. The advice names the
+// review of the waiting files (process), never continue-setup, whose --through coverage returns
+// before the AI review (77308) and would loop.
+#[test]
+fn a_setup_stopped_in_its_ai_review_gives_the_waiting_files() {
+    let fx = Fx::new("");
+    fx.record("src/a.ts", "pending", "a");
+    for (status, err) in [
+        (
+            "error",
+            json!({"phase": "process", "code": "SetupProtocolError", "at": LATER}),
+        ),
+        ("error", Value::Null),
+        ("running", Value::Null),
+    ] {
+        let mut v = json!({"version": 1, "projectId": "app", "phases": phases_with(Some(("process", status)))});
+        if !err.is_null() {
+            v["lastError"] = err;
+        }
+        setup_state_json(&fx, v);
+        let next = last(&fx.request(1)).advice.next.unwrap();
+        assert_eq!(next.id, STEP_PROCESS_WAITING, "{status}: {next:?}");
+    }
+}
+
+// Review F1 (b): paused at the coverage gate (lastError code NO_SCAN_CANDIDATES or
+// SCAN_COVERAGE_INSUFFICIENT, cli.mjs 77278-77304): a free step that sends the user to read why;
+// and once a full scan or a process run is newer than the stop, the user has moved on and the
+// setup rule no longer holds the next step.
+#[test]
+fn a_paused_coverage_gate_is_free_and_ends_when_the_user_moves_on() {
+    let fx = Fx::new("");
+    fx.record("src/a.ts", "pending", "a");
+    setup_state_json(
+        &fx,
+        json!({"version": 1, "projectId": "app", "phases": phases_with(None),
+            "lastError": {"phase": "coverage", "code": "NO_SCAN_CANDIDATES", "at": LATER}}),
+    );
+    let next = last(&fx.request(1)).advice.next.unwrap();
+    assert_eq!(next.id, advice::STEP_SETUP_PAUSED, "{next:?}");
+    assert!(!next.costs_money);
+    write_json(
+        &fx.ws_dir.join("data/app/runs/scan2.json"),
+        &json!({"runId": "20261122100000-scan", "projectId": "app", "type": "scan",
+            "phase": "done", "createdAt": "2026-11-22T10:00:00.000Z", "stats": {}}),
+    );
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_PROCESS_WAITING, "{next:?}");
+}
+
+// Review F4 (repro review_repro_r4): a stopped change check holds the next step only while the
+// check that makes its list again would pass files; once they are committed, the files the run
+// left wait (their locks are reclaimable, cli.mjs 72703-72717) and a plain review takes them.
+#[test]
+fn a_stopped_check_ends_when_its_files_are_committed() {
+    let fx = Fx::new("");
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    write_json(
+        &fx.ws_dir.join("data/app/runs/check.json"),
+        &json!({"runId": "20261121100000-check", "projectId": "app", "type": "process",
+            "phase": "error", "createdAt": "2026-11-21T10:00:00.000Z", "stats": {},
+            "processorConfig": {"agentType": "pi", "model": "m", "modelConfig": {},
+                "invocationMode": "direct", "source": "git-diff:working"}}),
+    );
+    write_json(
+        &fx.ws_dir.join("data/app/files/a.ts.json"),
+        &json!({"filePath": "a.ts", "projectId": "app", "status": "processing",
+            "lockedByRunId": "20261121100000-check", "lockedAt": LATER,
+            "fileHash": deepsec_content_hash(b"a"), "lastScannedAt": SCANNED,
+            "findings": [], "candidates": [], "analysisHistory": []}),
+    );
+    fx.trust();
+    let next = last(&fx.request(1)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_PROCESS_WAITING, "{next:?}");
+    // Uncommitted work again: the check can make its list, so it holds.
+    write(&fx.code.join("b.ts"), "b");
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert_eq!(next.id, advice::STEP_RERUN_DIRECT, "{next:?}");
 }

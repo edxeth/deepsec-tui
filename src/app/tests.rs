@@ -2086,8 +2086,9 @@ fn home_reads_the_guidance_again_on_return_and_after_a_run() {
     );
     let mut app = home(ctx);
     let top = |app: &mut App| render(app, 120, 36)[1].clone();
+    // No file records yet: not "everything checked" (validation note f).
     assert!(
-        top(&mut app).contains("Next: Nothing waits"),
+        top(&mut app).contains("Next: deepsec has no file records"),
         "{}",
         top(&mut app)
     );

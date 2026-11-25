@@ -114,6 +114,10 @@ pub enum Interrupted {
         run_id: String,
         source: Option<String>,
         files_left: usize,
+        /// How many files the check that makes the same kind of list
+        /// ([Rerun::Recipe]) would pass now; `None` when that is not known
+        /// or no list can be made again. Filled in by the guidance.
+        list_now: Option<usize>,
     },
     Revalidate {
         run_id: String,
@@ -149,11 +153,21 @@ pub struct FileSet {
     pub review: Fact<ReviewTally>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The files of a set by what a check does with them. A check passes
+/// `not_reviewed + unknown` files (at most 50 in one run); `left_out` and
+/// `not_checked` are never passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReviewTally {
     pub not_reviewed: usize,
-    /// Files that could not be judged (limits, unreadable, scanned again).
+    /// Files that may have changed since their last review: scanned again
+    /// after it, so deepsec does not say which version it reviewed. A check
+    /// passes them and pays again.
     pub unknown: usize,
+    /// Files that may not go on a list (a symbolic link, not a regular
+    /// file, too large, a name deepsec cannot read).
+    pub left_out: usize,
+    /// Files not checked (too many at once, a record that cannot be read).
+    pub not_checked: usize,
 }
 
 /// Uncommitted work. A file staged and edited again counts in both
@@ -241,6 +255,7 @@ pub const STEP_FIRST_AUDIT: &str = "first-audit";
 pub const STEP_ADD_PROJECT: &str = "add-project";
 pub const STEP_WAIT_RUNNING: &str = "wait-running";
 pub const STEP_CONTINUE_SETUP: &str = "continue-setup";
+pub const STEP_SETUP_PAUSED: &str = "setup-paused";
 pub const STEP_RERUN_PROCESS: &str = "rerun-process";
 pub const STEP_RERUN_DIRECT: &str = "rerun-direct";
 pub const STEP_RERUN_REVALIDATE: &str = "rerun-revalidate";
@@ -252,6 +267,7 @@ pub const STEP_CHECK_UNCOMMITTED: &str = "check-uncommitted";
 pub const STEP_CHECK_UNPUSHED: &str = "check-unpushed";
 pub const STEP_CHECK_BRANCH: &str = "check-branch";
 pub const STEP_ALL_CHECKED: &str = "all-checked";
+pub const STEP_NO_RECORDS: &str = "no-records";
 pub const STEP_CANNOT_TELL: &str = "cannot-tell";
 
 pub const REMINDER_UNCOMMITTED: &str = "uncommitted";
@@ -305,10 +321,16 @@ pub const SCREEN_FINDINGS: &str = "findings";
 pub const SCREEN_STATUS: &str = "status";
 pub const SCREEN_INIT_PROJECT: &str = "init-project";
 pub const SCREEN_TRUST_GIT: &str = "trust-git";
+/// The settings of `scan` (free: regex matchers, no AI).
+pub const SCREEN_SCAN: &str = "scan";
 
 /// The file limit the waiting-files step names (owner decision: process
 /// recipes are prefilled with a limit of 50).
 pub const PROCESS_LIMIT: usize = 50;
+
+/// The most files one change check passes (owner decision: the same
+/// careful limit as the failed-files recipe).
+pub const CHECK_LIMIT: usize = crate::deepsec::FAILED_LIMIT;
 
 /// The advice for these facts.
 pub fn advise(facts: &Facts) -> Advice {
@@ -349,7 +371,7 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
     let Some(ws) = &facts.workspace else {
         return step(
             STEP_FIRST_AUDIT,
-            "No deepsec workspace here yet: start a first audit, which stops early so you can see the cost".to_string(),
+            "No deepsec workspace here yet: start a first audit, which stops before the AI reads files one by one".to_string(),
             true,
             Answer::Recipe(RECIPE_FIRST_AUDIT),
         );
@@ -409,7 +431,7 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
     if let Some(s) = setup_step(&p.setup, runs.has_full_scan) {
         return s;
     }
-    if let Some(i) = &runs.interrupted {
+    if let Some(i) = runs.interrupted.as_ref().filter(|i| rerun_holds(i)) {
         return rerun_step(i);
     }
     let files = match &p.files {
@@ -458,16 +480,25 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
         return step(
             STEP_RECHECK_SERIOUS,
             format!(
-                "{} (high or critical) never re-checked: re-check {} for false alarms",
-                plural(serious, "serious finding was", "serious findings were"),
+                "{} (high or critical) {} never re-checked: re-check {} for false alarms",
+                plural(serious, "serious finding", "serious findings"),
+                if serious == 1 { "was" } else { "were" },
                 if serious == 1 { "it" } else { "them" }
             ),
             true,
             Answer::Recipe(RECIPE_RECHECK_SERIOUS),
         );
     }
-    if let Some(s) = reminders.iter().find_map(reminder_step) {
+    if let Some(s) = reminders.iter().find_map(|r| reminder_step(facts, r)) {
         return s;
+    }
+    if files.analyzed + files.waiting + files.error + files.in_progress + files.unknown == 0 {
+        return step(
+            STEP_NO_RECORDS,
+            "deepsec has no file records for this project yet: run a scan to find the files worth an AI review".to_string(),
+            false,
+            Answer::Screen(SCREEN_SCAN),
+        );
     }
     if files.unknown > 0 {
         return cannot_tell(
@@ -505,6 +536,29 @@ fn phase_words(phase: &SetupPhase) -> String {
 fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
     let words = match setup {
         SetupFact::Complete | SetupFact::Running => return None,
+        // Stopped inside its AI review (a cost or time limit, a failure, an
+        // interruption): the coverage gate was passed, and what is left is
+        // the review of the waiting and failed files, which the later rules
+        // name. Continue-setup (--through coverage, cli.mjs 77308) returns
+        // before that phase and could not finish it (review F1).
+        SetupFact::Stopped {
+            at: Some(SetupPhase::Process),
+            ..
+        } => return None,
+        // The coverage gate (NO_SCAN_CANDIDATES, SCAN_COVERAGE_INSUFFICIENT,
+        // cli.mjs 77278-77304): setup again retries up to two paid matcher
+        // proposals (77124-77140); deepsec asks the user to look first.
+        SetupFact::Stopped {
+            at: Some(SetupPhase::Coverage),
+            why: SetupStop::NeedsInput,
+        } => {
+            return Some(step(
+                STEP_SETUP_PAUSED,
+                "Setup paused at the coverage check: the first scan found too few places for the AI to read. Read the guide before you run setup again; each try asks the AI for new matchers, which costs money".to_string(),
+                false,
+                Answer::Screen(SCREEN_GUIDE),
+            ));
+        }
         SetupFact::NeverRan if has_full_scan => return None,
         SetupFact::NeverRan => {
             "This project never had a full scan: run setup to scan it and review the results"
@@ -525,10 +579,10 @@ fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
                         "Setup paused at {at} and needs a decision from you: continue setup to see it"
                     )
                 }
+                // Before the AI review only the duration limit applies (the
+                // cost limit goes to the process phase alone, 77325).
                 SetupStop::Limit => {
-                    format!(
-                        "Setup stopped at its spending or time limit during {at}: continue setup to go on"
-                    )
+                    format!("Setup stopped at its time limit during {at}: continue setup to go on")
                 }
                 SetupStop::Failed => {
                     format!("Setup failed during {at}: continue setup to try again")
@@ -613,6 +667,24 @@ fn source_words(source: Option<&str>) -> String {
     }
 }
 
+/// Whether a stopped run's re-run can complete now. A stopped check of
+/// chosen files holds the next step only when deepsec lists its files again
+/// itself (`--diff <ref>`) or the check that makes the same kind of list
+/// would pass files now. Otherwise (the files were committed or reviewed
+/// since, deepsec kept no list) the files the run left are waiting, and the
+/// later rules name them: their locks are reclaimable once the run ended
+/// (isReclaimableLock, cli.mjs 72703-72717) (review F4).
+fn rerun_holds(i: &Interrupted) -> bool {
+    match i {
+        Interrupted::Direct {
+            source, list_now, ..
+        } => {
+            matches!(rerun_of(source.as_deref()), Rerun::Diff(_)) || list_now.is_some_and(|n| n > 0)
+        }
+        _ => true,
+    }
+}
+
 fn rerun_step(i: &Interrupted) -> Step {
     match i {
         Interrupted::Process { .. } => step(
@@ -631,7 +703,7 @@ fn rerun_step(i: &Interrupted) -> Step {
                 source_words(source.as_deref()),
                 plural(*files_left, "file", "files"),
                 match rerun_of(source.as_deref()) {
-                    Rerun::Lost => "deepsec kept no list of its files, so choose them again",
+                    Rerun::Diff(_) => "run it again",
                     _ => "run it again with the list of files made again now",
                 }
             ),
@@ -653,8 +725,26 @@ fn rerun_step(i: &Interrupted) -> Step {
     }
 }
 
+/// How the set of a counted reminder splits; `None` when its review is
+/// not known.
+fn tally_of(facts: &Facts, reminder_id: &str) -> Option<ReviewTally> {
+    let Some(Fact::Known(g)) = &facts.git else {
+        return None;
+    };
+    let set = match (reminder_id, &g.uncommitted, &g.upstream, &g.branch) {
+        (REMINDER_UNCOMMITTED, Fact::Known(u), _, _) => &u.set,
+        (REMINDER_UNPUSHED, _, Upstream::Known { set, .. }, _) => set,
+        (REMINDER_BRANCH, _, _, BranchVsDefault::Known { set, .. }) => set,
+        _ => return None,
+    };
+    match &set.review {
+        Fact::Known(t) => Some(*t),
+        Fact::Unknown(_) => None,
+    }
+}
+
 /// The step that answers a counted reminder.
-fn reminder_step(r: &Reminder) -> Option<Step> {
+fn reminder_step(facts: &Facts, r: &Reminder) -> Option<Step> {
     let n = r.count.filter(|n| *n > 0)?;
     let (id, what, recipe) = match r.id {
         REMINDER_UNCOMMITTED => (
@@ -674,16 +764,35 @@ fn reminder_step(r: &Reminder) -> Option<Step> {
         ),
         _ => return None,
     };
-    Some(step(
-        id,
-        format!(
-            "{what}: {} not reviewed in {} current version",
-            plural(n, "file", "files"),
-            if n == 1 { "its" } else { "their" }
-        ),
-        true,
-        Answer::Recipe(recipe),
-    ))
+    // Never call an unknown file "not reviewed" (review F3).
+    let mut parts = Vec::new();
+    match tally_of(facts, r.id) {
+        Some(t) => {
+            if t.not_reviewed > 0 {
+                parts.push(format!(
+                    "{} not reviewed in {} current version",
+                    plural(t.not_reviewed, "file", "files"),
+                    if t.not_reviewed == 1 { "its" } else { "their" }
+                ));
+            }
+            if t.unknown > 0 {
+                parts.push(format!(
+                    "{} that may have changed since {} last review",
+                    plural(t.unknown, "file", "files"),
+                    if t.unknown == 1 { "its" } else { "their" }
+                ));
+            }
+        }
+        None => parts.push(format!(
+            "cannot tell which of {} were reviewed",
+            plural(n, "file", "files")
+        )),
+    }
+    let mut words = format!("{what}: {}", parts.join(" and "));
+    if n > CHECK_LIMIT {
+        words.push_str(&format!("; one check takes {CHECK_LIMIT} of them"));
+    }
+    Some(step(id, words, true, Answer::Recipe(recipe)))
 }
 
 fn reminders(facts: &Facts) -> Vec<Reminder> {
@@ -833,16 +942,35 @@ fn counted(
     let (count, tail) = match &set.review {
         Fact::Known(t) => {
             let n = t.not_reviewed + t.unknown;
-            if n == 0 {
-                return None;
-            }
             let mut tail = format!(
                 "{} not reviewed in {} current version",
                 t.not_reviewed,
                 if t.not_reviewed == 1 { "its" } else { "their" }
             );
             if t.unknown > 0 {
-                tail.push_str(&format!(", unknown for {}", t.unknown));
+                tail.push_str(&format!(
+                    ", {} may have changed since {} last review",
+                    t.unknown,
+                    if t.unknown == 1 { "its" } else { "their" }
+                ));
+            }
+            if t.not_checked > 0 {
+                tail.push_str(&format!(", {} could not be checked", t.not_checked));
+            }
+            if t.left_out > 0 {
+                tail.push_str(&format!(
+                    ", {} left out (deepsec-tui does not pass {} to deepsec)",
+                    t.left_out,
+                    if t.left_out == 1 { "it" } else { "them" }
+                ));
+            }
+            if n == 0 {
+                // Nothing a check can pass: a plain line when some files
+                // could not be checked, else nothing.
+                if t.not_checked == 0 {
+                    return None;
+                }
+                return Some(info(id, format!("{head}: {tail}"), SCREEN_GUIDE));
             }
             (n, tail)
         }
@@ -932,6 +1060,7 @@ pub fn run_facts(
                 run_id: r.run_id.clone(),
                 source,
                 files_left: files.map(|f| f.locked_by(&r.run_id)).unwrap_or(0),
+                list_now: None,
             },
             _ => Interrupted::Process {
                 run_id: r.run_id.clone(),

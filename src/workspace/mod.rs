@@ -34,9 +34,10 @@ pub use discovery::{
 };
 pub use error::WorkspaceError;
 pub use file_facts::{
-    CheckLimits, DEFAULT_MAX_FILE_BYTES, FileCounts, FileSummary, RecordVersion, ReviewCounts,
-    Reviewed, check_paths, deepsec_content_hash, deepsec_skips_path, read_record_version,
-    reviewed_in_current_version, summarize_files,
+    CheckLimits, DEFAULT_MAX_FILE_BYTES, FileCounts, FileSummary, PASS_AGENT, Pass, Passes,
+    RecordVersion, ReviewCounts, Reviewed, check_paths, check_paths_in, deepsec_content_hash,
+    deepsec_skips_path, read_record_version, reviewed_in_current_version, summarize_files,
+    summarize_files_while,
 };
 pub use filter::{
     FindingFilter, SortKey, VerdictMatch, filter_findings, path_has_prefix, sort_findings,
