@@ -1,0 +1,908 @@
+//! Git facts about a project folder, read without letting the repository
+//! start programs. No UI.
+//!
+//! [Reader::read] answers, for a project root folder: is it in a git work
+//! tree, where the top is and where the project sits in it; the current
+//! branch, its upstream and the counts ahead and behind; the default branch of
+//! `origin` (from `refs/remotes/origin/HEAD`) with the merge base and counts;
+//! and five file sets (staged, unstaged, untracked, changed in commits ahead
+//! of the upstream, changed on this branch since the merge base with the
+//! default branch). Every fact is its own [Fact]: a failing command turns that
+//! fact into [NotAvailable] with the reason and never fails the reading.
+//!
+//! **Raw text.** Paths, ref names and git's messages are returned raw, as
+//! bytes git printed (paths and refs as `PathBuf`/`OsString`, messages
+//! lossy UTF-8). They may hold control characters, newlines and invalid
+//! UTF-8. The caller cleans them for display (`crate::ui::clean`).
+//!
+//! **Trust.** Git's own documentation (git(1), SECURITY) says that running git
+//! in a repository you do not trust is unsafe. This reader narrows what git
+//! can do (below) but is no sandbox: the caller runs it only for a project
+//! the user trusted (`crate::trust`). Git hints are off otherwise.
+//!
+//! # How git is run (runner.rs)
+//!
+//! - The program is looked up once, in the absolute entries of PATH only, and
+//!   its version checked (2.31 or newer, for `GIT_CONFIG_COUNT`).
+//! - The environment is cleared and rebuilt: HOME, XDG_CONFIG_HOME, PATH
+//!   without relative entries, `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`,
+//!   `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, an empty
+//!   `GIT_ALLOW_PROTOCOL` (no transport at all), `GIT_PROTOCOL_FROM_USER=0`,
+//!   `GIT_NO_REPLACE_OBJECTS=1`. No inherited GIT_* variable reaches git.
+//! - Every command gets `--no-pager --no-optional-locks --no-replace-objects`
+//!   and, as command-line configuration (it beats the repository's), an empty
+//!   `core.fsmonitor`, `core.hooksPath=/dev/null`, `core.untrackedCache=false`,
+//!   `protocol.allow=never`, an empty `credential.helper`,
+//!   `submodule.recurse=false`, `log.showSignature=false`, `gc.auto=0`,
+//!   `maintenance.auto=false`.
+//! - Filter drivers, neutralised in two steps (the method the plan review
+//!   verified): first `git config -z --name-only --get-regexp ^(filter|hook)\.`
+//!   lists every driver and configured hook defined in any scope, includes
+//!   followed (reading config runs nothing); then every later command gets
+//!   `filter.<d>.clean`, `.smudge`, `.process` empty and
+//!   `filter.<d>.required=false` for each driver d, and `hook.<h>.event` empty
+//!   and `hook.<h>.enabled=false` for each configured hook h (no command used
+//!   fires a hook event; this is a second line). The overrides go through
+//!   `GIT_CONFIG_KEY_n`/`VALUE_n`, so a name with `=` or spaces is passed
+//!   exactly.
+//! - stdin is /dev/null, stdout and stderr are pipes (so no pager and no
+//!   terminal prompt), stdout is capped ([Options::max_output]), each command
+//!   has a timeout and the whole reading a budget; at the end of every command
+//!   its process group is killed, so nothing it started outlives it.
+//!
+//! # The commands, and why each is safe
+//!
+//! Each runs in the project root with the settings above. None of them starts
+//! a program named in the configuration (with fsmonitor off and filter
+//! drivers emptied), none passes file contents to a program, none writes to
+//! the repository (no index refresh is written, no ref updated) and none
+//! contacts a network (no transport is allowed, lazy fetch is off).
+//!
+//! | Command | Reads | Why it is safe |
+//! |---|---|---|
+//! | `version` (once, in the temp dir) | nothing | no repository |
+//! | `rev-parse --is-inside-work-tree --is-inside-git-dir --is-bare-repository --is-shallow-repository` | config, HEAD | repository discovery only |
+//! | `config -z --name-only --get-regexp ^(filter\|hook)\.` | config files | prints key names only |
+//! | `rev-parse --show-toplevel`, `--show-prefix`, `--absolute-git-dir` | discovery | prints paths |
+//! | `symbolic-ref -q HEAD`, `symbolic-ref -q refs/remotes/origin/HEAD` | refs | local ref read |
+//! | `rev-parse -q --verify --end-of-options <ref>^{commit}` | refs, commits | object lookup |
+//! | `for-each-ref --format=%(refname)%00%(upstream) refs/heads/<branch>` | refs, config | no signature or contents atoms |
+//! | `config -z --name-only --get-regexp ^remote\.origin\.` | config files | key names only (no URL is read) |
+//! | `merge-base <oid> <oid>`, `rev-list --left-right --count <oid>...<oid>` | commits | commit graph only; never `log`, so no signature check (gpg) |
+//! | `diff-index --cached --raw -z --no-renames --ignore-submodules=all --relative <oid>` | index, trees | no work tree file is read; raw output, so no textconv or external diff |
+//! | `ls-files -z --stage` (unborn HEAD only) | index | index only |
+//! | `diff-files --raw -z --no-renames --ignore-submodules=all --relative` | index, lstat of work tree files | reads a file only for a racy entry, through built-in conversions; drivers emptied; never enters submodules (measured: without `--ignore-submodules=all` it runs `git status` in a dirty submodule, under that submodule's own config) |
+//! | `hash-object -- <paths>` | the listed work tree files | without `-w` it writes nothing; built-in conversions only, drivers emptied |
+//! | `ls-files -z --others --exclude-standard` | directories, ignore files | does not read file contents or enter nested repositories |
+//! | `diff-tree -r --raw -z --no-renames --ignore-submodules=all --relative <oid> <oid>` | trees | no work tree, raw output |
+//!
+//! Never used: `status`, `diff` (measured: porcelain `git diff --name-only`
+//! writes the refreshed index even with `--no-optional-locks`), `log`, `show`,
+//! `fetch`, `pull`, `push`, `remote`, `ls-remote`, `submodule`, and
+//! `rev-parse --show-superproject-working-tree` (measured: it runs
+//! `git ls-files` in the superproject, a repository the user did not trust).
+//!
+//! # Unstaged files without an index refresh
+//!
+//! `diff-files` does not refresh the index, so a file whose stat data changed
+//! but whose content did not (touched, copied with a new time) is reported
+//! with an unknown work tree object. For each such regular file the reader
+//! hashes the work tree file with `hash-object` and drops it when the hash
+//! equals the index entry. Symbolic links with stat changes stay listed.
+//! With a filter driver emptied, a file stored through that driver (Git LFS)
+//! whose stat data changed is hashed raw and so listed as changed.
+//!
+//! # What the sets mean
+//!
+//! - staged: index against HEAD (against nothing on an unborn branch).
+//! - unstaged: work tree against the index.
+//! - untracked: not in the index and not ignored (.gitignore, info/exclude,
+//!   core.excludesFile). A nested repository is not listed and not entered.
+//! - ahead of upstream: `merge-base(HEAD, upstream)` against HEAD, the
+//!   committed changes the upstream does not have; uncommitted changes are not
+//!   in it.
+//! - since the default base: `merge-base(HEAD, origin's default)` against HEAD,
+//!   what a pull request would show; files only the default branch changed
+//!   are not in it.
+//!
+//! Every set lists only files inside the project folder, relative to it
+//! (`--relative`, run in the project root). Without rename detection a
+//! renamed file is one deleted path (counted in [FileSet::deleted]) and one
+//! added path (listed). Submodule entries are never listed.
+//!
+//! # Shallow clones, bare repositories, detached HEAD, submodules
+//!
+//! - Bare repository, or a project root inside the git folder or outside the
+//!   work tree: every fact is not available with that reason.
+//! - Shallow clone: branch and refs are read; merge bases, counts and the two
+//!   history sets are not available, because the cut history can hide the real
+//!   merge base and would make a count look exact when it is not.
+//! - Detached HEAD: no branch and no upstream; the default branch facts are
+//!   still read (they compare HEAD).
+//! - Unborn branch: staged and untracked work; nothing that needs a commit.
+//! - The project root inside a submodule: the submodule's own repository is
+//!   read. [Repo::submodule_of] names the superproject's folder when the git
+//!   folder sits in `<superproject>/.git/modules/` (a path test; git is not
+//!   run in the superproject).
+
+mod parse;
+mod runner;
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub use parse::FileSet;
+pub use runner::{Git, GitError, LocateError, MIN_VERSION};
+
+use parse::{Collect, RawEntry};
+
+/// One fact: its value, or why it is not available.
+pub type Fact<T> = Result<T, NotAvailable>;
+
+/// Why a fact is not available. States of the repository first, then a
+/// failing command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotAvailable {
+    /// The project root cannot be resolved (missing, no permission).
+    RootUnreadable { detail: String },
+    /// git says the folder is not in a repository; its message, raw.
+    NotARepository { git_says: String },
+    /// A bare repository has no work tree.
+    BareRepository,
+    /// The project root is inside the git folder itself.
+    InsideGitDir,
+    /// The project root is not inside the work tree (core.worktree elsewhere).
+    OutsideWorkTree,
+    /// The current branch has no commit yet.
+    UnbornHead,
+    /// HEAD is detached: there is no current branch.
+    DetachedHead,
+    /// The current branch has no upstream configured.
+    NoUpstream,
+    /// A ref that is configured or pointed to does not exist (an upstream
+    /// that is gone, an origin/HEAD that names a missing branch).
+    RefMissing { refname: OsString },
+    /// There is no remote named origin.
+    NoOrigin,
+    /// origin exists but its default branch is not known locally
+    /// (`refs/remotes/origin/HEAD` is not set; `git remote set-head origin
+    /// --auto` sets it, over the network).
+    NoOriginHead,
+    /// A shallow clone: history is cut, so merge bases and counts could be
+    /// wrong.
+    ShallowClone,
+    /// HEAD and the other branch share no commit.
+    NoCommonAncestor,
+    /// A git command failed, timed out or printed too much.
+    Git(GitError),
+}
+
+impl std::fmt::Display for NotAvailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotAvailable::RootUnreadable { detail } => {
+                write!(f, "the project folder cannot be read: {detail}")
+            }
+            NotAvailable::NotARepository { git_says } => {
+                write!(f, "not in a git repository ({})", git_says.trim_end())
+            }
+            NotAvailable::BareRepository => write!(f, "a bare repository has no work tree"),
+            NotAvailable::InsideGitDir => write!(f, "the folder is inside the git folder"),
+            NotAvailable::OutsideWorkTree => {
+                write!(f, "the folder is outside the repository's work tree")
+            }
+            NotAvailable::UnbornHead => write!(f, "the branch has no commit yet"),
+            NotAvailable::DetachedHead => write!(f, "HEAD is detached (no current branch)"),
+            NotAvailable::NoUpstream => write!(f, "the branch has no upstream"),
+            NotAvailable::RefMissing { refname } => {
+                write!(f, "{} does not exist", refname.to_string_lossy())
+            }
+            NotAvailable::NoOrigin => write!(f, "there is no remote named origin"),
+            NotAvailable::NoOriginHead => {
+                write!(f, "the default branch of origin is not known locally")
+            }
+            NotAvailable::ShallowClone => {
+                write!(
+                    f,
+                    "a shallow clone: history is cut, so this cannot be exact"
+                )
+            }
+            NotAvailable::NoCommonAncestor => write!(f, "the branches share no commit"),
+            NotAvailable::Git(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<GitError> for NotAvailable {
+    fn from(e: GitError) -> Self {
+        NotAvailable::Git(e)
+    }
+}
+
+/// Limits of one reading.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The longest one git command may take.
+    pub command_timeout: Duration,
+    /// The longest the whole reading may take; commands after it are not run
+    /// and their facts are not available.
+    pub total_budget: Duration,
+    /// The most bytes one command may print on stdout.
+    pub max_output: usize,
+    /// The longest list in a [FileSet]; the rest is counted in `more`.
+    pub max_files: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            command_timeout: Duration::from_secs(10),
+            total_budget: Duration::from_secs(30),
+            max_output: 16 * 1024 * 1024,
+            max_files: 5000,
+        }
+    }
+}
+
+/// Where the project sits in its repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    /// The top of the work tree, as git prints it.
+    pub top: PathBuf,
+    /// The project root relative to the top; empty when it is the top.
+    pub prefix: PathBuf,
+    /// The repository's git folder (absolute; for a linked work tree its
+    /// private folder).
+    pub git_dir: PathBuf,
+    /// A shallow clone.
+    pub shallow: bool,
+    /// Some(superproject folder) when the git folder lies in
+    /// `<superproject>/.git/modules/`.
+    pub submodule_of: Option<PathBuf>,
+}
+
+/// What HEAD is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Head {
+    /// On a branch (name without `refs/heads/`) at a commit.
+    Branch { name: OsString, oid: String },
+    /// Detached at a commit.
+    Detached { oid: String },
+    /// On a branch with no commit yet.
+    Unborn { name: OsString },
+}
+
+impl Head {
+    fn oid(&self) -> Option<&str> {
+        match self {
+            Head::Branch { oid, .. } | Head::Detached { oid } => Some(oid),
+            Head::Unborn { .. } => None,
+        }
+    }
+}
+
+/// Commits on each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AheadBehind {
+    /// Commits reachable from HEAD and not from the other ref.
+    pub ahead: u64,
+    /// Commits reachable from the other ref and not from HEAD.
+    pub behind: u64,
+}
+
+/// HEAD compared with another ref (the upstream, or origin's default branch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tracking {
+    /// The full ref name, e.g. `refs/remotes/origin/main`. A local copy: the
+    /// reader never contacts the remote, so it is as fresh as the last fetch.
+    pub refname: OsString,
+    /// The commit the ref points to.
+    pub oid: String,
+    /// The best common ancestor of HEAD and the ref.
+    pub merge_base: Fact<String>,
+    /// Commits ahead of and behind the ref.
+    pub counts: Fact<AheadBehind>,
+}
+
+/// Everything read about one project root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    /// The project root that was read (canonical when it could be resolved).
+    pub root: PathBuf,
+    pub repo: Fact<Repo>,
+    pub head: Fact<Head>,
+    pub upstream: Fact<Tracking>,
+    /// origin's default branch.
+    pub default_branch: Fact<Tracking>,
+    pub staged: Fact<FileSet>,
+    pub unstaged: Fact<FileSet>,
+    pub untracked: Fact<FileSet>,
+    /// Files changed in the commits ahead of the upstream.
+    pub ahead_of_upstream: Fact<FileSet>,
+    /// Files changed on this branch since the merge base with origin's
+    /// default branch.
+    pub since_default_base: Fact<FileSet>,
+}
+
+impl Facts {
+    fn unavailable(root: PathBuf, why: NotAvailable) -> Facts {
+        Facts {
+            root,
+            repo: Err(why.clone()),
+            head: Err(why.clone()),
+            upstream: Err(why.clone()),
+            default_branch: Err(why.clone()),
+            staged: Err(why.clone()),
+            unstaged: Err(why.clone()),
+            untracked: Err(why.clone()),
+            ahead_of_upstream: Err(why.clone()),
+            since_default_base: Err(why),
+        }
+    }
+}
+
+/// A located git and the limits of a reading. Locate once, read many times.
+#[derive(Clone, Debug)]
+pub struct Reader {
+    git: Git,
+    opts: Options,
+}
+
+impl Reader {
+    /// Locate git in the absolute entries of path_env (normally
+    /// `std::env::var_os("PATH")`) and check its version. Runs `git version`
+    /// once, bounded by [Options::command_timeout].
+    pub fn new(path_env: Option<&OsStr>, opts: Options) -> Result<Reader, LocateError> {
+        Self::with_env(path_env, std::env::vars_os(), opts)
+    }
+
+    /// As [Reader::new], with the variables the git environment is built from
+    /// given (tests pass hostile ones).
+    pub fn with_env<I>(
+        path_env: Option<&OsStr>,
+        inherited: I,
+        opts: Options,
+    ) -> Result<Reader, LocateError>
+    where
+        I: IntoIterator<Item = (OsString, OsString)>,
+    {
+        let git = Git::locate(path_env, inherited, opts.command_timeout, opts.max_output)?;
+        Ok(Reader { git, opts })
+    }
+
+    /// The absolute path of the git that is run.
+    pub fn git_program(&self) -> &Path {
+        self.git.program()
+    }
+
+    /// Read every fact about project_root. Blocks for the git commands (some
+    /// tens of milliseconds on a small repository; never longer than
+    /// [Options::total_budget] plus one command's grace); run it off the
+    /// interface thread.
+    pub fn read(&self, project_root: &Path) -> Facts {
+        let deadline = Instant::now() + self.opts.total_budget;
+        let root = match std::fs::canonicalize(project_root) {
+            Ok(r) => r,
+            Err(e) => {
+                return Facts::unavailable(
+                    project_root.to_path_buf(),
+                    NotAvailable::RootUnreadable {
+                        detail: e.to_string(),
+                    },
+                );
+            }
+        };
+        let mut run = Run {
+            git: &self.git,
+            dir: &root,
+            extra: Vec::new(),
+            deadline,
+        };
+        let repo = match run.repo_state() {
+            Ok(r) => r,
+            Err(why) => return Facts::unavailable(root.clone(), why),
+        };
+        match run.config_overrides() {
+            Ok(extra) => run.extra = extra,
+            // Without the list of drivers no further command is run.
+            Err(e) => {
+                let mut facts = Facts::unavailable(root.clone(), e.into());
+                facts.repo = Ok(repo);
+                return facts;
+            }
+        }
+        let max = self.opts.max_files;
+        let head = run.head();
+        let head_oid = head.as_ref().ok().and_then(Head::oid).map(str::to_string);
+        let upstream = run.upstream(&head, repo.shallow);
+        let default_branch = run.default_branch(&head, repo.shallow);
+        let staged = run.staged(head_oid.as_deref(), &head, max);
+        let unstaged = run.unstaged(max);
+        let untracked = run.untracked(max);
+        let ahead_of_upstream = run.history_set(&upstream, head_oid.as_deref(), max);
+        let since_default_base = run.history_set(&default_branch, head_oid.as_deref(), max);
+        Facts {
+            root,
+            repo: Ok(repo),
+            head,
+            upstream,
+            default_branch,
+            staged,
+            unstaged,
+            untracked,
+            ahead_of_upstream,
+            since_default_base,
+        }
+    }
+}
+
+/// One reading: the folder, the driver overrides and the deadline.
+struct Run<'a> {
+    git: &'a Git,
+    dir: &'a Path,
+    extra: Vec<(OsString, OsString)>,
+    deadline: Instant,
+}
+
+fn shown(args: &[&OsStr]) -> String {
+    args.iter()
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn exit_error(args: &[&OsStr], out: &runner::Output) -> GitError {
+    GitError::Exit {
+        args: shown(args),
+        code: out.code,
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn unexpected(args: &[&OsStr], output: &[u8]) -> GitError {
+    GitError::Unexpected {
+        args: shown(args),
+        output: String::from_utf8_lossy(output).into_owned(),
+    }
+}
+
+impl Run<'_> {
+    fn exec(&self, args: &[&OsStr]) -> Result<runner::Output, GitError> {
+        self.git.run(self.dir, &self.extra, args, self.deadline)
+    }
+
+    /// stdout of a command that must succeed.
+    fn ok(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        self.ok_os(&args)
+    }
+
+    fn ok_os(&self, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
+        let out = self.exec(args)?;
+        if out.code == Some(0) {
+            Ok(out.stdout)
+        } else {
+            Err(exit_error(args, &out))
+        }
+    }
+
+    /// stdout when the command succeeds, None when it ends with status 1 (the
+    /// "no such thing" answer of symbolic-ref -q, rev-parse --verify -q,
+    /// merge-base and config --get-regexp).
+    fn maybe(&self, args: &[&OsStr]) -> Result<Option<Vec<u8>>, GitError> {
+        let out = self.exec(args)?;
+        match out.code {
+            Some(0) => Ok(Some(out.stdout)),
+            Some(1) => Ok(None),
+            _ => Err(exit_error(args, &out)),
+        }
+    }
+
+    fn repo_state(&self) -> Result<Repo, NotAvailable> {
+        let args = [
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--is-inside-git-dir",
+            "--is-bare-repository",
+            "--is-shallow-repository",
+        ];
+        let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let out = self.exec(&os)?;
+        if out.code != Some(0) {
+            let says = String::from_utf8_lossy(&out.stderr).into_owned();
+            if says.contains("not a git repository") {
+                return Err(NotAvailable::NotARepository { git_says: says });
+            }
+            return Err(exit_error(&os, &out).into());
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let flags: Vec<&str> = text.lines().collect();
+        let [in_work_tree, in_git_dir, bare, shallow] = flags[..] else {
+            return Err(unexpected(&os, &out.stdout).into());
+        };
+        if bare == "true" {
+            return Err(NotAvailable::BareRepository);
+        }
+        if in_git_dir == "true" {
+            return Err(NotAvailable::InsideGitDir);
+        }
+        if in_work_tree != "true" {
+            return Err(NotAvailable::OutsideWorkTree);
+        }
+        let top = parse::path_of(parse::one_line(
+            &self.ok(&["rev-parse", "--show-toplevel"])?,
+        ));
+        let prefix = parse::path_of(parse::one_line(&self.ok(&["rev-parse", "--show-prefix"])?));
+        let git_dir = parse::path_of(parse::one_line(
+            &self.ok(&["rev-parse", "--absolute-git-dir"])?,
+        ));
+        let submodule_of = superproject_of(&git_dir);
+        Ok(Repo {
+            top,
+            prefix,
+            git_dir,
+            shallow: shallow == "true",
+            submodule_of,
+        })
+    }
+
+    /// The overrides that empty every filter driver and switch off every
+    /// configured hook (`hook.<name>.command`) defined in any scope.
+    fn config_overrides(&self) -> Result<Vec<(OsString, OsString)>, GitError> {
+        let args: Vec<&OsStr> = [
+            "config",
+            "-z",
+            "--name-only",
+            "--get-regexp",
+            r"^(filter|hook)\.",
+        ]
+        .iter()
+        .map(OsStr::new)
+        .collect();
+        let Some(out) = self.maybe(&args)? else {
+            return Ok(Vec::new());
+        };
+        // (section, name) pairs; a name may itself hold dots.
+        let mut seen: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        for key in parse::nul_items(&out) {
+            let (section, rest) = if let Some(r) = key.strip_prefix(b"filter.") {
+                ("filter", r)
+            } else if let Some(r) = key.strip_prefix(b"hook.") {
+                ("hook", r)
+            } else {
+                continue;
+            };
+            let Some(dot) = rest.iter().rposition(|b| *b == b'.') else {
+                continue;
+            };
+            let item = (section, rest[..dot].to_vec());
+            if !seen.contains(&item) {
+                seen.push(item);
+            }
+        }
+        let mut extra = Vec::new();
+        for (section, name) in seen {
+            let vars: &[(&str, &str)] = if section == "filter" {
+                &[
+                    ("clean", ""),
+                    ("smudge", ""),
+                    ("process", ""),
+                    ("required", "false"),
+                ]
+            } else {
+                // No command used here fires a hook event (measured: the
+                // porcelain `git diff` that writes the index fires
+                // post-index-change, also through hook.<name>.command, which
+                // core.hooksPath does not cover). An empty event resets the
+                // list; enabled=false is the newer switch.
+                &[("event", ""), ("enabled", "false")]
+            };
+            for (var, value) in vars {
+                let mut key = format!("{section}.").into_bytes();
+                key.extend_from_slice(&name);
+                key.push(b'.');
+                key.extend_from_slice(var.as_bytes());
+                extra.push((parse::os_of(&key), OsString::from(value)));
+            }
+        }
+        Ok(extra)
+    }
+
+    fn verify(&self, rev: &[u8]) -> Result<Option<String>, GitError> {
+        let mut spec = rev.to_vec();
+        spec.extend_from_slice(b"^{commit}");
+        let spec = parse::os_of(&spec);
+        let args = [
+            OsStr::new("rev-parse"),
+            OsStr::new("-q"),
+            OsStr::new("--verify"),
+            OsStr::new("--end-of-options"),
+            &spec,
+        ];
+        Ok(self
+            .maybe(&args)?
+            .map(|o| String::from_utf8_lossy(parse::one_line(&o)).into_owned()))
+    }
+
+    fn head(&self) -> Fact<Head> {
+        let args = [
+            OsStr::new("symbolic-ref"),
+            OsStr::new("-q"),
+            OsStr::new("HEAD"),
+        ];
+        let target = self.maybe(&args)?;
+        let oid = self.verify(b"HEAD")?;
+        Ok(match (target, oid) {
+            (Some(t), oid) => {
+                let full = parse::one_line(&t);
+                let name = parse::os_of(full.strip_prefix(b"refs/heads/").unwrap_or(full));
+                match oid {
+                    Some(oid) => Head::Branch { name, oid },
+                    None => Head::Unborn { name },
+                }
+            }
+            (None, Some(oid)) => Head::Detached { oid },
+            (None, None) => {
+                return Err(unexpected(&args, b"HEAD is neither a branch nor a commit").into());
+            }
+        })
+    }
+
+    /// Merge base and counts of HEAD against a commit.
+    fn compare(&self, head: &str, other: &str, shallow: bool) -> (Fact<String>, Fact<AheadBehind>) {
+        if shallow {
+            return (
+                Err(NotAvailable::ShallowClone),
+                Err(NotAvailable::ShallowClone),
+            );
+        }
+        let base = (|| {
+            let args = [
+                OsStr::new("merge-base"),
+                OsStr::new(head),
+                OsStr::new(other),
+            ];
+            match self.maybe(&args)? {
+                Some(o) => Ok(String::from_utf8_lossy(parse::one_line(&o)).into_owned()),
+                None => Err(NotAvailable::NoCommonAncestor),
+            }
+        })();
+        let counts = (|| {
+            let range = format!("{head}...{other}");
+            let args = ["rev-list", "--left-right", "--count", &range];
+            let out = self.ok(&args)?;
+            let text = String::from_utf8_lossy(&out);
+            let mut it = text.split_whitespace().map(str::parse::<u64>);
+            match (it.next(), it.next(), it.next()) {
+                (Some(Ok(ahead)), Some(Ok(behind)), None) => Ok(AheadBehind { ahead, behind }),
+                _ => {
+                    let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+                    Err(unexpected(&os, &out).into())
+                }
+            }
+        })();
+        (base, counts)
+    }
+
+    fn tracking(&self, refname: OsString, head: &Fact<Head>, shallow: bool) -> Fact<Tracking> {
+        let Some(oid) = self.verify(refname.as_bytes())? else {
+            return Err(NotAvailable::RefMissing { refname });
+        };
+        let (merge_base, counts) = match head {
+            Ok(h) => match h.oid() {
+                Some(h) => self.compare(h, &oid, shallow),
+                None => (Err(NotAvailable::UnbornHead), Err(NotAvailable::UnbornHead)),
+            },
+            Err(e) => (Err(e.clone()), Err(e.clone())),
+        };
+        Ok(Tracking {
+            refname,
+            oid,
+            merge_base,
+            counts,
+        })
+    }
+
+    fn upstream(&self, head: &Fact<Head>, shallow: bool) -> Fact<Tracking> {
+        let name = match head.as_ref().map_err(Clone::clone)? {
+            Head::Branch { name, .. } => name,
+            Head::Detached { .. } => return Err(NotAvailable::DetachedHead),
+            Head::Unborn { .. } => return Err(NotAvailable::UnbornHead),
+        };
+        let mut full = b"refs/heads/".to_vec();
+        full.extend_from_slice(name.as_bytes());
+        let pattern = parse::os_of(&full);
+        let args = [
+            OsStr::new("for-each-ref"),
+            OsStr::new("--format=%(refname)%00%(upstream)"),
+            &pattern,
+        ];
+        let out = self.ok_os(&args)?;
+        // The pattern also matches refs below it (refs/heads/<name>/x); take
+        // the exact line. Ref names hold no newline and no NUL.
+        let upstream = out
+            .split(|b| *b == b'\n')
+            .filter_map(|line| {
+                let nul = line.iter().position(|b| *b == 0)?;
+                (line[..nul] == full[..]).then(|| line[nul + 1..].to_vec())
+            })
+            .next()
+            .unwrap_or_default();
+        if upstream.is_empty() {
+            return Err(NotAvailable::NoUpstream);
+        }
+        self.tracking(parse::os_of(&upstream), head, shallow)
+    }
+
+    fn default_branch(&self, head: &Fact<Head>, shallow: bool) -> Fact<Tracking> {
+        let args = [
+            OsStr::new("symbolic-ref"),
+            OsStr::new("-q"),
+            OsStr::new("refs/remotes/origin/HEAD"),
+        ];
+        let Some(target) = self.maybe(&args)? else {
+            let args: Vec<&OsStr> = [
+                "config",
+                "-z",
+                "--name-only",
+                "--get-regexp",
+                r"^remote\.origin\.",
+            ]
+            .iter()
+            .map(OsStr::new)
+            .collect();
+            return Err(match self.maybe(&args)? {
+                Some(_) => NotAvailable::NoOriginHead,
+                None => NotAvailable::NoOrigin,
+            });
+        };
+        self.tracking(parse::os_of(parse::one_line(&target)), head, shallow)
+    }
+
+    fn diff(&self, args: &[&str], max: usize) -> Result<(Vec<RawEntry>, FileSet), GitError> {
+        let out = self.ok(args)?;
+        let entries = parse::raw_diff(&out).map_err(|e| {
+            let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            unexpected(&os, e.as_bytes())
+        })?;
+        let set = parse::diff_set(&entries, max);
+        Ok((entries, set))
+    }
+
+    fn staged(&self, head_oid: Option<&str>, head: &Fact<Head>, max: usize) -> Fact<FileSet> {
+        if let Some(oid) = head_oid {
+            let args = [
+                "diff-index",
+                "--cached",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+                "--relative",
+                oid,
+            ];
+            return Ok(self.diff(&args, max)?.1);
+        }
+        match head {
+            // No commit: everything in the index is staged. ls-files lists
+            // the folder it runs in, relative to it.
+            Ok(Head::Unborn { .. }) => {
+                let args = ["ls-files", "-z", "--stage"];
+                let out = self.ok(&args)?;
+                let items = parse::staged_index(&out).map_err(|e| {
+                    let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+                    unexpected(&os, e.as_bytes())
+                })?;
+                let mut c = Collect::new(max);
+                for (mode, path) in items {
+                    if mode != parse::GITLINK {
+                        c.file(&path);
+                    }
+                }
+                Ok(c.finish())
+            }
+            Ok(_) => Err(unexpected(&[OsStr::new("rev-parse")], b"HEAD has no commit").into()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    fn unstaged(&self, max: usize) -> Fact<FileSet> {
+        let args = [
+            "diff-files",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "--relative",
+        ];
+        let (entries, _) = self.diff(&args, usize::MAX)?;
+        // Entries whose work tree object git did not compute because only the
+        // stat data differs: hash the file and compare with the index.
+        let zero = |oid: &str| oid.bytes().all(|b| b == b'0');
+        let is_file = |m: u32| m == 0o100644 || m == 0o100755;
+        let unsure: Vec<&RawEntry> = entries
+            .iter()
+            .filter(|e| {
+                e.status == b'M'
+                    && e.old_mode == e.new_mode
+                    && is_file(e.new_mode)
+                    && zero(&e.new_oid)
+            })
+            .collect();
+        let mut same: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+        for batch in unsure.chunks(256) {
+            let paths: Vec<OsString> = batch.iter().map(|e| parse::os_of(&e.path)).collect();
+            let mut args: Vec<&OsStr> = vec![OsStr::new("hash-object"), OsStr::new("--")];
+            args.extend(paths.iter().map(OsString::as_os_str));
+            let out = self.ok_os(&args)?;
+            let oids: Vec<&[u8]> = out
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .collect();
+            if oids.len() != batch.len() {
+                return Err(unexpected(&args, &out).into());
+            }
+            for (e, oid) in batch.iter().zip(oids) {
+                if oid == e.old_oid.as_bytes() {
+                    same.insert(&e.path);
+                }
+            }
+        }
+        let kept: Vec<RawEntry> = entries
+            .iter()
+            .filter(|e| !same.contains(e.path.as_slice()))
+            .cloned()
+            .collect();
+        Ok(parse::diff_set(&kept, max))
+    }
+
+    fn untracked(&self, max: usize) -> Fact<FileSet> {
+        let out = self.ok(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let mut c = Collect::new(max);
+        for p in parse::nul_items(&out) {
+            // "dir/": a nested repository, which ls-files does not enter.
+            if !p.ends_with(b"/") {
+                c.file(&p);
+            }
+        }
+        Ok(c.finish())
+    }
+
+    fn history_set(
+        &self,
+        against: &Fact<Tracking>,
+        head_oid: Option<&str>,
+        max: usize,
+    ) -> Fact<FileSet> {
+        let t = against.as_ref().map_err(Clone::clone)?;
+        let base = t.merge_base.as_ref().map_err(Clone::clone)?;
+        let Some(head) = head_oid else {
+            return Err(NotAvailable::UnbornHead);
+        };
+        let args = [
+            "diff-tree",
+            "-r",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "--relative",
+            base,
+            head,
+        ];
+        Ok(self.diff(&args, max)?.1)
+    }
+}
+
+/// The superproject folder when git_dir lies in `<super>/.git/modules/...`.
+fn superproject_of(git_dir: &Path) -> Option<PathBuf> {
+    let comps: Vec<Component> = git_dir.components().collect();
+    let i = comps
+        .windows(2)
+        .position(|w| w[0].as_os_str() == ".git" && w[1].as_os_str() == "modules")?;
+    Some(comps[..i].iter().collect())
+}
