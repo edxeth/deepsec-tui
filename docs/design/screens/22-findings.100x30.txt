@@ -1,0 +1,30 @@
+ deepsec-tui › Findings                                                           project web-store
+┏━ Findings in web-store ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ 8 of 12 shown   Severity: any   Check result: open (4 resolved hidden)                           ┃
+┃   Sev    Check Title                                                                             ┃
+┃›  ◆ CRIT ✗ TP  Order search builds SQL from request parameters                                   ┃
+┃   ▲ HIGH ✗ TP  Refresh tokens never expire after password change                                 ┃
+┃   ▲ HIGH · NC  Avatar upload accepts SVG with scripts                                            ┃
+┃   ■ MED  ? UNC Proxy forwards the Host header from the client                                    ┃
+┃   ■ MED  ✗ TP  Postal code check runs a catastrophic regular expression                          ┃
+┃   ■ MED  · NC  Admin export lacks a role check                                                   ┃
+┃   ● HBUG · NC  Retry loop drops the last failed job                                              ┃
+┃   ○ BUG  · NC  Date parser ignores time zone suffix                                              ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ src/api/checkout/handler.ts
+ ? help   ↑↓ move   enter open   f filters   esc back   / filter   e files in error   x remove

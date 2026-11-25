@@ -1,0 +1,24 @@
+ deepsec-tui › process › Model › Thinking › Settings          project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high                ┃
+┃                                                                              ┃
+┃   Files to investigate           All waiting files  (default)                ┃
+┃ ● Most files to investigate      50                                          ┃
+┃ ● Batches in parallel            4                                           ┃
+┃ ● Only paths starting with       src/api/                                    ┃
+┃                                                                              ┃
+┃   ▸ Advanced   14 more settings, 0 changed                                   ┃
+┃                                                                              ┃
+┃›  [ Review and run ]                                                         ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃ ──────────────────────────────────────────────────────────────────────────── ┃
+┃ Shows the full command and what it costs. Nothing runs before you confirm    ┃
+┃ there.                                                                       ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets

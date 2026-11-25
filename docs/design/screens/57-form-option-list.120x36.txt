@@ -1,0 +1,36 @@
+ deepsec-tui › export › Settings                                             ~/code/shop/.deepsec  ·  project web-store
+┏━ Settings for export ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Command line ─────────────────────────┐
+┃ Project web-store                                                          ┃│ deepsec export --min-severity MEDIUM   │
+┃                                                                            ┃│                                        │
+┃   Format                                                                   ┃│ 1 changed setting:                     │
+┃     (•) One JSON file  (default)                                           ┃│ ● Lowest severity                      │
+┃     ( ) A folder of markdown files                                         ┃│                                        │
+┃   Save to                        show in the run log  (default)            ┃│                                        │
+┃   Projects                       all projects  (default)                   ┃│                                        │
+┃›● Lowest severity                ‹ Medium and up ›                         ┃│                                        │
+┃   Include resolved findings      ┏━ Lowest severity ━━━━━━━┓               ┃│                                        │
+┃   Only confirmed true positives  ┃   ( ) any severity      ┃               ┃│                                        │
+┃                                  ┃   ( ) Low               ┃               ┃│                                        │
+┃   ▸ Advanced   8 more settings, 0┃   ( ) Bug and up        ┃               ┃│                                        │
+┃                                  ┃   ( ) High bug and up   ┃               ┃│                                        │
+┃   [ Review and run ]             ┃›  (•) Medium and up     ┃               ┃│                                        │
+┃                                  ┃   ( ) High and up       ┃               ┃│                                        │
+┃                                  ┃   ( ) Critical and up   ┃               ┃│                                        │
+┃                                  ┗━━━━━━━━━━━━━━━━━━━━━━━━━┛               ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃ ────────────────────────────────────────────────────────────────────────── ┃│                                        │
+┃ Leaves out findings below this severity.                                   ┃│                                        │
+┃ Flag --min-severity    Default any severity                                ┃│                                        │
+┃                                                                            ┃│                                        │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ ←→ or space changes it · enter lists the options
+ ↑↓ move   enter pick   esc back

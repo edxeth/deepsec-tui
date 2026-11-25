@@ -1,0 +1,24 @@
+ deepsec-tui › export › Review                                project web-store
+┏━ Review: export ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                 ┃
+┃ deepsec export --out findings.json --min-severity MEDIUM                     ┃
+┃                                                                              ┃
+┃ ✓ Free: no AI is used.                                                       ┃
+┃ ── Details ───────────────────────────────────────────────────────────────── ┃
+┃ Command     export — Save findings as JSON or markdown files                 ┃
+┃ Project     web-store  (~/code/shop)                                         ┃
+┃ Settings    Save to                         findings.json                    ┃
+┃             Lowest severity                 Medium and up                    ┃
+┃             Everything else uses the deepsec default.                        ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃ [ Back to settings ]   [ Run export ]                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter starts the run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit

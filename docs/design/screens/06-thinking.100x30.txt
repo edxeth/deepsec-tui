@@ -1,0 +1,30 @@
+ deepsec-tui › process › Model › Thinking                                         project web-store
+┏━ Thinking level ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Model northwind/nw-sage-3. Deeper thinking finds subtler problems but takes longer and costs     ┃
+┃ more.                                                                                            ┃
+┃                                                                                                  ┃
+┃   deepsec default (xhigh)     No flag sent. xhigh is the deepest level: slowest, costs most.     ┃
+┃   minimal                     Least reasoning. Fastest and cheapest.                             ┃
+┃   low                         Light reasoning. Fast and cheap.                                   ┃
+┃›  medium  (your Pi default)   Balanced speed, cost and depth.                                    ┃
+┃   high                        Deep reasoning. Slower, costs more.                                ┃
+┃   xhigh                       Deepest, written into the command.                                 ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ The level is sent as the thinking level of the AI agent.
+ ? help   ↑↓ move   enter choose   esc back   q quit

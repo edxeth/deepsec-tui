@@ -1,0 +1,30 @@
+ deepsec-tui › process › Review                                                   project web-store
+┏━ Review: process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                                     ┃
+┃ deepsec process --project-id web-store --agent pi --model                                        ┃
+┃   northwind/nw-sage-3-long-context-preview-2026-09-14 --thinking-level high --diff origin/main   ┃
+┃   --limit 50 --concurrency 4 --filter src/api/ --batch-size 8 --max-turns 80 --only-slugs        ┃
+┃   xss,sql-injection,ssrf --comment-out pr-comment.md                                             ┃
+┃                                                                                                  ┃
+┃ $ This run uses AI and costs money on your northwind account.                                    ┃
+┃   deepsec has no spending cap for process. Most files to investigate (50) limits the work.       ┃
+┃   Your last process run here cost $11.06 (52 of 52 batches).                                     ┃
+┃ ── Details ───────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Command     process — Investigate candidates with AI                                             ┃
+┃ Project     web-store  (~/code/shop)                                                             ┃
+┃ Model       northwind/nw-sage-3-long-context-preview-2026-09-14                                  ┃
+┃ Thinking    high                                                                                 ┃
+┃ Settings    Files to investigate            Files changed since a git ref: origin/main           ┃
+┃             Most files to investigate       50                                                   ┃
+┃             Batches in parallel             4                                                    ┃
+┃             Only paths starting with        src/api/                                             ┃
+┃             Files per batch                 8                                                    ┃
+┃             Most agent turns per batch      80                                                   ┃
+┃             Only these vulnerability types  xss,sql-injection,ssrf                               ┃
+┃             Write PR comment to             pr-comment.md                                        ┃
+┃             Everything else uses the deepsec default.                                            ┃
+┃                                                                                                  ┃
+┃ [ Back to settings ]   [ Run process · costs money ]                                             ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter goes back to the settings. Nothing has run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit

@@ -1,0 +1,36 @@
+ deepsec-tui › process › Settings › Presets                                  ~/code/shop/.deepsec  ·  project web-store
+┏━ Presets for process ━━━━━━━━━━━━━━━━━━━━━━━━━━ 2 saved ━┓┌─ What it sets ───────────────────────────────────────────┐
+┃   + Save the current settings as a preset                ┃│ Model                           northwind/nw-sage-3      │
+┃›  Last used settings                        Nov 24 13:15 ┃│ Thinking level                  high                     │
+┃   quick-diff-main                                 Nov 20 ┃│ Most files to investigate       50                       │
+┃   nightly-full                                    Nov 18 ┃│ Batches in parallel             4                        │
+┃                                                          ┃│ Only paths starting with        src/api/                 │
+┃                                                          ┃│ Everything else: deepsec default.                        │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────────────────┘
+ Your settings from the last process run. Saved for you after every launch.
+ ? help   ↑↓ move   enter open   x remove   esc back   q quit

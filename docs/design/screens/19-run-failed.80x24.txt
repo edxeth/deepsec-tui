@@ -1,0 +1,24 @@
+ deepsec-tui › process › Run                                  project web-store
+┌─ process · web-store ───────────────────────────────────────────── ✗ failed ─┐
+│ ✗ Failed: deepsec exited with code 1. 1 batch failed; its files are retried  │
+│ on the next run. r runs again.                                               │
+│ Batches   ████████████████████  39 of 40 done · 1 failed                     │
+│ Findings  ◆ CRIT 1  ▲ HIGH 3  ■ MED 5  ● HBUG 0  ○ BUG 2  ▼ LOW 0            │
+│ Cost      $9.12   Time 25m 01s                                               │
+│ Model     northwind/nw-sage-3 · high                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃         Turn 2 (14s, 3 tool calls)                                           ┃
+┃ ✓   Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)   ┃
+┃     tool: read: src/lib/http/proxy-forward.ts                                ┃
+┃         Turn 3 (22s, 6 tool calls)                                           ┃
+┃                                                                              ┃
+┃     Processing complete: 195 analyses, 11 findings, 1 batch(es) failed       ┃
+┃ ✗ 1 batch(es) errored — exiting 1 (agent failure, not a clean review).       ┃
+┃   Files in those batches were marked status=error and will be retried on the ┃
+┃   next run.                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ✗ Last error: Batch 15/40 failed: Agent output did not include any of the 5
+ target file(s). First 400 chars: I could not open
+ src/api/search/facets/build-elastic-query-from-filters.ts because the path wa…
+ ? help   r review and run   ↑↓ scroll log   G newest   esc back   q quit

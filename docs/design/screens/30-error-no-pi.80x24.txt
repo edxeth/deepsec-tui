@@ -1,0 +1,24 @@
+ deepsec-tui › Start
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   ✗ No Pi config found                                                       │
+│                                                                              │
+│   deepsec-tui reads providers and models from Pi. There is no Pi config at   │
+│   ~/.pi/agent.                                                               │
+│                                                                              │
+│   How to fix it                                                              │
+│   · Run pi once; it creates the config.                                      │
+│   · Or start deepsec-tui with --agent-dir <folder> if your Pi config is      │
+│     somewhere else.                                                          │
+│   · Commands that need no model (scan, report, export, status, metrics,      │
+│     findings) work without it: enter continues.                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+ ? help   enter continue   r check again   q quit

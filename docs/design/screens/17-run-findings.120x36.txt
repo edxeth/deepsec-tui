@@ -1,0 +1,36 @@
+ deepsec-tui › process › Run                                                 ~/code/shop/.deepsec  ·  project web-store
+┌─ process · web-store ────────────────────────────────────────────────────────────────────── ! done, 11 new findings ─┐
+│ ! Done. 11 new findings. enter opens them.                                                                           │
+│ Batches   ████████████████████████████████████████  40 of 40 done                                                    │
+│ Findings  ◆ CRIT 1    ▲ HIGH 3    ■ MED 5    ● HBUG 0    ○ BUG 2    ▼ LOW 0                                          │
+│ Cost      $11.72   Time 27m 02s   Model northwind/nw-sage-3 · high                                                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃     > Investigating 5 file(s) with Pi (nw-sage-3)                                                                    ┃
+┃     tool: read: src/api/checkout/handler.ts                                                                          ┃
+┃         Turn 4 (38s, 9 tool calls)                                                                                   ┃
+┃     tool: grep: db.raw                                                                                               ┃
+┃ ✓       Investigation complete (212s, 11 turns, 31 tool calls $0.41)                                                 ┃
+┃ ✓   Batch 12/40 complete: 5 analyses, 2 findings (3 in flight, 13/40 done)                                           ┃
+┃                                                                                                                      ┃
+┃   Batch 15/40: Processing batch 15/40 (5 files, 3 in flight)                                                         ┃
+┃ ✗   Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400 chars: I could not open  ┃
+┃     src/api/search/facets/build-elastic-query-from-filters.ts because the path was outside the root I was given (3   ┃
+┃     in flight, 13/40 done)                                                                                           ┃
+┃                                                                                                                      ┃
+┃   Batch 16/40: Processing batch 16/40 (5 files, 3 in flight)                                                         ┃
+┃     > Investigating 5 file(s) with Pi (nw-sage-3)                                                                    ┃
+┃     tool: read: src/auth/session/refresh-token.ts                                                                    ┃
+┃         Turn 2 (14s, 3 tool calls)                                                                                   ┃
+┃ ✓   Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)                                           ┃
+┃     tool: read: src/lib/http/proxy-forward.ts                                                                        ┃
+┃         Turn 3 (22s, 6 tool calls)                                                                                   ┃
+┃                                                                                                                      ┃
+┃     Processing complete: 200 analyses, 11 findings                                                                   ┃
+┃                                                                                                                      ┃
+┃   Processing complete. Run: 20261124131502-a1b2c3d4e5f60718                                                          ┃
+┃     Analyses: 200                                                                                                    ┃
+┃     Findings: 11                                                                                                     ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Run 20261124131502-a1b2c3d4e5f60718
+ ? help   enter open findings   ↑↓ scroll log   G newest   esc back   q quit

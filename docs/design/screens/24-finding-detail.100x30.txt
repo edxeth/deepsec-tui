@@ -1,0 +1,30 @@
+ deepsec-tui › Findings › Finding                                                 project web-store
+┏━ Finding ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Order search builds SQL from request parameters                                                  ┃
+┃                                                                                                  ┃
+┃ Severity   ◆ Critical                                                                            ┃
+┃ Check      ✗ true positive                                                                       ┃
+┃            The parameter reaches db.raw() unchanged; no middleware escapes it.                   ┃
+┃ File       src/api/checkout/handler.ts  lines 41–58                                              ┃
+┃ Type       sql-injection, confidence high                                                        ┃
+┃ Owners     team-payments · Priya Nair (last committer)                                           ┃
+┃ Found in   run 20261124131502-a1b2c3d4e5f60718                                                   ┃
+┃ Checked in run 20261124160233-9f8e7d6c5b4a3921                                                   ┃
+┃                                                                                                  ┃
+┃ What is wrong                                                                                    ┃
+┃ The q and sort parameters of GET /api/orders/search are joined into a raw SQL string. An         ┃
+┃ attacker can read or change any table the service account can reach.                             ┃
+┃                                                                                                  ┃
+┃ How to fix it                                                                                    ┃
+┃ Use the query builder with bound parameters, and allow-list the sort column.                     ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Finding 1 of 12
+ ? help   ↑↓ scroll   esc back   q quit

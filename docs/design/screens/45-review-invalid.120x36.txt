@@ -1,0 +1,36 @@
+ deepsec-tui › process › Review                                              ~/code/shop/.deepsec  ·  project web-store
+┏━ Review: process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                                                         ┃
+┃ deepsec process --project-id web-store --agent pi --model northwind/nw-sage-3 --thinking-level high --limit ten      ┃
+┃   --concurrency 4 --run-id 20261124131502-a1b2c3d4e5f60718                                                           ┃
+┃                                                                                                                      ┃
+┃ ✗ Fix 1 setting first: Most files to investigate.                                                                    ┃
+┃ ── Details ───────────────────────────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Command     process — Investigate candidates with AI                                                                 ┃
+┃ Project     web-store  (~/code/shop)                                                                                 ┃
+┃ Model       northwind/nw-sage-3                                                                                      ┃
+┃ Thinking    high                                                                                                     ┃
+┃ Resumes     run 20261124131502-a1b2c3d4e5f60718                                                                      ┃
+┃ Settings    Most files to investigate       ten                                                                      ┃
+┃             Batches in parallel             4                                                                        ┃
+┃             Resume run with id              20261124131502-a1b2c3d4e5f60718                                          ┃
+┃             Everything else uses the deepsec default.                                                                ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃ [ Back to settings ]   [ Run process · costs money ]  fix the settings first                                         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter goes back to the settings. Nothing has run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit

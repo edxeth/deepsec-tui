@@ -1,0 +1,30 @@
+ deepsec-tui › scan › Run                                                         project web-store
+┌─ scan · web-store ────────────────────────────────────────────────────────────────────── ✓ done ─┐
+│ ✓ Done. 188 candidate spots in 97 files.                                                         │
+│ Time      1m 23s                                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃ $ deepsec scan --project-id web-store                                                            ┃
+┃   Scanning project web-store (412 files)                                                         ┃
+┃     rules: 64 loaded                                                                             ┃
+┃ ✓ Scan complete: 188 candidate spots in 97 files                                                 ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Run 20261124131502-a1b2c3d4e5f60718
+ ? help   ↑↓ scroll log   G newest   esc back   q quit

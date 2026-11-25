@@ -1,0 +1,30 @@
+ deepsec-tui › Start
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│             ✗ No deepsec workspace here                                                          │
+│                                                                                                  │
+│             deepsec-tui looked for deepsec.config.ts in ~/code/shop and in every                 │
+│             folder above it, and found none.                                                     │
+│                                                                                                  │
+│             How to fix it                                                                        │
+│             · Start deepsec-tui inside a folder that has a .deepsec workspace, or                │
+│               one of its parents.                                                                │
+│             · Or set one up here with init (uses AI, costs money): enter opens the               │
+│               review of init.                                                                    │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ ? help   enter continue   q quit

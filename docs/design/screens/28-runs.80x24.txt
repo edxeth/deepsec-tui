@@ -1,0 +1,24 @@
+ deepsec-tui › Past runs                                      project web-store
+┏━ Past runs of web-store ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 6 runs ━┓
+┃   Started       Command     State            Outcome     Cost                ┃
+┃   Nov 24 16:02  revalidate  ✓ done         9 checked    $1.12                ┃
+┃›  Nov 24 13:15  process     ◇ unfinished      11 new    $4.82                ┃
+┃   Nov 23 10:11  scan        ✓ done         188 spots     free                ┃
+┃   Nov 21 09:40  process     ✗ failed           4 new    $6.30                ┃
+┃   Nov 20 18:30  revalidate  ▶ running      2 checked    $0.40                ┃
+┃   Nov 18 12:00  process     ✓ done             8 new   $11.06                ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ run 20261124131502-a1b2c3d4e5f60718  ·  northwind/nw-sage-3 · high
+ ? help   ↑↓ move   r resume   / filter   esc back   q quit

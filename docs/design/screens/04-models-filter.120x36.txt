@@ -1,0 +1,36 @@
+ deepsec-tui › process › Model                                               ~/code/shop/.deepsec  ·  project web-store
+┏━ Models from your Pi config ━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3 of 10 match ━┓┌─ Selected model ───────────────────────────┐
+┃ northwind                                                              ┃│ northwind/nw-sage-3-long-context-preview-2 │
+┃   nw-sage-3                  Sage 3                        thinking    ┃│ 026-09-14                                  │
+┃   nw-sage-3-mini             Sage 3 Mini                   thinking    ┃│                                            │
+┃›  nw-sage-3-…view-2026-09-14 Sage 3 Long Context Preview   thinking    ┃│ Name      Sage 3 Long Context Preview      │
+┃                                                                        ┃│ Provider  northwind (Pi built-in)          │
+┃                                                                        ┃│ Thinking  low, medium, high, xhigh         │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│ Runs process with this model through Pi.   │
+┃                                                                        ┃│ The cost goes to the northwind account in  │
+┃                                                                        ┃│ your Pi config.                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┃                                                                        ┃│                                            │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────────┘
+ / sage    3 of 10 models match   enter keeps · esc clears
+ ? help   ↑↓ move   enter choose   / filter   esc back   q quit

@@ -1,0 +1,24 @@
+ deepsec-tui › Projects                                       project web-store
+┏━ Projects in ~/code/shop/.deepsec ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0 projects ━┓
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                     No projects in ~/code/shop/.deepsec.                     ┃
+┃                    Run init-project from Home to add one.                    ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+ ? help   ↑↓ move   enter pick   esc back   / filter   q quit

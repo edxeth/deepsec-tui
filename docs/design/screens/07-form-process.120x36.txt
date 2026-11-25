@@ -1,0 +1,36 @@
+ deepsec-tui › process › Model › Thinking › Settings                         ~/code/shop/.deepsec  ·  project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Command line ─────────────────────────┐
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high              ┃│ deepsec process --project-id web-store │
+┃                                                                            ┃│   --agent pi --model                   │
+┃   Files to investigate                                                     ┃│   northwind/nw-sage-3 --thinking-level │
+┃     (•) All files waiting for investigation  (default)                     ┃│   high --limit 50 --concurrency 4      │
+┃     ( ) Files changed since a git ref                                      ┃│   --filter src/api/                    │
+┃     ( ) Staged changes (git index)                                         ┃│                                        │
+┃     ( ) Uncommitted and untracked files                                    ┃│ 3 changed settings:                    │
+┃     ( ) Only these files                                                   ┃│ ● Most files to investigate            │
+┃     ( ) Files listed in a text file                                        ┃│ ● Batches in parallel                  │
+┃›● Most files to investigate      50                                        ┃│ ● Only paths starting with             │
+┃ ● Batches in parallel            4                                         ┃│                                        │
+┃ ● Only paths starting with       src/api/                                  ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   ▸ Advanced   14 more settings, 0 changed                                 ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   [ Review and run ]                                                       ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃ ────────────────────────────────────────────────────────────────────────── ┃│                                        │
+┃ Stops after this many files. A lower number makes a cheaper run.           ┃│                                        │
+┃ Flag --limit    Default all files                                          ┃│                                        │
+┃                                                                            ┃│                                        │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ enter, then type
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default   q quit

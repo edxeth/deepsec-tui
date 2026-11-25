@@ -1,0 +1,36 @@
+ deepsec-tui › Home                                                          ~/code/shop/.deepsec  ·  project web-store
+┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Workspace ──────────────────────────────────┐
+┃ Set up                                                               ┃│ Workspace folder  ~/code/shop/.deepsec       │
+┃   init         Create a workspace, run the first audit $ costs money ┃│ Project           web-store                  │
+┃   setup        Continue an interrupted init            $ costs money ┃│ Code folder       ~/code/shop                │
+┃   init-project Add another project to this workspace   free          ┃│ Last run          process, Nov 24 13:15,     │
+┃                                                                      ┃│                   unfinished                 │
+┃ Find                                                                 ┃│ Projects          4 here; p picks another    │
+┃   scan         Find candidate spots with pattern rules free          ┃│ ! Last process run is unfinished (14 of 40   │
+┃›  process      Investigate candidates with AI          $ costs money ┃│ batches). Past runs, then r, resumes it.     │
+┃                                                                      ┃└──────────────────────────────────────────────┘
+┃ Check                                                                ┃┌─ process ────────────────────────────────────┐
+┃   revalidate   Re-check findings for false positives   $ costs money ┃│ An AI agent reads each candidate file and    │
+┃   triage       Sort findings into P0, P1 and P2        $ costs money ┃│ writes findings with a severity, a           │
+┃                                                                      ┃│ description and a fix.                       │
+┃ Share                                                                ┃│                                              │
+┃   enrich       Add git history and owners, then push   free          ┃│ Cost      $ Uses AI and costs money on your  │
+┃                                                                      ┃│           provider account.                  │
+┃ Read results                                                         ┃│ Runs      Inside deepsec-tui with a live     │
+┃   findings     Browse findings in this project                       ┃│           view.                              │
+┃   past runs    See past runs, resume unfinished ones                 ┃│ Needs     A model and a thinking level.      │
+┃   report       Write a markdown and JSON report        free          ┃│ Command   deepsec process                    │
+┃   export       Save findings as JSON or markdown files free          ┃│                                              │
+┃   status       Show file and finding counts            free          ┃│                                              │
+┃   metrics      Totals and cost across all projects     free          ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────┘
+
+ ? help   ↑↓ move   enter open   p project   q quit

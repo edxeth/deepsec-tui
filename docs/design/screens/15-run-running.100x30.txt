@@ -1,0 +1,30 @@
+ deepsec-tui › process › Run                                                      project web-store
+┌─ process · web-store ──────────────────────────────────────────────────────────────── ▶ running ─┐
+│ ▶ Running. esc or ctrl+c stops it; finished batches are kept.                                    │
+│ Batches   ███████░░░░░░░░░░░░░  14 of 40 done · 3 running · 1 failed                             │
+│ Findings  ◆ CRIT 1  ▲ HIGH 3  ■ MED 5  ● HBUG 0  ○ BUG 2  ▼ LOW 0                                │
+│ Cost      $4.82 so far   Time 12m 04s                                                            │
+│ Model     northwind/nw-sage-3 · high                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃     tool: read: src/api/checkout/handler.ts                                                      ┃
+┃         Turn 4 (38s, 9 tool calls)                                                               ┃
+┃     tool: grep: db.raw                                                                           ┃
+┃ ✓       Investigation complete (212s, 11 turns, 31 tool calls $0.41)                             ┃
+┃ ✓   Batch 12/40 complete: 5 analyses, 2 findings (3 in flight, 13/40 done)                       ┃
+┃                                                                                                  ┃
+┃   Batch 15/40: Processing batch 15/40 (5 files, 3 in flight)                                     ┃
+┃ ✗   Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400      ┃
+┃     chars: I could not open src/api/search/facets/build-elastic-query-from-filters.ts because    ┃
+┃     the path was outside the root I was given (3 in flight, 13/40 done)                          ┃
+┃                                                                                                  ┃
+┃   Batch 16/40: Processing batch 16/40 (5 files, 3 in flight)                                     ┃
+┃     > Investigating 5 file(s) with Pi (nw-sage-3)                                                ┃
+┃     tool: read: src/auth/session/refresh-token.ts                                                ┃
+┃         Turn 2 (14s, 3 tool calls)                                                               ┃
+┃ ✓   Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)                       ┃
+┃     tool: read: src/lib/http/proxy-forward.ts                                                    ┃
+┃         Turn 3 (22s, 6 tool calls)                                                               ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ The run keeps going while you scroll. Cost is read from the run records.
+ ? help   esc stop run…   ↑↓ scroll log   G newest   q quit

@@ -1,0 +1,632 @@
+//! Run state without drawing: the bounded log, the facts read from the
+//! output lines and from disk, how a run ended, and the sentences the
+//! summary shows (DESIGN.md §8.7, §8.11, §9 "Run end states").
+
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use crate::deepsec::CommandId;
+use crate::run::disk::{DiskEvent, DiskProgress, RunRecordStats};
+use crate::run::{CopyEnd, ExitOutcome, Progress, RunEvent, RunStats};
+use crate::ui::clean::{CleanText, clean_line};
+use crate::workspace::Severity;
+
+/// The log keeps this many lines (DESIGN.md §8.7: the last 5,000).
+pub const LOG_LINES: usize = 5000;
+
+/// No output for this long while running shows the quiet sentence.
+pub const QUIET_AFTER: Duration = Duration::from_secs(60);
+
+/// The mark in column 0 of a log line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gutter {
+    None,
+    /// The command line, first log line.
+    Cmd,
+    Ok,
+    Err,
+    Warn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub gutter: Gutter,
+    pub text: CleanText,
+    /// Agent "Turn" and thinking lines are decoration (DIM).
+    pub dim: bool,
+}
+
+impl LogLine {
+    /// A line of deepsec output, already stripped of ANSI codes by the run
+    /// engine. deepsec's own leading status glyph moves to the gutter, then
+    /// the text is cleaned (DESIGN.md §6 Clean text).
+    pub fn from_output(text: &str, ascii: bool) -> LogLine {
+        let (gutter, rest) = take_status_glyph(text);
+        let text = clean_line(&rest, ascii);
+        let t = text.trim_start();
+        let dim = t.starts_with("Turn ") || t.to_ascii_lowercase().starts_with("thinking");
+        LogLine { gutter, text, dim }
+    }
+
+    pub fn command(command_line: &str, ascii: bool) -> LogLine {
+        LogLine {
+            gutter: Gutter::Cmd,
+            text: clean_line(command_line, ascii),
+            dim: false,
+        }
+    }
+}
+
+/// deepsec's leading status glyphs (✔ ✘ ✖ ⚠ ℹ) become the gutter mark.
+fn take_status_glyph(text: &str) -> (Gutter, String) {
+    let trimmed = text.trim_start();
+    let indent = &text[..text.len() - trimmed.len()];
+    let mut chars = trimmed.chars();
+    let gutter = match chars.next() {
+        Some('✔') => Gutter::Ok,
+        Some('✘' | '✖') => Gutter::Err,
+        Some('⚠') => Gutter::Warn,
+        Some('ℹ') => Gutter::None,
+        _ => {
+            let g = if trimmed.starts_with("Scan complete") {
+                Gutter::Ok
+            } else if trimmed.starts_with("error:") || trimmed.starts_with("Error:") {
+                Gutter::Err
+            } else {
+                Gutter::None
+            };
+            return (g, text.to_string());
+        }
+    };
+    let rest = chars.as_str().trim_start_matches('\u{FE0F}');
+    let rest = rest.strip_prefix(' ').unwrap_or(rest);
+    (gutter, format!("{indent}{rest}"))
+}
+
+/// A ring of the newest LOG_LINES lines. Lines are numbered from the start
+/// of the run (seq), so a scroll position survives dropped lines.
+#[derive(Debug)]
+pub struct Log {
+    lines: VecDeque<LogLine>,
+    dropped: u64,
+    cap: usize,
+}
+
+impl Log {
+    pub fn new(cap: usize) -> Log {
+        Log {
+            lines: VecDeque::new(),
+            dropped: 0,
+            cap: cap.max(1),
+        }
+    }
+
+    pub fn push(&mut self, line: LogLine) {
+        if self.lines.len() == self.cap {
+            self.lines.pop_front();
+            self.dropped += 1;
+        }
+        self.lines.push_back(line);
+    }
+
+    pub fn first_seq(&self) -> u64 {
+        self.dropped
+    }
+
+    /// One past the newest line.
+    pub fn end_seq(&self) -> u64 {
+        self.dropped + self.lines.len() as u64
+    }
+
+    pub fn get(&self, seq: u64) -> Option<&LogLine> {
+        let i = seq.checked_sub(self.dropped)?;
+        self.lines.get(usize::try_from(i).ok()?)
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut LogLine> {
+        self.lines.back_mut()
+    }
+}
+
+/// What the output and the disk records told so far.
+#[derive(Debug)]
+pub struct Facts {
+    pub stats: RunStats,
+    /// Batches in flight, from the latest batch line.
+    pub in_flight: Option<u32>,
+    pub quota: Option<String>,
+    pub direct_findings: Option<u32>,
+    pub batches_errored: Option<u32>,
+    pub nothing: Option<String>,
+    /// revalidate totals: revalidated, requested, TP, FP, fixed, uncertain, duplicates.
+    pub revalidate: Option<[u32; 7]>,
+    /// The newest line marked as an error, cleaned.
+    pub last_error: Option<CleanText>,
+    /// scan: (files with candidates, total matches).
+    pub scan: Option<(u64, u64)>,
+    pub disk: Option<DiskProgress>,
+    pub disk_run_id: Option<String>,
+    pub run_record: Option<RunRecordStats>,
+    /// How the copy of deepsec's stdout to the app's stdout stopped early
+    /// (review F5); None when there was no copy or it completed.
+    pub copy: Option<CopyEnd>,
+}
+
+impl Facts {
+    pub fn new(started: Instant) -> Facts {
+        Facts {
+            stats: RunStats::new(started),
+            in_flight: None,
+            quota: None,
+            direct_findings: None,
+            batches_errored: None,
+            nothing: None,
+            revalidate: None,
+            last_error: None,
+            scan: None,
+            disk: None,
+            disk_run_id: None,
+            run_record: None,
+            copy: None,
+        }
+    }
+
+    pub fn apply(&mut self, ev: &RunEvent, now: Instant, ascii: bool) {
+        self.stats.apply(ev, now);
+        match ev {
+            RunEvent::Line(l) => {
+                if let Some(s) = scan_summary(&l.text) {
+                    self.scan = Some(s);
+                }
+            }
+            RunEvent::Progress(p) => self.apply_progress(p, ascii),
+            RunEvent::CopyEnded(c) => self.copy = Some(c.clone()),
+            RunEvent::Exit(_) => {}
+        }
+    }
+
+    fn apply_progress(&mut self, p: &Progress, ascii: bool) {
+        match p {
+            Progress::BatchStarted { in_flight, .. }
+            | Progress::BatchFinished { in_flight, .. } => self.in_flight = Some(*in_flight),
+            Progress::BatchFailed {
+                in_flight: Some(n), ..
+            } => self.in_flight = Some(*n),
+            Progress::QuotaExhausted { source } => {
+                self.quota = Some(clean_line(source, ascii).into_string());
+            }
+            Progress::DirectResult { new_findings } => self.direct_findings = Some(*new_findings),
+            Progress::BatchesErrored { count } => self.batches_errored = Some(*count),
+            Progress::NothingToDo { reason } => {
+                self.nothing = Some(clean_line(reason, ascii).into_string());
+            }
+            Progress::RevalidateTotals {
+                revalidated,
+                requested,
+                true_positives,
+                false_positives,
+                fixed,
+                uncertain,
+                duplicates,
+            } => {
+                self.revalidate = Some([
+                    *revalidated,
+                    *requested,
+                    *true_positives,
+                    *false_positives,
+                    *fixed,
+                    *uncertain,
+                    *duplicates,
+                ]);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply_disk(&mut self, ev: DiskEvent) {
+        match ev {
+            DiskEvent::RunFound { run_id, .. } => self.disk_run_id = Some(run_id),
+            DiskEvent::Progress(p) => self.disk = Some(p),
+            DiskEvent::Finding(_) => {}
+            DiskEvent::RunEnded { stats, .. } => self.run_record = Some(stats),
+        }
+    }
+
+    /// New findings of this run: the larger of the output count and the
+    /// file records (either can lag the other).
+    pub fn new_findings(&self) -> u32 {
+        let disk = self.disk.as_ref().map_or(0, DiskProgress::findings);
+        self.stats
+            .findings
+            .max(disk)
+            .max(self.direct_findings.unwrap_or(0))
+    }
+
+    /// Findings by severity, from the file records; None before the run
+    /// record was found.
+    pub fn by_severity(&self) -> Option<BTreeMap<u8, (Severity, u32)>> {
+        let disk = self.disk.as_ref()?;
+        let mut out: BTreeMap<u8, (Severity, u32)> = BTreeMap::new();
+        for (raw, n) in &disk.findings_by_severity {
+            let sev = Severity::parse(raw);
+            let e = out.entry(sev.rank()).or_insert((sev, 0));
+            e.1 += n;
+        }
+        Some(out)
+    }
+
+    pub fn cost(&self) -> Cost {
+        if let Some(d) = &self.disk {
+            if let Some(usd) = d.cost_usd {
+                return Cost::Known {
+                    usd,
+                    partial: d.entries_without_cost > 0,
+                };
+            }
+            if d.entries_without_cost > 0 {
+                return Cost::Unknown;
+            }
+        }
+        if let Some(usd) = self.stats.cost_usd {
+            return Cost::Known {
+                usd,
+                partial: false,
+            };
+        }
+        // A total of 0 in the run record is not proof of a free run.
+        match self.run_record.as_ref().and_then(|r| r.total_cost_usd) {
+            Some(usd) if usd > 0.0 => Cost::Known {
+                usd,
+                partial: false,
+            },
+            _ => Cost::Unknown,
+        }
+    }
+
+    /// The run id, for display and as the --run-id of a resume. An id read
+    /// from deepsec's output counts only when it is a valid run id (a file
+    /// name in runs/, workspace::is_valid_run_id); the disk watcher checks
+    /// its own.
+    pub fn run_id(&self) -> Option<&str> {
+        self.stats
+            .run_id
+            .as_deref()
+            .filter(|id| crate::workspace::is_valid_run_id(id))
+            .or(self.disk_run_id.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod run_id_tests {
+    use super::*;
+
+    // Process-control seam: a run id parsed from deepsec's output becomes the
+    // --run-id of a resume only when it is a valid run id.
+    #[test]
+    fn output_run_id_is_validated() {
+        let mut f = Facts::new(Instant::now());
+        f.stats.run_id = Some("../../outside".into());
+        assert_eq!(f.run_id(), None);
+        f.disk_run_id = Some("20261124131502-0123456789abcdef".into());
+        assert_eq!(f.run_id(), Some("20261124131502-0123456789abcdef"));
+        f.stats.run_id = Some("20261125000000-fedcba9876543210".into());
+        assert_eq!(f.run_id(), Some("20261125000000-fedcba9876543210"));
+    }
+}
+
+/// Cost of the run so far. Unknown is never drawn as $0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cost {
+    Unknown,
+    /// partial: some analyses reported no cost, so the real total is higher.
+    Known {
+        usd: f64,
+        partial: bool,
+    },
+}
+
+/// `Scan complete in Xs — F file(s) with candidates, M total matches`
+/// (cli.mjs 85368).
+pub fn scan_summary(text: &str) -> Option<(u64, u64)> {
+    let t = text.trim_start();
+    if !t.starts_with("Scan complete") {
+        return None;
+    }
+    let files = number_before(t, " file(s) with candidates")?;
+    let matches = number_before(t, " total matches")?;
+    Some((files, matches))
+}
+
+fn number_before(text: &str, suffix: &str) -> Option<u64> {
+    let head = &text[..text.find(suffix)?];
+    let digits: String = head
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    digits.parse().ok()
+}
+
+/// Who asked the child to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReq {
+    None,
+    /// The stop dialog: SIGINT to the group.
+    Graceful,
+    /// ctrl+c while stopping or in the dialog: SIGTERM, then SIGKILL.
+    Forced,
+}
+
+/// How a run ended (DESIGN.md §8.7 "Mapping from exit", §9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Done,
+    Nothing(String),
+    Findings(u32),
+    Stopped { forced: bool },
+    Credits(String),
+    NeedsInput,
+    Limit,
+    Failed { code: i32 },
+    Signal(i32),
+}
+
+/// command decides what exit 2 and 3 mean: needs input and limit reached
+/// for init and setup only (cli.mjs setupErrorExitCode), a failure for the
+/// rest (see crate::run::ExitMeaning for the exits of each command).
+pub fn classify(command: CommandId, exit: ExitOutcome, stop: StopReq, f: &Facts) -> End {
+    let setup_protocol = matches!(command, CommandId::Init | CommandId::Setup);
+    if stop != StopReq::None && !exit.success() {
+        return End::Stopped {
+            forced: stop == StopReq::Forced,
+        };
+    }
+    if let Some(src) = &f.quota {
+        return End::Credits(src.clone());
+    }
+    if let Some(sig) = exit.signal {
+        return End::Signal(sig);
+    }
+    match exit.code {
+        Some(0) => {
+            let n = f.new_findings();
+            if n > 0 {
+                End::Findings(n)
+            } else if let Some(r) = &f.nothing {
+                End::Nothing(r.clone())
+            } else {
+                End::Done
+            }
+        }
+        // Direct mode exits 1 on findings; "batch(es) errored" also exits 1.
+        Some(1) => match (f.batches_errored, f.direct_findings) {
+            (None, Some(n)) if n > 0 => End::Findings(n.max(f.new_findings())),
+            _ => End::Failed { code: 1 },
+        },
+        Some(2) if setup_protocol => End::NeedsInput,
+        Some(3) if setup_protocol => End::Limit,
+        // deepsec's shutdown handler after a SIGINT / SIGTERM nobody here sent.
+        Some(130) => End::Signal(libc::SIGINT),
+        Some(143) => End::Signal(libc::SIGTERM),
+        Some(code) => End::Failed { code },
+        None => End::Failed { code: 1 },
+    }
+}
+
+/// The log line for a copy of deepsec's stdout that stopped early.
+pub fn copy_line(end: &CopyEnd, ascii: bool) -> LogLine {
+    let (gutter, text) = match end {
+        CopyEnd::ReaderClosed => (
+            Gutter::Warn,
+            "The reader of stdout closed early; copying stopped there. deepsec runs on."
+                .to_string(),
+        ),
+        CopyEnd::Failed(e) => (
+            Gutter::Err,
+            format!("Could not copy deepsec's stdout to the app's stdout: {e}"),
+        ),
+        CopyEnd::Unfinished => (
+            Gutter::Err,
+            "The run ended while its stdout was still being copied; the copy may be incomplete."
+                .to_string(),
+        ),
+    };
+    LogLine {
+        gutter,
+        text: clean_line(&text, ascii),
+        dim: false,
+    }
+}
+
+/// The exit code of deepsec-tui after a run that exited with `code`: an
+/// incomplete copy of deepsec's stdout (review F5) turns a success into 74
+/// (EX_IOERR of sysexits.h); a failure keeps deepsec's own code.
+pub fn quit_code_after(code: i32, copy: Option<&CopyEnd>) -> i32 {
+    match copy {
+        Some(c) if c.incomplete() && code == 0 => EXIT_COPY_INCOMPLETE,
+        _ => code,
+    }
+}
+
+/// See quit_code_after.
+pub const EXIT_COPY_INCOMPLETE: i32 = 74;
+
+pub fn signal_name(sig: i32) -> String {
+    let name = match sig {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        _ => return format!("signal {sig}"),
+    };
+    name.to_string()
+}
+
+/// `12m 04s`.
+pub fn fmt_time(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}m {:02}s", s / 60, s % 60)
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// What the sentences need to know besides the facts.
+pub struct SentenceCtx<'a> {
+    pub command: CommandId,
+    pub batched: bool,
+    pub costs_money: bool,
+    pub resumable: bool,
+    pub facts: &'a Facts,
+}
+
+impl SentenceCtx<'_> {
+    fn batches_of(&self) -> Option<String> {
+        let total = self.facts.stats.batches_total?;
+        Some(format!("{} of {total}", self.facts.stats.batches_done))
+    }
+
+    fn again(&self) -> &'static str {
+        if self.resumable {
+            "r prepares a resume."
+        } else {
+            "r runs it again."
+        }
+    }
+
+    pub fn running(&self, quiet: Option<Duration>) -> String {
+        match (quiet, self.batched) {
+            (Some(q), true) => format!(
+                "Running. No output for {}. A batch can take several minutes.",
+                fmt_time(q)
+            ),
+            (Some(q), false) => format!("Running. No output for {}.", fmt_time(q)),
+            (None, true) => "Running. esc or ctrl+c stops it; finished batches are kept.".into(),
+            (None, false) => "Running. esc or ctrl+c stops it.".into(),
+        }
+    }
+
+    pub fn stopping(&self, forced: bool) -> String {
+        if forced {
+            return "Stopping now. The batches in progress are lost.".into();
+        }
+        if !self.batched {
+            return "Stopping. Waiting for deepsec to end.".into();
+        }
+        let cost = if self.costs_money {
+            "; they still cost money."
+        } else {
+            "."
+        };
+        match self.facts.in_flight {
+            Some(n) if n > 0 => format!(
+                "Stopping. Waiting for {} to finish{cost}",
+                plural(n, "batch", "batches")
+            ),
+            _ => format!("Stopping. Waiting for the batches in progress to finish{cost}"),
+        }
+    }
+
+    pub fn ended(&self, end: &End) -> String {
+        let s = self.ended_without_copy(end);
+        match &self.facts.copy {
+            None => s,
+            Some(CopyEnd::ReaderClosed) => {
+                format!("{s} The reader of stdout closed early; copying stopped there.")
+            }
+            Some(_) => format!("{s} The copy of deepsec's output to stdout is incomplete."),
+        }
+    }
+
+    fn ended_without_copy(&self, end: &End) -> String {
+        let f = self.facts;
+        match end {
+            End::Done => match (self.command, self.batches_of(), f.scan) {
+                (CommandId::Process, Some(b), _) => {
+                    format!("Done. {b} batches, no new findings.")
+                }
+                (CommandId::Process, None, _) => "Done. No new findings.".into(),
+                (_, Some(b), _) => format!("Done. {b} batches."),
+                (CommandId::Scan, None, Some((files, matches))) => {
+                    format!("Done. {matches} candidate spots in {files} files.")
+                }
+                _ => "Done.".into(),
+            },
+            End::Nothing(reason) => {
+                let r = reason.trim_end_matches('.');
+                format!("Nothing to do: {r}.")
+            }
+            End::Findings(n) => format!(
+                "Done. {}. enter opens them.",
+                plural(*n, "new finding", "new findings")
+            ),
+            End::Stopped { forced } => {
+                let mut s = match self.batches_of() {
+                    Some(b) => format!("Stopped by you after {b} batches."),
+                    None => "Stopped by you.".into(),
+                };
+                if *forced {
+                    s.push_str(" Forced stop: the batches in progress were lost.");
+                }
+                format!("{s} {}", self.again())
+            }
+            End::Credits(src) => {
+                let what = if src.to_ascii_lowercase().ends_with("credits") {
+                    src.clone()
+                } else {
+                    format!("{src} credits")
+                };
+                let after = self
+                    .batches_of()
+                    .map(|b| format!(" after {b} batches"))
+                    .unwrap_or_default();
+                let next = if self.resumable {
+                    "Add credits, then r prepares a resume."
+                } else {
+                    "Add credits, then r runs it again."
+                };
+                format!("Stopped: {what} ran out{after}. {next}")
+            }
+            End::NeedsInput => {
+                "Stopped: deepsec needs an answer it cannot get here (exit code 2). r runs it again."
+                    .into()
+            }
+            End::Limit => {
+                "Stopped: a cost or time limit was reached (exit code 3). r runs it again.".into()
+            }
+            End::Failed { code } => {
+                let mut s = format!("Failed: deepsec exited with code {code}.");
+                let n = f.stats.batches_failed.max(f.batches_errored.unwrap_or(0));
+                if n == 1 {
+                    s.push_str(" 1 batch failed; its files are retried on the next run.");
+                } else if n > 1 {
+                    s.push_str(&format!(
+                        " {n} batches failed; their files are retried on the next run."
+                    ));
+                }
+                s.push_str(" r runs again.");
+                s
+            }
+            End::Signal(sig) => format!(
+                "Failed: deepsec was ended by {}. r runs again.",
+                signal_name(*sig)
+            ),
+        }
+    }
+}

@@ -1,0 +1,36 @@
+ deepsec-tui › Findings › Files in error                                     ~/code/shop/.deepsec  ·  project web-store
+┏━ Files that ended in error ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3 files ━┓
+┃ These files were not investigated because their batch failed. process retries them on its next run.                  ┃
+┃                                                                                                                      ┃
+┃   File                                                          Run                                                  ┃
+┃›  ✗ src/api/search/facets/build-elastic-query-from-filters.ts   20261124131502-a1b2c3d4e5f60718                      ┃
+┃   ✗ src/jobs/import.ts                                          20261124131502-a1b2c3d4e5f60718                      ┃
+┃   ✗ src/lib/pdf/render.ts                                       20261121094012-0c1d2e3f4a5b6c7d                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ✗ Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400 chars: I could not open
+ src/api/search/facets/build-elastic-query-from-filters.ts because the path was outside the root I was given. I checked
+ src/api/search and src/api/search/facets, listed both folders, and the file name matched none of the entries. Please …
+ ? help   ↑↓ move   enter open   esc back   q quit

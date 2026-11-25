@@ -1,0 +1,30 @@
+ deepsec-tui › Findings                                                           project web-store
+┌─ Findings in web-store ──────────────────────────────────────────────────────────────────────────┐
+│ 6 of 12 shown   Severity: Medium and ┏━ Filters ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│
+│   Sev    Check Title                 ┃›  Severity      ‹ Medium and up ›                        ┃│
+│›  ◆ CRIT ✗ TP  Order search builds SQ┃   Check result  open (not checked, true positive,…       ┃│
+│   ▲ HIGH ✗ TP  Refresh tokens never e┃   Search        none (/ types a search)                  ┃│
+│   ▲ HIGH · NC  Avatar upload accepts ┃                                                          ┃│
+│   ■ MED  ? UNC Proxy forwards the Hos┃ 6 of 12 findings match.                                  ┃│
+│   ■ MED  ✗ TP  Postal code check runs┃ ←→ change   x removes all   enter or esc closes          ┃│
+│   ■ MED  · NC  Admin export lacks a r┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛│
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ src/api/checkout/handler.ts
+ ↑↓ move   ←→ change   x remove   esc back

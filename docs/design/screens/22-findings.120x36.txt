@@ -1,0 +1,36 @@
+ deepsec-tui › Findings                                                      ~/code/shop/.deepsec  ·  project web-store
+┏━ Findings in web-store ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Finding ──────────────────────────────────────┐
+┃ 8 of 12 shown   Severity: any   Check result: open (4 resolved     ┃│ Order search builds SQL from request           │
+┃ hidden)                                                            ┃│ parameters                                     │
+┃   Sev    Check           Title and file                            ┃│                                                │
+┃›  ◆ CRIT ✗ true positive Order search builds SQL from request par… ┃│ Severity   ◆ Critical                          │
+┃                          src/api/checkout/handler.ts               ┃│ Check      ✗ true positive                     │
+┃   ▲ HIGH ✗ true positive Refresh tokens never expire after passwo… ┃│            The parameter reaches db.raw()      │
+┃                          src/auth/session/refresh-token.ts         ┃│            unchanged; no middleware escapes    │
+┃   ▲ HIGH · not checked   Avatar upload accepts SVG with scripts    ┃│            it.                                 │
+┃                          src/api/uploads/avatar.ts                 ┃│ File       src/api/checkout/handler.ts  lines  │
+┃   ■ MED  ? uncertain     Proxy forwards the Host header from the … ┃│            41–58                               │
+┃                          src/lib/http/proxy-forward.ts             ┃│ Type       sql-injection, confidence high      │
+┃   ■ MED  ✗ true positive Postal code check runs a catastrophic re… ┃│ Owners     team-payments · Priya Nair (last    │
+┃                          apps/web/compone…validate-postal-code.tsx ┃│            committer)                          │
+┃   ■ MED  · not checked   Admin export lacks a role check           ┃│ Found in   run 20261124131502-a1b2c3d4e5f60718 │
+┃                          src/api/admin/export.ts                   ┃│ Checked in run 20261124160233-9f8e7d6c5b4a3921 │
+┃   ● HBUG · not checked   Retry loop drops the last failed job      ┃│                                                │
+┃                          src/jobs/retry-queue.ts                   ┃│ What is wrong                                  │
+┃   ○ BUG  · not checked   Date parser ignores time zone suffix      ┃│ The q and sort parameters of GET               │
+┃                          src/lib/dates/parse.ts                    ┃│ /api/orders/search are joined into a raw SQL   │
+┃                                                                    ┃│ string. An attacker can read or change any     │
+┃                                                                    ┃│ table the service account can reach.           │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│ How to fix it                                  │
+┃                                                                    ┃│ Use the query builder with bound parameters,   │
+┃                                                                    ┃│ and allow-list the sort column.                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────────────┘
+ src/api/checkout/handler.ts  lines 41–58
+ ? help   ↑↓ move   enter open   f filters   esc back   / filter   e files in error   x remove   tab other pane

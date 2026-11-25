@@ -1,0 +1,700 @@
+---
+name: deepsec-tui
+kind: terminal-ui
+cell-grid: true
+colors: ansi-16 + Reset
+sizes: { design: [120x36, 100x30, 80x24], wide-breakpoint-cols: 120, minimum: 80x24 }
+prototype: docs/design/prototype.html
+screens: docs/design/screens/
+---
+
+# deepsec-tui design
+
+This file is the contract for the ratatui implementation. The prototype `docs/design/prototype.html` draws every screen from the same code that wrote `docs/design/screens/*.txt` (run `node docs/design/dump-screens.mjs` after a prototype change; it also runs the clip check of §4 and fails on cut or overflowing text). The prototype and the screen files show the design before the build corrected it (`docs/design/README.md`); this file and the program are the authority, and where a screen file disagrees, this file wins. §11 lists what changed after the look review of 2026-11-24 and in the build.
+
+## 1. Direction
+
+**Default ink, colour only on markers.** Every word is drawn in the terminal's own foreground (`Color::Reset`) with BOLD for emphasis. DIM is decoration only (§2). Colour goes only on one-cell markers (severity, check result, changed, cost, error, ok), on borders and on the progress fill. Focus and selection use REVERSED, a `›` marker and a thick border, never a colour.
+
+Why: the 16 ANSI slots are set by the user's theme. Yellow, green and cyan text fails on light themes, and blue or bright-black text fails on dark ones (interface review F5). Words in the default foreground read on every theme. A marker that loses contrast still sits next to its word, so nothing is lost. The NO_COLOR variant is then the same screen without colour: one layout, three themes.
+
+The layout follows lazygit and k9s: one header line, bordered panes, a context line and a key-hint line. A list and a detail pane sit side by side at 120 columns or wider, and fold into one pane below that.
+
+## 2. Theme tokens
+
+One `theme.rs` with two variants. **neutral** is the default on dark and light terminals. **mono** applies when `NO_COLOR` is set and not empty, when `TERM=dumb`, or with `--no-color`. mono uses no `fg` or `bg` anywhere. Build the mono styles yourself, because crossterm's NO_COLOR handling emits `ESC[;m`, which also resets BOLD and REVERSED (research report §5). Never use `Color::DarkGray`, `Color::White`, `Color::Black`, an RGB colour or an indexed colour. No style sets a background colour; REVERSED supplies every filled cell.
+
+| Token | Used for | neutral | mono |
+|---|---|---|---|
+| text | all words, labels, paths, instructions, messages | `Style::default()` | same |
+| dim | decoration and tertiary text only: rules, column headers, zero counts, resolved findings, breadcrumb separators, log "Turn" and agent-thinking lines | `Modifier::DIM` | same |
+| strong | changed values, names, row titles, keys in the hint line | `Modifier::BOLD` | same |
+| head | group headings, section titles | `Modifier::BOLD` | same |
+| sel | the selected row of the focused pane, cursor cell | `Modifier::REVERSED` (+BOLD on the `›`); removes DIM from every cell of the row | same |
+| sel_unfocused | selected row of a pane without focus | `›` in BOLD, no reverse; removes DIM from the row | same |
+| border | pane border without focus | `Modifier::DIM`, plain set | same |
+| border_focus | pane border with focus | `fg(Color::Cyan)`, thick set | thick set + BOLD |
+| button | button without focus | `BOLD` | same |
+| button_focus | focused button | `REVERSED + BOLD` | same |
+| button_off | disabled button label | `DIM`; the reason after it is `text` | same |
+| input | text being typed | `UNDERLINED`; the real cursor sits after it (`Frame::set_cursor_position`) | same |
+| changed | `●` marker of a changed setting | `fg(Color::Cyan)` | BOLD |
+| cost | `$` marker | `fg(Color::Yellow)` | BOLD |
+| err | `✗` marker | `fg(Color::Red)` | BOLD |
+| ok | `✓` marker | `fg(Color::Green)` | BOLD |
+| warn | `!` marker | `fg(Color::Yellow)` | BOLD |
+| danger | `!` of the git warning, border of a destructive dialog | `fg(Color::Red)` | BOLD |
+| fill | progress bar filled cells | `fg(Color::Cyan)` | default |
+| sev.CRITICAL / HIGH / MEDIUM / HIGH_BUG / BUG / LOW | severity marker | Red / Red / Yellow / Magenta / Magenta / Blue | BOLD / – / – / – / – / – |
+| chk.* | check-result marker | true positive Red, uncertain Yellow, not checked DIM, fixed Green, accepted risk Yellow, duplicate DIM, false positive DIM | colour dropped; true positive BOLD |
+
+**Markers.** Only the marker cell takes a colour; the word after it uses `text` or `strong`. The word next to a marker never takes a colour, also in a box title (the run box title right is `text`; only its marker cell is coloured). A coloured cell never carries BOLD in neutral: terminals with "bold as bright" swap the colour for the bright slot, which is a grey in Solarized. The CRITICAL word is BOLD in default ink, so bold-as-bright only brightens the foreground there.
+
+**Never DIM.** Context-line text and instructions, safety sentences (cost, git, stop), the default marker, the reason a button is disabled, form and detail labels, file paths, model ids, error text, empty-state text, the `free` tag. These use `text`. A default value is written as the value followed by `(default)`, both in `text`. DIM never carries an instruction or the only copy of a fact: anything DIM may vanish on some theme without loss. A selected row drops DIM from every cell in it.
+
+**Contrast** (WCAG ratio on the prototype's palettes; DIM modelled as a 45% mix toward the background; real terminals render faint differently, not verified):
+
+| Palette | text | DIM | DIM on reversed row | red | green | yellow | blue | magenta | cyan |
+|---|---|---|---|---|---|---|---|---|---|
+| Solarized Dark | 4.75 | 2.39 | 2.35 | 3.25 | 4.69 | 4.68 | 4.08 | 3.30 | 4.75 |
+| Tango Dark | 8.67 | 3.79 | 2.87 | 2.15 | 3.58 | 5.04 | 2.13 | 1.92 | 3.59 |
+| Solarized Light | 4.13 | 2.01 | 2.38 | 4.29 | 2.97 | 2.98 | 3.41 | 4.21 | 2.93 |
+| xterm on white | 21.00 | 4.74 | 6.25 | 5.84 | 2.16 | 1.70 | 9.40 | 4.69 | 1.98 |
+
+Every marker colour falls below 3:1 on at least one common theme (red, blue and magenta on Tango Dark; green, yellow and cyan on xterm white). That is why every marker has its own glyph and a word beside it, and why DIM is decoration only.
+
+## 3. Glyphs
+
+Unicode set by default. The ASCII set applies with `--ascii`, with `DEEPSEC_TUI_ASCII=1`, with `TERM=linux` or `TERM=dumb`, when neither `LC_ALL`, `LC_CTYPE` nor `LANG` names UTF-8, or when the locale language is `zh`, `ja` or `ko` (box drawing, arrows and `●` are East-Asian-ambiguous width and draw two cells wide in CJK terminals). `--help` says: `If a symbol shows as a box or a question mark, start with --ascii.` Every glyph is one cell wide; no emoji. The ascii ellipsis is three cells, and `fit()` counts it.
+
+| Role | Glyph | Name | ASCII |
+|---|---|---|---|
+| selected row marker, breadcrumb separator | `›` | U+203A single right-pointing angle quotation mark | `>` |
+| ellipsis | `…` | U+2026 horizontal ellipsis | `...` |
+| changed setting, current project | `●` | U+25CF black circle | `*` |
+| error | `✗` | U+2717 ballot x | `x` |
+| ok, done, fixed | `✓` | U+2713 check mark | `+` |
+| warning | `!` | exclamation mark | `!` |
+| cost | `$` | dollar sign | `$` |
+| more above / below | `↑` `↓` | U+2191 / U+2193 arrows | `^` `v` |
+| key names in hints | `↑↓` `←→` | arrows | `j/k` `h/l` |
+| progress filled / empty | `█` `░` | U+2588 full block / U+2591 light shade | `#` `.` |
+| radio on | `(•)` | U+2022 bullet | `(*)` |
+| radio off, toggle | `( )` `[x]` `[ ]` | ASCII | same |
+| section closed / open | `▸` `▾` | U+25B8 / U+25BE small triangles | `+` `-` |
+| choice arrows | `‹` `›` | U+2039 / U+203A | `<` `>` |
+| separator in text | `·` `—` | U+00B7 middle dot / U+2014 em dash | `-` `-` |
+| broken token in a command line | `↩` | U+21A9 | `\` |
+| newline inside a one-line value | `⏎` | U+23CE | `|` |
+| removed control characters | `�` | U+FFFD | `?` |
+| rule | `─` | U+2500 | `-` |
+| run state running / unfinished / stopped | `▶` `◇` `□` | U+25B6 / U+25C7 / U+25A1 | `>` `o` `-` |
+| borders, plain | `┌─┐│└┘` | box drawing light | `+-+|++` |
+| borders, focused | `┏━┓┃┗┛` | box drawing heavy | `+=+|++` (top and bottom `=`) |
+
+Run-state glyphs are not used by severity: `●` means changed or current only, `■` means MEDIUM only. Run done and failed use `✓` and `✗` as everywhere else. Run states appear on Home, Past runs and the run box title, never in a row with a severity or check-result marker, so the ASCII overlaps (`o` BUG, `-` false positive) never meet. Font coverage of `▶ ◇ □ ↩ ⏎` is not verified on Windows fonts; `--ascii` is the fallback.
+
+Severity (marker + word, 6 cells: marker, space, 4-letter word):
+
+| Severity | Marker | ASCII | Word in list | Name in detail |
+|---|---|---|---|---|
+| CRITICAL | `◆` U+25C6 | `!` | CRIT | Critical |
+| HIGH | `▲` U+25B2 | `^` | HIGH | High |
+| MEDIUM | `■` U+25A0 | `#` | MED | Medium |
+| HIGH_BUG | `●` U+25CF | `@` | HBUG | High bug |
+| BUG | `○` U+25CB | `o` | BUG | Bug |
+| LOW | `▼` U+25BC | `v` | LOW | Low |
+
+Check result (revalidation verdict; "not checked" = no verdict yet):
+
+| Verdict | Marker | ASCII | Word (120+ cols) | Code (below 120 cols) | Legend (help) |
+|---|---|---|---|---|---|
+| true-positive | `✗` | `x` | true positive | TP | true positive (a real problem) |
+| uncertain | `?` | `?` | uncertain | UNC | uncertain (the check could not decide) |
+| (none) | `·` | `.` | not checked | NC | not checked (no verdict yet) |
+| fixed | `✓` | `+` | fixed | FIX | fixed (the code no longer has it) |
+| accepted-risk | `~` | `~` | accepted risk | ACC | accepted risk (your team chose to keep it) |
+| duplicate | `=` | `=` | duplicate | DUP | duplicate (same as another finding) |
+| false-positive | `–` U+2013 | `-` | false positive | FP | false positive (not a real problem) |
+
+An unknown verdict or severity string from the data is shown as its cleaned text (§6 Clean text) with the marker `?`.
+
+## 4. Frame, sizes and collapse
+
+Every screen uses the same frame. Rows count from 0; c is the number of context rows (1 to 3).
+
+| Row | Content |
+|---|---|
+| 0 | Header. Left: `deepsec-tui` (BOLD), then the breadcrumb ` › Home › process › Settings`; the last crumb is BOLD, the separators DIM. Right (`text`): at 120+ columns `<workspace path>  ·  project <id>`, below 120 columns `project <id>`; error screens show neither. When the crumbs do not fit, the oldest are replaced by `› …`; the last crumb is never dropped and esc walks back through the others. The project id is middle-ellipsised at 24 cells and the path at the remaining width; both are whole on Home (Workspace box, wide) and in the Project picker. |
+| 1 to h-2-c | Body. Panes are boxes with 1 cell of padding left and right inside the border. |
+| h-1-c to h-2 | Context line, 1 cell from each edge: the filter prompt, a message, or the full value of the selected row (§6 Ellipsis). Normally 1 row; up to 3 rows when a message or a full value needs them, and the body shrinks by the extra rows. A message is wrapped, never cut; when it needs more than 3 rows, the place named for it (log, detail screen) holds the whole text and the third row ends with `…`. A message with no such place (the stale-preset warnings) pages: row 3 ends with `… any key shows more`, and the next key shows the next rows instead of acting. A message replaces the default content until the next key, except the hand-over result (§8.1), which stays until a key is pressed. |
+| h-1 | Key hints: `<key> <label>` pairs, key BOLD, separated by 3 spaces. Each screen lists its hints in priority order (§5); when the line is too narrow, pairs are dropped whole from the low-priority end, never `? help` (browse mode) or the way back. |
+
+**Width bands.** Every width from 60 to 200 and above falls in exactly one band:
+
+| Columns | Layout |
+|---|---|
+| below 80 | Too-small screen (below) |
+| 80 to 119 | **Narrow**: one pane per screen. The detail pane is dropped; its key facts move to the context line, and enter opens the detail as its own screen (finding, file in error), or the list shows a reduced column set. Two-box screens (presets) stack. |
+| 120 and above | **Wide**: list and detail side by side. Fixed widths: Home list box 72, form box 78, findings list box 70, presets list box 60 on the left; model detail box 46 on the right. The other pane takes the rest: at least 42 cells at 120 (every fixed width + 42 ≤ 120), growing with the window. Above 160 columns, prose (about text, finding detail, help text) wraps at 100 cells inside its pane; tables, the command line and logs use the full width. |
+
+Why 120 and not 100: between 100 and 119 columns the right pane had 22 to 40 cells, which split paths mid-word, cut the command line and pushed the Past-runs header over the border (review #8).
+
+**Height bands.** Below 24 rows: too-small screen. From 24 rows the body has h-3 rows when the context line is 1 row (21 at 24, 27 at 30, 33 at 36). Every list, form, detail and log scrolls inside its pane; §8 says per screen which parts are pinned.
+
+**Minimum 80 × 24.** 60 × 16 is no longer supported. At that size the review hid its cost block, the run summary cut its counts and error text drew on the border (review #1, #2); a separate budget for every screen buys little, because 80 × 24 is the default size of the common terminals. Below the minimum the whole screen shows only (centred, BOLD title, each line wrapped to the width, never cut):
+
+```
+Terminal too small
+
+deepsec-tui needs 80 · 24 or more.
+Now: <w> columns, <h> rows.
+
+Make the window bigger, or press q to quit.
+```
+
+Only `q`, `ctrl+c` and resize events act there. While a run is going, it keeps running and the screen adds `A run is going. It keeps running; make the window bigger to see it.`, and q and ctrl+c do nothing (stopping needs the stop dialog, which needs the room).
+
+**Clip rule.** At every size of 80 × 24 or more:
+- No text is cut without the ellipsis. A value is whole, wrapped, or cut by `fit()` with `…` (`...`) in a cell whose width the layout fixes.
+- No text is drawn on or over a border, and no line is wider than the screen.
+- The focused control (row, field, button, input) is fully on screen, with its error line when it has one. Every change of focus, size or content scrolls its pane so this holds.
+- A golden test (`app/whole_tests.rs`) renders every state it can reach with keys at 80×24, 100×30, 120×36 and 160×40, in the neutral and the mono theme, plus the too-small screen at 79×23, and fails on any of these faults; the same states are drawn in ASCII and with poisoned outside text at 80×24 and 120×36. `node docs/design/dump-screens.mjs --check` does the same for the prototype (also at 119, 121, 160 and 200 columns and in ASCII) and is its reference.
+
+## 5. Navigation model
+
+- A screen stack. Every screen is pushed; `esc` pops one. On Home, esc does nothing and the context line says `This is the first screen. q quits.`
+- esc order: close the overlay (help, dialog, filters panel, option list) → cancel typing → clear the active filter → leave the detail pane → pop the screen.
+- Launching a run replaces the wizard screens: the stack becomes [Home, Run]. Esc from a finished run returns to Home. Esc while a run is going opens the stop dialog, because leaving stops it; its hint reads `esc stop run…`, never `esc back`.
+- Browse mode and type mode. In browse mode letters are commands. In type mode (editing a field, typing a filter, the enrich confirmation box, a dialog input) letters, `?` and `q` are text; only enter, esc, backspace, arrows, tab, `F1` and `ctrl+c` act. `ctrl+c` in type mode cancels typing like esc and never quits. `F1` opens help, but it is never the only route: esc leaves type mode, then `?` works, and the help text says so. Hint line in type mode: `enter save   esc cancel   F1 help` (filter: `enter keep   esc clear   F1 help`; enrich box: `enter next   esc cancel   F1 help`). `? help` and `q quit` are not hinted in type mode.
+- Arrows and vim keys both work everywhere a list is shown: `↑/k ↓/j`, `g/Home G/End`, `PgUp/ctrl+u PgDn/ctrl+d`; `←/h →/l` move between panes, buttons or choice values.
+- `/` filters any list: live, smart case (an uppercase letter makes it case-sensitive), enter keeps it, esc clears it. The context line shows `/ <text>   <n> of <total> <noun> match   enter keeps · esc clears`; the box title right shows `<n> of <total> match`.
+- `?` opens help for the current screen, built from the key table: "On this screen", "Everywhere", the severity and check-result legend on findings and run screens, and the symbols that screen can show. `esc` or `?` closes it; `↑↓` scrolls. Dialogs, the filters panel and option lists show no `? help` hint, and `?` does nothing there.
+- One meaning per key across the app: `p` project, `s` presets, `r` run (always via review, or resume a past run), `f` filters, `x` remove (every filter on Findings, a named preset after asking, every changed setting on the form), `e` files in error, `a` advanced, `d` default, `c` copy the command line (Review), `n` rename a preset, `o` show or hide owners (Findings), `G` last row / newest log line.
+- `q` quits. It asks first while a run is going (the stop dialog, its second button reading `[ Stop run and quit ]`), and on Settings and Review when settings differ from the defaults and from the loaded preset: dialog `Discard <n> changed settings?` / `They are not saved. s on the settings screen saves them as a preset.` / `[ Keep editing ] [ Discard and quit ]`, safe button first and focused.
+- `ctrl+c` in browse mode does what `q` does, except in the run view while running, where it opens the stop dialog. A second `ctrl+c` while the stop dialog is open or while stopping sends SIGTERM, then SIGKILL after 5 s (said in the stop dialog, §8.7).
+
+**Hint priority** (first = kept longest; `? help` and the way back are never dropped):
+
+| Screen | Hints in priority order |
+|---|---|
+| Home | help, move, open, project, quit |
+| Project picker | help, move, pick, back, filter, quit |
+| Presets | help, move, load, back, remove, rename (named preset), quit |
+| Model, thinking | help, move, choose, back, filter, quit |
+| Settings form | help, review and run, move, edit (press on the button row), back, presets, advanced, default, change and toggle (choice and on/off rows), remove changes, quit |
+| Review | help, buttons, press, back, copy, scroll, quit |
+| Run view, running | help, stop run…, scroll log, newest, quit |
+| Run view, ended | help, open findings / resume / review and run, back, scroll log, newest, quit |
+| Findings | help, move, open, filters, back, filter, files in error, remove, other pane (wide), owners (when the finding names people), quit |
+| Past runs | help, move, resume / runs again, back, filter, quit |
+| Help | scroll, back |
+| Dialogs, option lists | buttons or move, press or pick, back |
+
+## 6. Rules
+
+**Clean text.** Every string from outside the program passes one shared helper, `clean(text) -> CleanText`, before it is measured, stored for display or drawn: deepsec log lines, file paths, finding titles, descriptions, reasoning, owners, run ids, project ids and roots, preset names and values read from disk, error text, Pi provider and model ids and names, config values. Draw helpers accept `CleanText` only, so a raw `String` from outside cannot reach the buffer. `clean()`:
+- removes ESC with every escape sequence that follows it (CSI, OSC, DCS and their parameters), then every other C0 control (U+0000–U+001F except newline), DEL and every C1 control (U+0080–U+009F); a removed run in the middle of text becomes one `�` (ASCII `?`), so the user sees that something was there; deepsec's own colour codes at the ends of a log line are removed without a placeholder;
+- replaces a tab with spaces to the next multiple of 4;
+- removes bidi embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) and invisible format characters without a mark: soft hyphen U+00AD, Arabic letter mark U+061C, Mongolian vowel separator U+180E, zero-width space, joiners, LRM and RLM (U+200B–U+200F), line and paragraph separators (U+2028, U+2029), word joiner and invisible operators (U+2060–U+2065), U+206A–U+206F, BOM U+FEFF, interlinear annotation marks U+FFF9–U+FFFB and tag characters U+E0000–U+E007F;
+- shows marks that strike through or enclose the character before them (U+0334–U+0338, U+20D2–U+20D3, U+20D8–U+20DA, U+20DD–U+20E0, U+20E2–U+20E4) and blank fillers as wide as a letter (U+115F, U+1160, U+3164, U+FFA0) as the removal mark `�`;
+- keeps at most two combining accents (U+0300–U+036F, U+1AB0–U+1AFF, U+1DC0–U+1DFF, U+20D0–U+20FF, U+FE20–U+FE2F) on one letter; further accents become one `�` before the next visible character, and an accent with no letter before it (at the start, after a space, tab or newline) is dropped;
+- ends an escape sequence that has no final byte at the next newline: the cut is marked with `�` and the next line is kept;
+- in one-line places (list cells, header, context line, recap) shows a newline as ` ⏎ `;
+- strips deepsec's own leading status glyphs (`✔ ✘ ✖ ⚠ ℹ`) from log lines, because the gutter shows the status;
+- in ASCII mode replaces every other non-ASCII character in data, accents included, with `?`.
+
+The same rules clean every message written to stderr (Pi config warnings, config errors, script-mode refusals, the terminal error).
+
+Width is measured per character with `unicode-width` (wide East Asian characters count 2, combining marks 0). `fit()` and `wrap()` cut only at character boundaries and never split a wide character: when a 2-cell character does not fit in the last cell, that cell is a space. The clip test has a fixture with wide characters, combining marks, an ESC sequence, a tab and a bidi override in a path and a title.
+
+**Command line.** The command line is never cleaned: the Review, the form's Command line box, the first log line of the run view, the hand-over echo and launch-failure notes show the exact argv, built by one helper (`launch::shown_arg`, `command_rows`). Each argument is shown byte for byte: a safe word bare, else in POSIX single quotes (`'it'\''s'`); spaces inside an argument are kept as they are. An argument that holds a C0 control, DEL, a C1 control or one of the invisible or bidi characters above is written in the `$'...'` form of bash, zsh and POSIX.1-2024 sh: `\t`, `\n`, `\r`, `\\`, `\'`, `\xHH` for the other ASCII controls, and each invisible non-ASCII character as its UTF-8 bytes, `\xHH` each (never `\u`: bash under LC_ALL=C keeps `\u202E` as text), so a shell reads the line back in any locale; the character after an ESC that starts a sequence (`[`, `]`, `P`, `X`, `^`, `_`) is written as `\xHH` too, so `\x1B\x5B31m` never shows as `[31m`. In ASCII mode (§3) an argument with any non-ASCII character takes the `$'...'` form as well, and each non-ASCII character is written as its UTF-8 bytes, `\xHH` each, which a shell reads back in any locale. Rows break only between arguments; an argument longer than a row is broken with `↩` (`\`) at the end of each piece, and rows after the first are indented 2 cells. A copied line passes the same bytes to deepsec. dash and older sh have no `$'...'` form: where the copy is offered (the Review) and such a form is on screen, the Review's context line adds `The $'...' form in the command line needs bash or zsh.`, and so does the copy note (`launch::needs_bash`). The form's Command line box, the run view's first log line and the hand-over echo do not add it. Script mode's `--format deepsec` prints POSIX single quotes only.
+
+**Ellipsis and full values.** One helper `fit(text, width, mode)` on `CleanText`. Mode `end` for titles and labels, `mid` for paths, model ids, run ids and project ids (keeps 40% head and 60% tail, so the file name stays). `fit()` applies to one value, never to a line built from several. Truncation is allowed only in a cell whose width the layout fixes (a list column, a header part, a recap field). Everything else wraps: help text, errors, detail text, messages, the command line, log lines (continuation lines keep the original indent). `wrap()` breaks at spaces; a word wider than the row breaks after its last `/` that fits, so a path breaks between folder names (the enrich refusals name long paths), and only a word without such a `/` breaks at the cell limit. Labels are written to fit their column (form labels ≤ 30 cells), so they never need the ellipsis. Nothing scrolls horizontally.
+
+Every value that can be cut has one route to its full text:
+
+| Value cut by `fit()` | Where | Full value |
+|---|---|---|
+| project id, workspace path | header | Home Workspace box (wide, wraps); Project picker context line |
+| model id | model list row | detail pane (wide), context line (narrow, wraps) |
+| model id | form recap, run summary | Command line box (wide form), Review command line, first log line, Past runs context line |
+| code folder, last run | Project picker row | context line of the selected row |
+| finding title, path | Findings row | detail pane (wide); detail screen on enter (narrow); the path also on the narrow context line |
+| run id, model | Past runs row | context line of the selected row |
+| path, run id | Files in error row | error detail screen on enter |
+| text value of a setting | form row | help area of the selected row: `Value <full value>`, wrapped; also the Command line box and the Review |
+| preset name, setting value | preset row, preset detail | detail box title (wraps); detail values wrap |
+
+A context line built from several parts lists them in priority order (the id or path first); parts that do not fit are dropped whole from the end, and the first part alone may wrap to 3 rows. The line breaks only between parts: a later part starts a new row rather than split (`r resumes` never becomes `r` / `resumes`); only a part longer than a whole row is broken inside.
+
+**Row columns.** In every list and form, counted from the box border at column b: column b+1 is the cursor `›` (focus), column b+2 is the row marker (`●` changed setting or current project, else blank), b+3 is blank, and the label or first cell starts at b+4. Lists with no row marker (Home, models, thinking, findings, past runs, presets, files in error) leave b+2 blank, so every list shares the same columns. Headings, column headers and the form recap start at b+2. The cursor and a marker never share a cell. The Review input row uses the form-row columns.
+
+**Focus.** Exactly one pane has focus: thick border (cyan in neutral). Its selected row is REVERSED across the full inner width with `›` in column b+1. In a pane without focus the selected row keeps only a BOLD `›`. A focused button is REVERSED + BOLD. A focused text input shows the terminal cursor after the text. Tab, ←/→ or h/l move focus between panes at 120+ columns. While a non-modal overlay (the filters panel) is open, every pane under it uses the unfocused border. Focus is never off screen (§4 Clip rule).
+
+**Default versus changed.** A setting at its default shows the effective default value followed by `(default)`, both in `text`, and no marker. A changed setting shows `●` in column b+2 and its value in BOLD. `d` resets the selected one. A required setting with no value shows its default text alone (`none (required)`), without `(default)`. `x` removes every change at once (`✓ Every setting is back to the deepsec default.`); the provider pin (§8.4) comes back with it, and the message then names it. The Advanced row shows `<n> more settings, <k> changed` (`1 more setting` for one) and carries `●` when k > 0, so a closed section never hides a change. The form never shows flag names as labels; the flag and default appear in the help area at the bottom of the form.
+
+**Choice rows and enter.** Enter never changes a value. On a text or number row enter starts typing (context line `enter, then type`). On a choice row, toggle, exclusive-group heading or radio row, ←/→ (h/l) step the value and space steps forward (on a radio row: picks that option); enter opens an option list under the row: a small box with every option, the current one marked `(•)` and under the cursor; enter picks the option under the cursor and closes, esc closes without a change. Holding enter therefore opens and closes the list on the current value. The option list is drawn below the row, or above it when there is no room, and never covers the row itself.
+
+**Validation.** Checked on every change. The error line is drawn directly under the field or sub-field that has it, starting at the label column: `✗ <label>: <message>` (marker in err, text BOLD), wrapped. The help area (pinned at the bottom of the form, never scrolled) starts with `✗ <n> field(s) need fixing: <labels>` whenever there are errors, whatever the scroll position. `r` or the Review button with errors does not leave the form; the context line says `✗ Fix <n> setting(s) before the review: <labels>.` and the cursor jumps to the first one (opening Advanced if needed) with its error line on screen. The button then reads `[ Review and run ]` disabled, followed by `<n> field(s) need fixing first` in `text`. Dialog inputs show their error under the input.
+
+**Confirmation.** Scaled to the risk:
+- Free command: review screen, focus starts on `[ Run <cmd> ]`; one enter.
+- Paid command: review screen with the cost block; focus starts on `[ Back to settings ]`; the user moves to `[ Run <cmd> · costs money ]` and presses enter.
+- enrich: review screen with the git block and a text box `Type push to confirm`; focus starts in the box. `[ Enrich and push ]` is disabled (label DIM, then `type push first` in `text`) until the box holds exactly `push`. Enter in the box with the text `push` moves focus to `[ Enrich and push ]`; it never presses it. Context line in the box: `Type push, then enter.`
+- Stop a run, delete a preset, discard settings: a dialog with the safe button first and focused (`[ Keep running ]`, `[ Keep it ]`, `[ Keep editing ]`); danger border.
+
+Dialogs: width min(64, w-4), centred; the screen behind gets `Modifier::DIM` on every cell; the dialog area is cleared (`Clear` widget). Text wraps; buttons left-aligned on the last inner row.
+
+**Scrolling.** A list longer than its pane keeps the cursor row near the middle. The border shows `↑ <n> more` at the top right and `↓ <n> more` at the bottom right, BOLD, on the border line itself. When a scroll marker needs the space of a box title right, the marker wins and the title right moves to the context line.
+
+**Empty states** name why the list is empty and the key that fixes it (see each screen). **Errors** name the cause and the fix (§8.10). **Loading** and other states: §8.11.
+
+**Motion.** None. The run view redraws on new output and once per second for the elapsed time. No spinner (screen readers and `TERM=dumb`); the status word `running` is static.
+
+## 7. Data shown and where it comes from
+
+- Projects: `data/*/project.json` of the workspace. Findings, files in error and cost: `data/<id>/files/**.json` (findings, `status: "error"`, `analysisHistory[].costUsd`). Runs: `data/<id>/runs/*.json`. "Found in" = `producedByRunId`; "Checked in" = `revalidation.runId`. Every string read from these files passes `clean()` (§6).
+- Records are read off the UI thread; the screen shows progress (§8.11 Loading) and keeps answering keys. Every record (findings, files in error, projects, runs, the live run's records and the thinking level Past runs reads again) is opened through one reader, `workspace::open_record`: it walks from the data folder one name at a time without following a link, opens only a regular file (never a FIFO or a device), and reads at most 64 MiB. A record behind a link, outside the data folder or too big is not read; Findings counts it as could not be read (§8.11). A record that fails to read or parse is counted and listed, never fatal (§8.11 Unreadable records).
+- Live run: batch counts from the stdout batch lines (cleaned); findings so far and cost so far from the file records of the run id, re-read when a batch completes. process prints no cost itself.
+- Enrich remote, read in the background when the Review opens:
+  - A `GIT_*` variable that the workspace `.env.local` or `.env` sets and the environment does not refuses enrich: deepsec loads those files before it runs git.
+  - `git rev-parse --show-toplevel`, run in `<workspace>/data`, must be the data folder itself. Else enrich is refused: `<data> is inside the git work tree <top>, not the top of its own repository. deepsec's git add -A would also commit and push files outside the data folder. Make the data folder its own repository (git init there), then open this review again.` No repository at all reads as no remote.
+  - Then every URL of `git remote get-url --push --all origin`, the addresses `git push origin` really sends to (they can differ from the fetch URL), each without credentials (`user:token@` removed) and cleaned. No origin: no remote. An empty answer is refused (`git did not say where origin pushes in <data>. Check git remote -v there.`).
+  - The branch is `DEEPSEC_DATA_BRANCH` from deepsec-tui's environment, else `main`. A value deepsec refuses (empty, or a character other than letters, digits and `. _ / -`) is shown as an error and blocks enrich.
+  - Push settings, read with git in the data folder: push.followTags on, remote.origin.mirror on, push.recurseSubmodules on-demand or only (or submodule.recurse on without it), a setting git cannot read, or any executable hook in git's hooks folder (core.hooksPath when set; .sample files do not count) refuses enrich, naming the setting and the git command that fixes it. remote.origin.push and remote.pushDefault are shown on one line (`… set; git ignores them here, because deepsec names origin and HEAD:<branch>.`).
+  - At the launch every one of these facts and DEEPSEC_DATA_BRANCH is read again; any difference refuses the launch: `The git facts you confirmed for enrich changed since the review (<what>). Nothing was started; open the review again and check what it shows.` An enrich draft that never passed the Review is refused too. What happens after the launch cannot be checked: deepsec pushes when enrich has finished, minutes later, and the repository, the git config, the hooks, the `.env` files or deepsec's environment can change in that time; deepsec-tui cannot hold the repository (`git_scope::recheck`).
+  - Git's output never reaches the screen uncleaned, and nothing in the workspace data changes what the git block shows.
+- Owners are personal data: names are hidden until `o` is pressed (§8.8), and e-mail addresses are never shown, in lists or in the detail. The prototype uses invented names, providers, models and paths only.
+
+## 8. Screens
+
+Plain-text renderings of every state are in `docs/design/screens/` (`<nn>-<state>.<w>x<h>.txt`): every state at 120x36 and 80x24, the screens whose layout changes with width also at 100x30, the review screens with many settings at 80x24, and the too-small screen at 79x23. 80x24 is the minimum size. The notes below give the layout and the wording that the files do not make obvious.
+
+### 8.1 Home (`01-home`, `37-home-resumable`, `38` to `40` hand-over results)
+- Wide: box `Commands` (72 wide, focused) left; right column: box `Workspace` (Workspace folder, Project, Code folder, Last run, Projects `<n> here; p picks another`; label column 18, values wrap) over a box titled with the selected command (about text, then Cost, Git (enrich only), Runs, Needs, Command rows, label column 10, values wrap). The right column scrolls as one when it is taller than the body.
+- Rows: group heading (BOLD, from b+2) then commands from b+4: name 13 (BOLD), description, cost tag 13. Paid: `$ costs money` (`$` in cost style). Free: `free` (`text`). In-app entries (findings, past runs) have no tag. Wide puts a blank line between groups; narrow does not (5 headings + 14 commands = 19 rows = the inner height at 80 × 24).
+- Groups: Set up (init, setup, init-project), Find (scan, process), Check (revalidate, triage), Share (enrich), Read results (findings, past runs, report, export, status, metrics).
+- Narrow: the box title right shows `project <id>` unless a scroll marker needs the room; the context line shows the cost sentence of the selected command: `$ Uses AI and costs money on your provider account.` / `Free. No AI.` / enrich: `! Free, but ends with a git commit and push of the data folder.` / init, setup: `$ Costs money. deepsec takes over the terminal until it ends.`
+- Resumable run: when the project has an unfinished process or revalidate run, the Workspace box adds the row `! Last process run is unfinished. Past runs, then r, resumes it.` (run records hold no batch counts, so the sentence gives none) (wrapped). Narrow: the same sentence replaces the cost sentence on the context line while the cursor is on that command or on past runs.
+- Cursor starts on process. enter starts the flow of the row.
+- Hand-over: init and setup hand the terminal to deepsec after the review. On return the context line shows the true result and keeps it until a key is pressed:
+  - exit 0: `✓ deepsec <cmd> finished.`
+  - exit code n ≠ 0: `✗ deepsec <cmd> stopped with exit code <n>. Nothing more was started. Run setup to continue.`
+  - exit 2: `! deepsec <cmd> stopped because it needs input it was not given, such as a model choice (exit code 2). Nothing more was started. Run setup to continue.`
+  - exit 3: `! deepsec <cmd> stopped at its cost or time limit (exit code 3). Nothing more was started. Run setup to continue.`
+  - SIGINT or exit 130 (ctrl+c inside deepsec): `□ deepsec <cmd> was stopped with ctrl+c. Run setup to continue from the last finished step.`
+  - exit 143: `✗ deepsec <cmd> was ended by SIGTERM (signal 15). Run setup to continue.`
+  - any other signal: `✗ deepsec <cmd> was ended by <SIGNAME> (signal <n>). Run setup to continue.`
+  - deepsec could not start: no hand-over happens; the Review stays (§8.11 Launch failure).
+- Hints: `? help   ↑↓ move   enter open   p project   q quit`
+
+### 8.2 Project picker (`02-projects`, `41-projects-empty`)
+- One box `Projects in <workspace>`, right: `<n> projects`. Columns wide: current marker at b+2 (`●` = current), Project 24 (mid), Code folder (fill, mid), Files 7 (right), Findings 10 (right), Last run 26 (end). Narrow: Project 24 (mid), Files 7, Findings 10, Last run (fill, end); the context line holds `<id>  ·  <code folder>  ·  last run <last run>` built from parts (§6). Last run is `<kind>, <Mon D HH:MM>, <state>` in local time, the same form as Home and Past runs (`ui/time.rs`).
+- enter picks and pops (hint `enter pick`); context: `✓ Project is now <id>.` Filter empty state: `No project matches "<text>".` / `esc clears the filter.` No projects: `No projects in <workspace>.` / `Run init-project from Home to add one.`
+
+### 8.3 Model picker and thinking (`03` to `06`, `42-error-no-models`)
+- Box `Models from your Pi config`, right `<n> models` or `<n> of <total> match`. When the list is scrolled into a provider's models, the first row shows that provider's heading. Rows grouped by provider (heading BOLD; a user-defined provider adds `added by you in models.json`). Row from b+4: model id (fill, mid), display name 30 (wide only), `thinking` / `no thinking` 11. Natural sort of ids.
+- The cursor starts on the model of the last launch of this command; if none, on Pi's default model, whose row ends `(your Pi default)`; if Pi has none, on the first row.
+- Wide: box `Selected model` 46: full id (wrapped, BOLD), Name, Provider (`(Pi built-in)` or `(yours, models.json)`), Thinking (supported levels or `not supported; the level has no effect`), then `Runs <cmd> with this model through Pi.` and who pays, by the Review's paid-block rule (§8.6) for the draft as the pick makes it: `The cost goes to the <provider> account in your Pi config.` / `The cost goes to your Vercel AI Gateway account.` / `The cost goes to the service at the Provider base URL you set.` / `deepsec sends it through Vercel AI Gateway, which bills it, not your <provider> account.` / `Which account pays is decided by deepsec. <reason>` (init, setup, a workspace config route, unknown catalog or gateway key); the other-provider line of §8.6 follows when it applies (`ModelsScreen::cost_note`). Narrow: the context line holds the full id (wraps).
+- Filter matches `provider/id` and the display name. No match: centred `No models match "<text>".` / `esc clears the filter.`; enter does nothing.
+- Thinking (only after the model step; triage has neither): box `Thinking level`; intro `Model <id>. Deeper thinking finds subtler problems but takes longer and costs more.`; rows: label 28 (BOLD) + explanation (wraps under itself). Only levels the model supports appear, plus the default row; when some are missing a line says `This model supports <levels>; the other levels are not offered.` The Pi `defaultThinkingLevel` row reads `<level>  (your Pi default)` and holds the cursor at start; when Pi has no default, the cursor starts on `medium` (or the nearest supported level below it), never on the deepsec default row.
+- No enabled models: error screen (§8.10).
+
+### 8.4 Settings form (`07`, `08` process; `09` export; `43-form-error`, `57-form-option-list`)
+- Box `Settings for <cmd>` (78 wide at 120+, full width below). Row 1: recap `Project <id>   Model <id>   Thinking <level>` in one row, model `fit(mid)`; the level reads `deepsec default (xhigh)` when unset. Then the field rows, the Advanced row and the `[ Review and run ]` button, which scroll. The bottom 4 inner rows are the help area, pinned: a rule, then 3 rows in this order: the error summary (§6 Validation) when there are errors, the help text, `Value <full value>` when the selected value is cut, `Flag <flag>    Default <default text>`; what does not fit of the help text is dropped first (it is in help, `?`).
+- Field row (§6 Row columns): `›` b+1, `●` b+2, label from b+4 in a 31-cell column, value (fill, `fit(mid)` for paths, `fit(end)` otherwise). Choice values show `‹ value ›` when the row is selected. Toggles: `[x] on` / `[ ] off (default)`. Text and numbers: enter starts typing, enter saves, esc or ctrl+c cancels, an empty value returns to the default. Context line on a text row: `enter, then type`; while typing: `enter saves · esc cancels`.
+- Choice rows, toggles and radio rows: §6 Choice rows and enter.
+- Exclusive group (process `Files to investigate`, export `Format`): at 120+ columns a heading row plus one radio row per option, the default option followed by `(default)`; an option with a value shows an indented sub-field row under it once chosen. Below 120 columns the group is one choice row with the short option label (`All waiting files`, `Changed since a ref`, `Staged changes`, `Uncommitted files`, `Only these files`, `Files from a list`; export `One JSON file`, `Markdown folder`), `(default)` after it only when it fits, and the sub-field row under it.
+- Errors: directly under the field or sub-field, plus the pinned summary (§6 Validation).
+- Wide right box `Command line`: the live command line by the rule of §6 Command line (exact bytes, breaks only between arguments, long arguments broken with `↩`, 2-cell continuation indent, never cut); with errors it reads `Fix the settings marked ✗ to see the command.` Then `<n> changed setting(s):` and one `● <label>` per change, or `All settings use the deepsec default.`
+- Provider pin (process and revalidate): when a Pi model is picked, deepsec-tui fills `Provider for the overrides` (`--ai-provider`) with the model's provider, so deepsec uses that account and not a copy of the model on Vercel AI Gateway (deepsec 2.3.16 prefers the gateway copy whenever its catalog has one). The row reads `<provider> (set by deepsec-tui)` and the changed list `● Provider for the overrides (set by deepsec-tui)`. The pin is not set when the model is a Vercel AI Gateway model, when the user set a provider or a Provider base URL, when the workspace config may set an `ai` route (deepsec-tui sets the pin only when it can show that the config's default-exported object has no top-level `ai` key, no spread and no computed key; anything else, an unreadable file included, counts as a route; `config_route.rs`), in script mode (`--for`; scripts print what they printed before the pin existed), or after the user cleared the field; it follows a new model; `d` on the row or an empty value clears it for this draft, `x` brings it back. It is never saved in presets or the last used settings, and `q` does not count it as a change. init and setup never get it: there `--ai-provider` alone selects the gateway route.
+- `q` with changes: the discard dialog (§5, `56-discard-dialog`).
+- Not shown: `--agent` (always pi, emitted for AI commands), `--cyber-access-program` (Codex only), `--exclude-false-positive` (deprecated no-op).
+- Field wording: tables in §9.
+
+### 8.5 Presets (`10`, `11`, `44-preset-stale`)
+- Wide: list box `Presets for <cmd>` 60 wide (right `<n> saved`) + box `What it sets`. Narrow: the two boxes are stacked (list height = rows + 3, at most half the body).
+- Rows: `+ Save the current settings as a preset`, `Last used settings` (saved after every launch, date right), then named presets (name, date right). Detail: Model, Thinking level, every saved setting (label 32, value wrapped), then `Everything else: deepsec default.` On the save row the detail explains: `Saves the model, the thinking level and every changed setting under a name. Presets live in this file, never in the workspace:` and then the real path of `presets.json` on rows of its own, broken after a `/`. When the current settings hold values that are never saved, the detail adds `Never saved (project, run or secret values): <labels>.`
+- enter on a preset loads it into the form and pops (hint `enter load`): `✓ Loaded preset <name>.` / `✓ Loaded your last settings.` enter on the save row opens dialog `Save as preset`: `Saves the model, the thinking level and <n> changed settings for <cmd>.`, input `Name`, buttons `[ Cancel ] [ Save preset ]`; empty name: `✗ Give the preset a name.` under the input. `x` on a named preset: dialog `Delete preset?` / `Delete the preset <name>? This cannot be undone.` / `[ Keep it ] [ Delete ]`. x on the first two rows: `This row cannot be deleted.` `n` on a named preset: dialog `Rename preset` / `A new name for the preset <name>.`, input `Name` filled with the old name, `[ Cancel ] [ Rename ]`; context `✓ Renamed preset <old> to <new>.`; a name already in use is refused under the input. n on the first two rows does nothing.
+- Stored values are the form map (field id → raw text) plus keys `model` and `thinking-level`, without the values that are never saved: `project-id`, `run-id` (bound to one workspace and run) and `ai-header` (can hold a credential), and without the provider pin. Old files that hold such values are cleaned when Presets opens and when the last used settings are recorded. Loading never restores them; the form keeps its own. Every change re-reads the file under an exclusive lock (`.presets.lock`, mode 0600) and writes it atomically, so two deepsec-tui windows do not lose each other's presets. A change waits at most 1 s for the lock (`presets::LOCK_WAIT`), then fails with a note that another deepsec-tui is changing the presets. The last used settings are recorded by a background job at each launch, never on the interface thread: a store error, the busy lock included, arrives later as the warning `! Could not save these settings as the last used ones: <reason>` (added after any note already on the context line, such as the hand-over result) and never blocks or delays the launch (`App::record_last_used`). Stale fields on load: §8.11.
+
+### 8.6 Review and launch (`12` process, `13` enrich, `14` export, `45-review-invalid`, `46-review-init`, `47-review-enrich-no-remote`, `58-review-many-settings`)
+One box `Review: <cmd>` in three bands. Label column 12 (`text`).
+
+1. **Pinned top** (never scrolls):
+   - `Command line` (BOLD heading), then the exact argv by the rule of §6 Command line (it follows ASCII mode; never cut). `c` copies the same line with OSC 52; context: `✓ Sent the command line to the clipboard. Some terminals ignore this; select it with the mouse there.`
+   - Then exactly one block:
+     - **Paid** (process, revalidate, triage): a head (BOLD, after `$`) that names who bills the run, from deepsec 2.3.16's model resolution:
+       - the provider pin, a provider set by the user that equals the model's provider, or a model with no gateway copy and no gateway key in sight: `This run uses AI and costs money on your <provider> account.`; with the pin, the next line says `deepsec-tui set Provider for the overrides (--ai-provider) to <provider>, so deepsec uses your <provider> account and not a copy of the model on Vercel AI Gateway. Clear it under Advanced in the settings to let deepsec choose.`
+       - a Vercel AI Gateway model: `This run uses AI and costs money on your Vercel AI Gateway account.`
+       - a Provider base URL that applies to the model's provider: `This run uses AI and costs money: deepsec sends it to the Provider base URL you set, and the service there bills it.`
+       - no pin and deepsec's catalog (the full catalog, before `enabledModels`) has the model on Vercel AI Gateway (`vercel-ai-gateway`, id `<provider>/<id>`): `This run uses AI and costs money: deepsec sends it through Vercel AI Gateway, which bills it.` / `deepsec's model list has <provider>/<id> on Vercel AI Gateway too, and deepsec picks that copy, not your <provider> account. To use your <provider> account, set Provider for the overrides (--ai-provider) to <provider> under Advanced.`
+       - when it cannot be told (no catalog could be read; the workspace config may set an `ai` route, which reads `The workspace config <file> decides the route: it sets an AI route (ai), or deepsec-tui cannot show that it does not, and deepsec applies that route to this run.`; `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN` or a gateway base URL in the environment or the workspace `.env` files with no pin): `This run uses AI and costs money. Which account pays is decided by deepsec.` and the reason, plus the fix above unless a config route applies;
+       - triage, which has no Pi model: `This run uses AI and costs money on your provider account.`
+       - when Provider for the overrides names another provider than the model's: `Provider for the overrides (--ai-provider) is <o>, not <p>: the run goes to your <p> account (or: Vercel AI Gateway), not to <o>, and the override settings apply to <o> only.` (`review::other_provider_line`)
+       Then one of `deepsec has no spending cap for <cmd>. <limit> (<n>) limits the work.` / `Nothing here limits the cost. <limit> is the simplest cap.` / `deepsec has no spending cap for <cmd>.` (commands without a limit), where `<limit>` is the label of the command's `--limit` setting (process: Most files to investigate; triage: Finding limit); then, when a past run of the command on this project has a cost, `Your last <cmd> run here cost $<x>.` from the newest such run (a newer run without a cost does not hide it; run records hold no batch counts)
+     - **Hand-over** (init, setup): `$ This run uses AI and costs money. Which account pays is decided by deepsec.` / `deepsec <cmd> chooses how it reaches the model itself (its credential route, --model-auth), and the workspace config can set that route; it can be Vercel AI Gateway.` / `deepsec has no spending cap for <cmd>. It takes over the screen until it ends; ctrl+c inside it stops the run, and setup continues it.`
+     - **Git** (enrich), its own label column 10 indented 2: `! enrich commits and pushes with git when it ends` (marker in danger, text BOLD); `Remote    origin <url>`, one row (or more, wrapped) for each push URL of §7; `Branch    <branch>` (`DEEPSEC_DATA_BRANCH` or main; a refused value shows `✗` and the reason); `This publishes your findings (file paths, code snippets, owner names) to that remote. Anyone with access to it can read them.` (with several push URLs: `to each of these URLs. Anyone with access to one of them can read them.`); `In <workspace>/data, its own git repository, deepsec then runs:` and the four git commands indented 2 (`git add -A`, `git commit -m "enrich: <project> (<n> files)"`, `git pull --rebase origin <branch>`, `git push origin HEAD:<branch>`); `Set DEEPSEC_DATA_BRANCH to push another branch.`; then the input row `Type push to confirm   <input>` in form-row columns. While git is read the Remote row reads `checking…` and the button is disabled with `checking the git remote…`. Preflight, each refusing enrich: no remote (`✗ No git remote in <workspace>/data. enrich would fail at the push.`, button reason `add a git remote first`); the data folder is not the top of its own repository (button reason `make the data folder its own git repository first`); a `GIT_*` variable in the workspace `.env.local` or `.env` (`remove <name> from <file> first`); an empty push URL list (`fix the git remote first`); a push setting or hook of §7 (`turn off push.followTags first`, `turn off remote.origin.mirror first`, `turn off pushing submodules first`, `remove the git hooks first`, `fix the git setting <key> first`). In each case the Remote row shows `✗` and the whole reason from §7, the git commands and the input row are not drawn, and `[ Enrich and push ]` stays disabled. A refused `DEEPSEC_DATA_BRANCH` keeps the block but disables the button with `fix DEEPSEC_DATA_BRANCH first`.
+     - **Free**: `✓ Free: no AI is used.`
+     - **Script** (`--for`): `✓ Nothing runs: deepsec-tui prints the selection for your script.`; the button reads `[ Print the selection ]`, focus starts on it, and enter prints and quits.
+     - **Invalid** (values fail validation, §8.11): `✗ Fix <n> settings first: <labels>.` Nothing can run.
+2. **Details** (scrolls with ↑↓ whatever has focus): a rule row `─ Details ─`, then Command (`<cmd> — <description>`), Program (the absolute path of the deepsec every launch starts, shortened with `~`, or why there is none; not in script mode), Project (`<id>  (<code folder>)`), Model, Thinking (`deepsec default (xhigh)` when unset), Resumes (`run <id>`, when run-id is set), Settings (one row per changed setting: label, value BOLD, the pin marked `(set by deepsec-tui)`; then `Everything else uses the deepsec default.`; or `All deepsec defaults.`). The run id and the project appear once, in Resumes and Project, never again under Settings. Paths (Program, Project, path settings) break after a `/`. When the band is shorter than its content, the bottom border shows `↓ <n> more` and, once scrolled, the rule row shows `↑ <n> more` at its right end.
+3. **Pinned bottom**: a blank row, then the button row on the last inner row: `[ Back to settings ]` (every flow has a settings screen; from Past runs or the run view it opens the form on the same settings), then `[ Run <cmd> · costs money ]` / `[ Run <cmd> ]` / `[ Enrich and push ]` / `[ Hand over to deepsec <cmd> ]` (paid, focus starts on Back).
+
+**Height rule.** Inner rows: 31 at 120x36, 25 at 100x30, 19 at 80x24. Pinned top + Details rule + pinned bottom (2) are drawn first; Details gets the rest, at least 1 row. Measured in the prototype at 80 × 24: the enrich pinned top is 15 rows (heading, a 1-row command line, a blank row, the git block of 12 rows), leaving 1 Details row; process with eight changed settings and a 45-cell model id has a 5-row command line and a 3-row paid block plus the last-run line (11 rows), leaving 5 Details rows (`58-review-many-settings.80x24`). The paid and git blocks therefore never leave the screen at the minimum size. If the pinned top alone does not fit (a command line of more than 8 rows at 80 × 24), the pinned top becomes scrollable too, focus starts on `[ Back to settings ]`, and the Run button stays disabled with `scroll to the end of the command first` until the last row of the pinned top has been on screen once in this visit. The button row is always pinned.
+
+**Focus and scroll.** The focusable controls are the input (enrich, in the pinned top) and the buttons (pinned bottom), so focus is never off screen. Opening the review never puts focus on a control that is not drawn.
+
+**Context line per focus:** Back `enter goes back to the settings. Nothing has run.` (from Past runs or the run view: `enter opens the settings. Nothing has run.`); Run in script mode `enter prints the selection and quits.`; Run (paid) `$ enter starts the paid run.`; Run (free) `enter starts the run.`; input `Type push, then enter.`; Enrich button `enter runs enrich, which then commits and pushes the data folder.`; Hand over `$ enter hands the terminal to deepsec <cmd>; it costs money.`; a disabled button: its reason.
+
+### 8.7 Live run view (`15` to `21`, `48-run-quiet`, `49-run-stopping`, `50-run-start`, `51-run-nobatch`)
+- Summary box titled `<cmd> · <project>`, right: status marker + word in `text` (`▶ running`, `✓ done`, `! done, 11 new findings`, `□ stopped`, `✗ failed`, `! out of credits`, `□ stopping…`). Inner rows, label column 10:
+  1. status sentence (BOLD, marker first; wraps to a second row when needed and the box grows by one row),
+  2. `Batches` bar (40 cells at 120+, 20 below) + `<done> of <total> done · <n> running · <n> failed`; the failed count is never dropped,
+  3. `Findings` six severity counts `<marker> <WORD> <n>` separated by 2 spaces (zero counts DIM; at most 60 cells, fits at 80),
+  4. `Cost $<x> so far   Time <m>m <ss>s` (an unknown cost reads `not known yet` while running and `unknown` after the end, never `$0.00`; a cost known for only part of the run reads `$<x> + unknown`), and at 120+ on the same row `   Model <id> · <level>` with the model `fit(mid)`,
+  5. narrow only: `Model <id> · <level>`, model `fit(mid)`.
+  The box is 7 rows tall at 120+ and 8 below; +1 when the status wraps. The log gets the rest (at least 11 rows at 80 × 24).
+- Log box (focused, rest of the body), right: `following newest` or `paused · G jumps to newest`, bottom right `↓ <n> newer` when paused. The first log line is the command line (gutter `$`). Column 0 is a gutter: `✗` on lines with "failed" / errors, `✓` on "complete" lines. Every line is cleaned (§6); agent "thinking" lines are DIM. Long lines wrap. Scrolling up pauses following; `G` resumes it. Keep the last 5,000 lines.
+- Status sentences and end states: table in §9. Keys while running: `? help   esc stop run…   ↑↓ scroll log   G newest   q quit` (ctrl+c also opens the stop dialog). After the end: `enter open findings` (findings), `r resume` (stopped, out of credits), `r review and run` (failed), scroll, newest, `esc back` to Home.
+- Stop dialog: `Stop this run?` / `deepsec will finish the batches already running, then stop.` / `Finished batches are kept. Resume later from Past runs.` / `ctrl+c again forces a stop and can lose the batches in progress.` / `[ Keep running ] [ Stop run ]`. Stop sends SIGINT to the child process group; the view then shows Stopping (§8.11).
+- Mapping from exit, in this order (deepsec 2.3.16 exits 0 or 1 for every command it runs in this view; 2 and 3 have a meaning only for init and setup, which hand over instead): a stop the user asked for and a non-zero exit = stopped; a "quota/credits exhausted" line = out of credits; ended by a signal = failed, `Failed: deepsec was ended by <SIGNAME>. r runs again.`; exit 0 with new findings = findings, with deepsec's "nothing to do" line = `Nothing to do: <reason>.`, else done; exit 1 with findings in direct mode (`--diff`, `--files`, … exit 1 on findings) and no errored batches = findings, else failed; exit 130 or 143 (deepsec's own handler after a SIGINT or SIGTERM it got from elsewhere) = failed as ended by SIGINT or SIGTERM; any other code = failed, `Failed: deepsec exited with code <n>.` plus the failed batch count, with the last error line on the context line `✗ Last error: <line>` (wraps to 3 rows; the whole line is in the log).
+- `q` on a finished run quits deepsec-tui with deepsec's own exit code (`--help`, Exit codes).
+- stdout: the child's stdout and stderr lines go to the log. When deepsec-tui's own stdout is not a terminal (`deepsec-tui > out.json`), the child's stdout bytes are also copied there unchanged, for every command of this view, so `export` or `status` output can be captured. The copy runs on its own thread behind a bounded queue; a slow reader slows only stdout, never the log of stderr. A write error, or a copy still running 10 s after the child's exit, puts `✗` in the log and adds `The copy of deepsec's output to stdout is incomplete.` to the end state, and `q` then exits with 74 instead of 0 (a non-zero code of deepsec is kept). A reader that closes the pipe stops the copy with `The reader of stdout closed early; copying stopped there.` and keeps deepsec's code. init and setup inherit the terminal's stdin, stdout and stderr.
+- Process groups: the monitored child leads its own process group; leaving the app (quit, SIGTERM, SIGHUP, a panic) sends SIGTERM to that group and SIGKILL after 5 s. init and setup run in their own process group too, which is the terminal's foreground group while they run, so ctrl+c and ctrl+z reach deepsec, not deepsec-tui; a SIGTERM or SIGHUP to deepsec-tui during the hand-over goes to the whole group, and what is left of it after 5 s gets SIGKILL. When deepsec-tui itself is killed with SIGKILL, only the direct child gets the parent-death SIGTERM (Linux); helper processes that deepsec started can stay.
+
+### 8.8 Findings (`22` to `27`, `36-findings-ascii`, `52-findings-loading`, `53-findings-unreadable`, `54-error-detail`)
+- Wide: list box `Findings in <project>` 70 wide + detail box `Finding`. Row 1 of the list: `<n> of <total> shown   Severity: <any | X and up>   Check result: <open (<k> resolved hidden) | any | verdict>   Search: "<text>"`, wrapped to 2 rows rather than cut. Row 2: DIM column headers. Rows from b+4: severity 6, check 15 (marker + word), title (BOLD, fill, `fit(end)`); at 120+ columns each finding takes two lines, the second holds the path (`text`, `fit(mid)`) under the title. Narrow: check column 5 (marker + code), one line per finding, path of the selected one on the context line, enter opens the detail screen.
+- Default filter: Check result `open` = not checked, true positive, uncertain (the resolved ones are hidden as deepsec export does). Sort: severity, then path.
+- Detail (wrapped at spaces; a path that must break breaks after a `/`; ↑↓ scroll when the detail pane has focus): title BOLD; Severity, Check (+ reasoning), File (`<path>  lines <a>–<b>`), Type (`<slug>, confidence <c>`), Owners (teams, then `<n> people hidden, o shows names`; after `o` the names, the first recent committer marked `(last committer)`, and `<n> without a name`; e-mail addresses are never shown; the choice carries between the list and the narrow detail screen), Found in (`run <id>`), Checked in (`run <id>` or `not checked yet`); headings `What is wrong`, `How to fix it`. Label column 11.
+- `f` opens the filters panel (box `Filters` top right, 60 wide): Severity, Check result, Type, Path prefix, Agent, Sort, Search; ←→ change, enter types on Path prefix and Search, `x` removes all, enter or esc closes; shows `<n> of <total> findings match.` While it is open the list uses the unfocused border. `x` on the list removes every filter: `✓ Filters removed: all <n> findings shown.`
+- `e` opens `Files that ended in error`: intro `These files were not investigated because their batch failed. process retries them on its next run.`; rows `✗ <path>` (+ run id at 120+); the context line holds `<path>  enter shows what is known`. In `Records that could not be read` each record shows its first error on the row under its path (`fit(end)`; the detail holds the whole text). enter opens `Error in <file name>`: Path, Last run, Scanned, Spots (candidate spots from the scan), then where the message can be found: deepsec 2.3.16 keeps no error text in the file record; the log of the process run that failed has it, on a line that starts with `Batch` and says `failed`. Last run is the newest run that read or scanned the file. The text scrolls; esc goes back. Empty: `No files ended in error.` A second section `Records that could not be read` lists the records that gave no finding at all (I/O error, bad JSON, a FIFO or device, a link outside the data folder, too big or too deep); a third, `Records read with problems (some findings or fields left out)`, lists records that were read with a skipped finding or field (§8.11).
+- Empty, filtered: `No findings match these filters.` / `<n> findings are hidden by them. x removes every filter.`
+- Empty project: the list box shows only `No findings in <project> yet.` / `Run scan (free) to find candidate spots,` / `then process (costs money) to investigate them.` / `esc goes back to Home, where both commands are.`; no filter row, no column headers, no detail pane; hints `? help   esc back   q quit`; the context line is empty.
+
+### 8.9 Past runs (`28`, `55-runs-empty`)
+- Box `Past runs of <project>`, right `<n> runs`, hints `? help   ↑↓ move   r resume   esc back   / filter   q quit` (enter does what r does and is not hinted), newest first, cursor at b+1 and rows from b+4 like every list (§6 Row columns), 1-cell gaps. Started is local time, `Nov 24 13:15`, the same form as Home and the Project picker (`ui/time.rs`). Columns wide: Started 14, Command 12, State 14 (marker + word: `✓ done`, `◇ unfinished`, `✗ failed`, `▶ running`; a phase deepsec-tui does not know shows as `?` and its text), Files 9 (right; files scanned or processed, because run records hold no batch counts), Outcome 12 (right), Cost 9 (right; `free` for scan, `unknown` when the record has no cost, never `$0`), Model 22 (mid), Run id (fill, mid; 12 or more at 120). Narrow: Started 14, Command 12, State 14, Outcome 12 (right), Cost 9 (right) = 65 cells; each header is aligned with its values on the same edge. Context line, parts in priority order: `run <full id>`, `<model> · <level>`, then `still running in another terminal`, `running on <host>`, `r resumes` (unfinished or failed process or revalidate), or `r runs it again` (failed scan); narrow adds `<n> files`; then `took <duration>`.
+- A record whose phase is running shows `▶ running` only while its pid is alive and is a deepsec process on this host. When the process is gone (or the pid now belongs to another program) the run shows `◇ unfinished` and can be resumed. A run recorded as running on another host shows `running` and is not resumed from here: `This run is recorded as running on <host>; deepsec-tui cannot check that machine. Resume it there.`
+- r or enter on an unfinished or failed process or revalidate run fills the form from the run (model, thinking, settings, `run-id`) and opens Review, which re-validates (§8.11). Messages: `This run is still going in another terminal. Resume works once it stops.` / `This run is finished; there is nothing to resume.`
+- Empty: `No runs yet.` / `Run scan or process from Home.`
+
+### 8.10 Help, too small, errors (`29`, `33`, `30` to `32`, `42`)
+- Help replaces the body with box `Keys: <screen title>`, right `esc or ? closes`; two columns at 120+ (this screen | everywhere + legends), one column below; key column 10; every line wraps in its column. The Symbols section lists every symbol of §3 that the current screen can show, with its word. Context line: `↑↓ scroll · esc closes`.
+- Error screens are full-body, a centred block (≤ 72 wide), wrapped, scrolling with ↑↓ when taller than the body; content never touches a border. `✗ <title>` BOLD, the cause, `How to fix it`, bullets. The header shows no project and no workspace.
+  - No Pi config: `No Pi config found` / `deepsec-tui reads providers and models from Pi. There is no Pi config at <path>.` / `· Run pi once; it creates the config.` `· Or start deepsec-tui with --agent-dir <folder> if your Pi config is somewhere else.` `· Commands that need no model (scan, report, export, status, metrics, findings) work without it: enter continues.` Keys: help, enter continue, r check again, q quit.
+  - Pi config unusable: `The Pi config cannot be used` / `deepsec-tui reads providers and models from Pi, and reading them failed: <message>` / `· Fix the file and setting named above, then press r to check again.` and the enter line as above.
+  - Opened from a command that needs a model (not at start), the last bullet of the three Pi errors reads `This command needs a model; esc goes back.` (No Pi config: `This command needs a model. Commands that need no model (…) work without it: esc goes back.`) and there is no enter key.
+  - No models: `No models in your Pi config` / `Pi found no enabled models in <path>.` / `· Check enabledModels in settings.json, then press r.` `· Commands that need no model still work: enter continues.` Keys as above. `<path>` is the Pi config folder.
+  - At start (before Home was ever shown) the header crumb is the error title alone (`deepsec-tui › No Pi config found`), not `Home › …`; the enter hint names where it leads: `enter go to Home` (Pi errors), `enter open init` (no workspace).
+  - No workspace: `No deepsec workspace here` / `deepsec-tui looked in <start folder> and in every folder above it for deepsec.config.ts (or .mjs, .js, .cjs), or a .deepsec folder holding one or a data folder, and found none.` (the search: in each folder from the start folder upwards, nearest first, a config file in the folder itself, else its `.deepsec` child when that holds a config file or a `data` folder) / `· Start deepsec-tui inside a folder that has a .deepsec workspace, or one of its parents.` `· Or set one up here with init (uses AI, costs money): enter opens init, starting with its model step.` enter opens the init flow at its Model step; nothing runs before its Review. esc leads to Home, whose context line then reads `! No deepsec workspace here. Only init works.`
+  - deepsec missing: `deepsec is not installed` / `The command deepsec is not on your PATH, so nothing can run. Nothing was started.` / `· Install it: npm install -g deepsec` `· Then press r to check again, or restart deepsec-tui.`
+  - deepsec only on a relative PATH entry: `deepsec is only on a relative PATH entry` / `deepsec was found only through the relative entry <e> in PATH (or an empty entry (a leading, trailing or doubled :)). Such an entry points into whatever folder deepsec runs in, so deepsec-tui does not use it. Nothing was started.` / `· Put the folder that holds deepsec on PATH as an absolute path, or install deepsec: npm install -g deepsec` `· Remove relative and empty entries from PATH.` `· Then press r to check again, or restart deepsec-tui.` r: `✓ deepsec found.` or `✗ deepsec is still not in an absolute folder on your PATH.`
+  - deepsec is looked up once at start, in the absolute PATH entries only (an executable file named deepsec); every launch starts that absolute path (the Review's Program row), and the Pi catalog is read from the Pi copy bundled with that deepsec. Each launch checks it again; a launch that finds it unusable stays on the Review with the reason.
+
+### 8.11 Other states
+
+| State | When | Copy and behaviour |
+|---|---|---|
+| Loading (`52`) | opening Findings or Past runs while records are read | Findings: the list box title right reads `Reading <n> records…` and the context line `Reading <n> records… esc cancels.`; the list appears when every record is read; `esc` cancels reading. Below 300 ms nothing extra is drawn. Past runs: the box shows `Reading run records…` in its centre. |
+| Unreadable records (`53`) | a record in the data folder cannot be read or parsed, or was read with a skipped finding or field | a row under the filter row: `! <n> records could not be read. Findings may be missing. e lists them.`; when records were also read with problems, `! <n> records could not be read and <k> were read with problems. Findings may be missing. e lists them.`; with only those, `! <k> records were read with problems; some findings or fields may be missing. e lists them.` The counts are the rows of the two sections of Files in error (§8.8). Past runs: a warning on the context line, `<n> run records could not be read and are not listed. ? lists them.`, and help lists each file with its error. |
+| Run quiet (`48`) | no output line for 60 s while running | status: `Running. No output for <m>m <ss>s. A batch can take several minutes.` Back to the normal sentence at the next line. |
+| Before the first batch (`50`) | a batch command started, no batch line yet | `Batches   waiting for the first batch…` with no bar; Findings counts all 0. |
+| Stopping (`49`) | after the stop dialog, until the child exits | title right `□ stopping…`; status `□ Stopping. Waiting for <n> batches to finish; they still cost money.`; hints `? help   ctrl+c force stop   ↑↓ scroll log   G newest`; ctrl+c sends SIGTERM, then SIGKILL after 5 s, and the end state is stopped with `Forced stop: the batches in progress were lost.` |
+| Commands with no batches (`51`) | scan, report, export, status, metrics, enrich, init-project | summary box: status sentence, `Time` and, for a command that can cost, `Cost`; no Batches bar, no severity counts; the log gets the rest. |
+| Resumable run on Home (`37`) | an unfinished process or revalidate run exists | §8.1 |
+| Hand-over result (`38` ok, `39` exit code, `40` signal) | return from init or setup | §8.1 |
+| Preset with stale fields (`44`) | loading a preset or the last used settings whose model left the Pi config, whose level the model does not offer, whose field no longer exists, or whose value now fails validation | load what is valid; context line, one sentence per problem (up to 3 rows): `! Model <id> is no longer in your Pi config; kept <current>.` / `! Thinking <level> is not offered by <model>; kept <current>.` / `! <n> saved settings no longer exist and were skipped: <labels>.` Values that fail validation are loaded and shown with their error lines (§6), so the form shows them, never the Review. |
+| Review-step validation (`45`) | resume from Past runs, or any path into Review, with invalid values | the Review re-validates on open; Invalid block in the pinned top; Run disabled with `fix the settings first`; focus on `[ Back to settings ]`, which opens the form with the cursor on the first error. |
+| Empty Projects (`41`), Past runs (`55`), Files in error | nothing to list | §8.2, §8.9, §8.8 |
+| No models in Pi config (`42`) | config exists, no enabled models | §8.10 |
+| Option list (`57`) | enter on a choice row | §6 Choice rows and enter |
+| Discard dialog (`56`) | q on Settings or Review with changes | §5 |
+| Launch failure | deepsec fails to start (spawn error) | stay on the Review; the pinned top keeps the command line; context line `✗ Could not start deepsec: <reason>.`; nothing ran, no run record. |
+| Resume refused at launch | Run pressed with a run id set (`--run-id`) | checked just before the launch: the run must be a record of the project on the command line (with one project in the workspace it is that one); a record whose phase is running blocks while its process is alive (`Run <id> is still going in another terminal, so nothing was started. Resume it once it stops.`) or when it ran on another host; a run of another command is refused (`Run <id> is a <kind> run, not a <cmd> run, so <cmd> cannot resume it and nothing was started.`). A resume (process, revalidate) takes an exclusive lock on `<config>/locks/<hash of the run folder>-<run id>.lock` before it reads the record and holds it until its child has exited, also when the launch fails before a child exists; a second launch of that run from any deepsec-tui of this user on this machine is refused: `Run <id> is already running from deepsec-tui (here or in another terminal), so nothing was started. Resume it once that run has ended.` A resume started with deepsec itself, by another user or on another machine is not covered by the lock; against those only the running-record check applies, and it is not atomic with the launch. report's `Only this run` is a filter and is not checked. Each case stays on the Review with one sentence on the context line; nothing runs. |
+| Resized below the minimum | resize while any screen shows | too-small screen; a run keeps running (§4); the state comes back unchanged at the next big-enough resize. |
+
+## 9. Wording tables
+
+Generated from the prototype data (the single source for the prototype; copy into the Rust tables). Labels are sentence case, ≤ 30 cells, plain words; flags only in the help area.
+
+### Home commands
+
+| Group | Row label | Description | Cost tag | Flow |
+|---|---|---|---|---|
+| Set up | init | Create a workspace, run the first audit | `$ costs money` | Model > Thinking > Settings > Review > hand over terminal |
+| Set up | setup | Continue an interrupted init | `$ costs money` | Model > Thinking > Settings > Review > hand over terminal |
+| Set up | init-project | Add another project to this workspace | `free` | Settings > Review > Run view |
+| Find | scan | Find candidate spots with pattern rules | `free` | Settings > Review > Run view |
+| Find | process | Investigate candidates with AI | `$ costs money` | Model > Thinking > Settings > Review > Run view |
+| Check | revalidate | Re-check findings for false positives | `$ costs money` | Model > Thinking > Settings > Review > Run view |
+| Check | triage | Sort findings into P0, P1 and P2 | `$ costs money` | Settings (its own Claude model field) > Review > Run view |
+| Share | enrich | Add git history and owners, then push | `free` | Settings > Review > Run view |
+| Read results | findings | Browse findings in this project | (none, in-app) | in-app screen |
+| Read results | past runs | See past runs, resume unfinished ones | (none, in-app) | in-app screen |
+| Read results | report | Write a markdown and JSON report | `free` | Settings > Review > Run view |
+| Read results | export | Save findings as JSON or markdown files | `free` | Settings > Review > Run view |
+| Read results | status | Show file and finding counts | `free` | Settings > Review > Run view |
+| Read results | metrics | Totals and cost across all projects | `free` | Settings > Review > Run view |
+
+About text (right pane at 120+ columns):
+
+- **init**: Creates a .deepsec workspace for a codebase and runs the whole first audit: install, threat model, scan, AI investigation. deepsec draws its own full-screen dashboard while it runs.
+- **setup**: Picks up an init that stopped and resumes at the first unfinished step. deepsec draws its own full-screen dashboard while it runs.
+- **init-project**: Registers one more codebase in this workspace. Run setup for it afterwards.
+- **scan**: Runs pattern rules over the project and records every candidate spot. No AI, no cost. Run it before process.
+- **process**: An AI agent reads each candidate file and writes findings with a severity, a description and a fix.
+- **revalidate**: An AI agent reads each finding again and marks it true positive, false positive, fixed, uncertain or duplicate.
+- **triage**: A light AI pass that ranks findings by priority without reading code. Cheaper than revalidate.
+- **enrich**: Adds recent committers and owners to files with findings. When it ends, it commits the workspace data folder and pushes it with git.
+- **findings**: Lists findings with severity and check result. Filter, search and read each one.
+- **past runs**: Lists every run of this project with its cost. An unfinished process or revalidate run can be resumed.
+- **report**: Writes report.md and report.json for the project from the current findings.
+- **export**: Saves findings as one JSON file or as a folder with one markdown file per finding.
+- **status**: Prints the state of the project: files, findings by severity and recent runs.
+- **metrics**: Prints finding totals, cost and tokens for every project, by agent and model.
+
+### Settings: process
+
+| Section | Label | Kind | Default text | Flag | Help line |
+|---|---|---|---|---|---|
+| common | Files to investigate | one of (exclusive) | All files waiting for investigation | `--diff`, `--diff-staged`, `--diff-working`, `--files`, `--files-from` | Which files the AI reads. With a changed-files choice the command exits with code 1 when it finds something, so scripts can stop on it. |
+| | All files waiting for investigation | option | | no flag |  |
+| | Files changed since a git ref + sub-field "Git ref" | option | | `--diff <value>` | Compared with HEAD. Examples: origin/main, HEAD~3, v2.1.0. Error when empty: "Enter a git ref, such as origin/main or HEAD~3." |
+| | Staged changes (git index) | option | | `--diff-staged` |  |
+| | Uncommitted and untracked files | option | | `--diff-working` |  |
+| | Only these files + sub-field "Paths" | option | | `--files <value>` | Comma-separated paths, relative to the project root. Error when empty: "Enter at least one path." |
+| | Files listed in a text file + sub-field "List file" | option | | `--files-from <value>` | A text file with one path per line. Error when empty: "Enter the path of the list file." |
+| common | Most files to investigate | whole number | all files | `--limit` | Stops after this many files. A lower number makes a cheaper run. |
+| common | Batches in parallel | whole number | CPU cores minus 1 | `--concurrency` | How many batches the AI works on at once. Higher is faster, not cheaper. |
+| common | Only paths starting with | text | all paths | `--filter` | A path prefix such as src/api/. Files outside it are skipped. |
+| advanced | Files per batch | whole number | 5 | `--batch-size` | How many files the AI reads in one conversation. |
+| advanced | Most agent turns per batch | whole number | 150 | `--max-turns` | Caps the back-and-forth per batch. Lower can cut cost but may leave work unfinished. |
+| advanced | Redo finished files | text | off | `--reinvestigate` | A wave is one earlier re-investigation pass. space redoes every file; a wave number N skips files already done in wave N. |
+| advanced | Only these vulnerability types | text | all types | `--only-slugs` | Types are names such as xss or sql-injection; separate them with commas. |
+| advanced | Skip these vulnerability types | text | none | `--skip-slugs` | Skips a file when all of its candidate types are in this list. |
+| advanced | File list (JSON) | text | none | `--manifest` | A JSON file with an array of paths to work on instead of all waiting files. |
+| advanced | Include test and build files | on/off | off | `--no-ignore` | Changed-files choices skip tests, dist and similar folders. Turn on to include them. |
+| advanced | Write PR comment to | text | none | `--comment-out` | Writes a pull-request comment in markdown to this file, only when there are findings. |
+| advanced | Project folder override | text | from project.json | `--root` | Reads the code from another checkout. Rarely needed. |
+| advanced | Resume run with id | text | start a new run | `--run-id` | Continues an unfinished run. Past runs (on Home) fills this in for you. |
+| advanced | Provider for the overrides | text | the model provider; prefilled with it and marked `(set by deepsec-tui)` (§8.4) | `--ai-provider` | deepsec-tui sets it to the model's provider: the run uses that account, not Vercel AI Gateway. The next three settings change this provider. |
+| advanced | Provider base URL | text | from your Pi config | `--ai-base-url` | Sends requests to another URL, such as a gateway. |
+| advanced | API key variable name | text | from your Pi config | `--ai-api-key-env` | The name of an environment variable that holds the key. Never the key itself. |
+| advanced | Extra request headers | lines | none | `--ai-header` | One name=value per line. Each becomes its own flag. |
+
+### Settings: export
+
+| Section | Label | Kind | Default text | Flag | Help line |
+|---|---|---|---|---|---|
+| common | Format | one of (exclusive) | One JSON file | `--format md-dir` | One JSON file, or a folder with one markdown file per finding. |
+| | One JSON file | option | | no flag |  |
+| | A folder of markdown files | option | | `--format md-dir` |  |
+| common | Save to | text | show in the run log | `--out` | A file name for JSON, a folder for markdown files. |
+| common | Projects | text | all projects | `--project-id` | Comma-separated project ids to export. |
+| common | Lowest severity | choice | any severity / Low / Bug and up / High bug and up / Medium and up / High and up / Critical and up | `--min-severity` | Leaves out findings below this severity. |
+| common | Include resolved findings | on/off | off | `--include-resolved` | Resolved means fixed, false positive or accepted risk. They are left out unless this is on. |
+| common | Only confirmed true positives | on/off | off | `--only-true-positive` | Keeps only findings that revalidate confirmed. |
+| advanced | Only this severity | choice | any severity / Critical / High / Medium / High bug / Bug / Low | `--only-severity` | Keeps findings of exactly this severity. |
+| advanced | Only found today | on/off | off | `--discovered-today` | Keeps findings whose latest analysis ran today, local time. |
+| advanced | Only found on or after | text | any date | `--since` | An ISO date or time, such as 2026-11-01. |
+| advanced | Only these vulnerability types | text | all types | `--only-slugs` | Types are names such as xss or sql-injection; separate them with commas. |
+| advanced | Skip these vulnerability types | text | none | `--skip-slugs` | Comma-separated types to leave out. |
+| advanced | Only findings with an owner | on/off | off | `--require-owner` | Leaves out findings with no assignee and no team. |
+| advanced | Only from agent | choice | any agent / pi / codex / claude | `--only-agent` | Keeps findings that this agent backend produced. |
+| advanced | Only from wave | whole number | any wave | `--only-marker` | Keeps findings from this re-investigation wave number. |
+
+### Settings: enrich
+
+| Section | Label | Kind | Default text | Flag | Help line |
+|---|---|---|---|---|---|
+| common | Only paths starting with | text | all paths | `--filter` | A path prefix such as src/api/. |
+| common | Lowest severity | choice | any severity / Low / Bug and up / High bug and up / Medium and up / High and up / Critical and up | `--min-severity` | Only files with a finding at this severity or above. |
+| common | Enrich finished files again | on/off | off | `--force` | Redoes files that already have git history. |
+| advanced | Owner lookups in parallel | whole number | CPU cores minus 1 | `--concurrency` | Parallel requests to the ownership lookup. |
+
+### Key table
+
+| Id | Key | ASCII form | Hint label | Help text |
+|---|---|---|---|---|
+| help | `?` | `?` | help | Show every key for this screen. While typing, press esc first, or F1. |
+| move | `↑↓` | `j/k` | move | Move up and down. j and k work too. g and G (or Home and End) jump to the first and last row; PgUp and PgDn (or ctrl+u and ctrl+d) move a page. |
+| open | `enter` | `enter` | open | Open or choose the selected row. |
+| pick | `enter` | `enter` | pick | Make the selected project the current one. |
+| load | `enter` | `enter` | load | Load the selected preset into the settings, or save a new one. |
+| choose | `enter` | `enter` | choose | Choose the selected row and go to the next step. |
+| back | `esc` | `esc` | back | Go back one screen. Closes a dialog, cancels typing or clears the filter first. |
+| quit | `q` | `q` | quit | Quit deepsec-tui. Asks first while a run is going or when changed settings would be lost. ctrl+c does the same outside the run view and outside typing. |
+| filter | `/` | `/` | filter | Filter the list as you type. enter keeps the filter, esc clears it. |
+| pane | `tab` | `tab` | other pane | Move focus to the other pane. ← and → (or h and l) do the same. Only at 120 columns or wider. |
+| project | `p` | `p` | project | Pick another project in this workspace. |
+| edit | `enter` | `enter` | edit | Start typing in a text setting, or open the list of options of a choice setting. On a section row, opens or closes the section. enter saves the typed value, esc cancels it. |
+| toggle | `space` | `space` | toggle | Turn the selected setting on or off, step a choice, or pick the selected option. |
+| change | `←→` | `h/l` | change | Step a choice setting to the previous or next value. |
+| pickoption | `enter` | `enter` | pick | Pick the option under the cursor and close the list. |
+| save | `enter` | `enter` | save | Save the typed value. |
+| cancel | `esc` | `esc` | cancel | Cancel typing; the value stays as it was. ctrl+c does the same. |
+| f1help | `F1` | `F1` | help | Show every key for this screen while typing. |
+| keep | `enter` | `enter` | keep | Keep the filter and go back to the list. |
+| clear | `esc` | `esc` | clear | Clear the filter. |
+| next | `enter` | `enter` | next | Move to the next control. It never presses a button. |
+| reset | `d` | `d` | default | Set the selected setting back to the deepsec default. |
+| resetall | `x` | `x` | remove changes | Remove every change: set all settings back to the deepsec default. |
+| advanced | `a` | `a` | advanced | Show or hide the advanced settings. |
+| presets | `s` | `s` | presets | Open presets: load saved settings, or save these settings as a preset. |
+| run | `r` | `r` | review and run | Go to the review screen, where the run starts. Nothing runs before you confirm there. On a past run, prepares a resume. |
+| press | `enter` | `enter` | press | Press the focused button. |
+| buttons | `←→` | `h/l` | buttons | Move between the buttons. tab works too. |
+| scrollv | `↑↓` | `j/k` | scroll | Scroll the text. |
+| filters | `f` | `f` | filters | Choose severity and check-result filters. |
+| remove | `x` | `x` | remove | Remove: clears every filter, or deletes the selected preset after asking. |
+| errors | `e` | `e` | files in error | Show files whose investigation ended in an error. |
+| stop | `esc` | `esc` | stop run… | Stop the run, after asking. ctrl+c does the same. Finished batches are kept and the run can be resumed. |
+| force | `ctrl+c` | `ctrl+c` | force stop | While stopping: stop now. The batches in progress are lost. |
+| copy | `c` | `c` | copy | Copy the command line to the clipboard (OSC 52; some terminals ignore it). |
+| newest | `G` | `G` | newest | Jump to the newest log line and follow new lines again. |
+| scroll | `↑↓` | `j/k` | scroll log | Scroll the log. Scrolling up pauses following. |
+| scrolld | `↑↓` | `j/k` | scroll | Scroll the details of the review. |
+| findings | `enter` | `enter` | open findings | Open the findings of this run. |
+| resume | `r` | `r` | resume | Prepare a resume of this run on the review screen. |
+| cont | `enter` | `enter` | go to Home | Go on to Home. Commands that need no model (scan, report, export, status, metrics, findings) work there. |
+| openinit | `enter` | `enter` | open init | Open init, which sets up a workspace here, starting with its model step. Nothing runs before you confirm on its review screen. |
+| close | `enter` | `enter` | close | Close the filters panel. The filters you set stay; esc does the same. |
+| retry | `r` | `r` | check again | Check again after you fixed the cause. |
+| rename | `n` | `n` | rename | Give the selected preset a new name. |
+| owners | `o` | `o` | owners | Show or hide the names of the people who own the file of this finding. They are personal data; e-mail addresses are never shown. |
+
+### Thinking rows
+
+| Value | Label (28 cells) | Explanation |
+|---|---|---|
+| (no flag) | deepsec default (xhigh) | Send no thinking level: deepsec uses defaultThinkingLevel from deepsec.config.ts if set, else xhigh. |
+| minimal | minimal | Least reasoning. Fastest and cheapest. |
+| low | low | Light reasoning. Fast and cheap. |
+| medium | medium | Balanced speed, cost and depth. |
+| high | high | Deep reasoning. Slower, costs more. |
+| xhigh | xhigh | Deepest, written into the command. |
+
+### Run end states
+
+| State | Title right (marker + word) | Status line |
+|---|---|---|
+| running | `▶ running` | Running. esc or ctrl+c stops it; finished batches are kept. |
+| running, quiet | `▶ running` | Running. No output for 1m 12s. A batch can take several minutes. |
+| stopping | `□ stopping…` | Stopping. Waiting for 3 batches to finish; they still cost money. |
+| done | `✓ done` | Done. 40 of 40 batches, no new findings. |
+| findings | `! done, 11 new findings` | Done. 11 new findings. enter opens them. |
+| stopped | `□ stopped` | Stopped by you after 14 of 40 batches. r prepares a resume. |
+| failed | `✗ failed` | Failed: deepsec exited with code 1. 1 batch failed; its files are retried on the next run. r runs again. |
+| out of credits | `! out of credits` | Stopped: northwind credits ran out after 22 of 40 batches. Add credits, then r prepares a resume. |
+
+## 10. Build decisions
+
+- **Tree**: Home → (Model → Thinking →) Settings → Review → Run view | hand-over; Home → Project picker; Home → Findings → Finding (narrow) | Files in error → Error detail; Home → Past runs → Review (resume); Settings → Presets → Save dialog. Overlays: Help, Filters, option lists, dialogs (stop, delete preset, save preset, discard settings).
+- **Layout**: §4 and §8. **States**: §8, §8.11 and the screen files. **Copy**: §8 and §9.
+- **Shared helpers the build must have**: `clean()` and `CleanText` (§6 Clean text), `fit()` and `wrap()` on cell widths, the width and height bands (§4), the row-column layout (§6 Row columns), and the golden clip test (§4 Clip rule).
+- **Coloured marker on a reversed row** (decided in the build, 2026-11-24): on the selected row of a focused pane (REVERSED) every marker drops its colour and shows in the row's reversed default ink, like the words beside it; the glyph and the word keep the meaning. A reversed coloured cell would turn into a coloured block with the glyph in the background colour, a contrast no theme promises (yellow or cyan blocks on light themes). Selected rows without focus keep the marker colour; every selected row drops DIM. mono is unchanged (markers stay BOLD). Code: `Theme::on_selected`, applied by `widgets::list_row` and `widgets::list_row_cols`.
+- **Settings wording not in §9**: init, setup, revalidate, triage, scan, report, metrics, status and init-project are built with the same rules (sentence-case label ≤ 30 cells, default text, one-line help ≤ 2 lines at 74 cells, flag in the help area) from `deepsec <cmd> --help`; the wording lives in `src/deepsec/commands.rs`.
+- **Text inputs**: one `LineInput` (`app/input.rs`) for form fields, filters, the preset name and the enrich confirmation; form fields, the preset name and the findings filters draw their cleaned text with `LineInput::view_clean`, and the enrich confirmation with the Review's `clean_view`; both keep the typed bytes and count the cursor in cleaned cells. Form fields keep a typed or pasted tab or ctrl+letter as its control character, so validation refuses it with a message (§6) instead of dropping it.
+- **Open**: whether Pi lowers deepsec's default `xhigh` for a model that lacks it is unknown; until checked, the default row reads `deepsec default (xhigh)` for every model.
+
+## 11. Changes after review
+
+The look review of 2026-11-24 (`/tmp/deepsec-tui-look-review/report.md`) blocked the earlier version. Each line: review item → what changed, where.
+
+- #1 Review order → three bands: pinned top (command line, then cost / hand-over / git / free / invalid block), scrolling Details, pinned button row; height rule and budgets per size (§8.6).
+- #1 Focus on hidden controls → focusable controls live only in the pinned bands; focus is never off screen (§4 Clip rule, §8.6).
+- #2 Minimum size → raised from 60 × 16 to 80 × 24; too-small screen text updated (§4).
+- #2, F1, F6 Clipping → clip rule: no cut without ellipsis, nothing on borders, no overflow; golden clip test at 80×24, 100×30, 120×36, 200×50 (§4); prototype check in `dump-screens.mjs`.
+- #3, F5 DIM → DIM is decoration only; "Never DIM" list; `(default)` in default ink; selected rows drop DIM; labels and paths in `text` (§2).
+- #3 Contrast note → replaced by the measured table (§2).
+- #4 Hand-over → one message per exit kind (0, code, SIGINT, other signal), kept until a key; hand-over block on the init/setup Review (§8.1, §8.6).
+- #5, F6 Full values → table of every cut value and its route; context line up to 3 rows; context lines built from whole parts; error detail screen for files in error (§4, §6, §8.8).
+- #6 External text → `clean()` and `CleanText` type, cell widths, wide characters (§6, §7, §10).
+- #7 Cursor vs marker → row columns: `›` b+1, marker b+2, label b+4 (§6, §8.4).
+- #8 Wide layout too tight → wide breakpoint moved from 100 to 120 columns; width bands 60–200+; prose cap above 160; `↩` for long tokens in the command line (§3, §4, §8.4, §8.6).
+- #9 Form → errors directly under the field with the label; pinned error summary in the help area; enter never changes a value, opens an option list; short group labels below 120 (§6, §8.4).
+- #10 Defaults → model cursor on last used / Pi default; thinking cursor on Pi default, else medium (§8.3).
+- #10 enrich → remote and branch rows, publish warning, no-remote preflight, enter in the box only moves focus (§6 Confirmation, §8.6, §7).
+- #10 Paid review → last run cost line (§8.6).
+- #11, F14 Colour → coloured cells never BOLD; title-right words not coloured; border_focus without BOLD in neutral (§2).
+- #12 Keys → type-mode hints, ctrl+c cancels typing, no `? help` in dialogs, `esc stop run…` while running, second ctrl+c in the stop dialog, discard dialog for `q`, hint priority table (§5, §8.7).
+- #13 Missing states → §8.11 (loading, unreadable records, run quiet, first batch, stopping, no-batch commands, resumable run, hand-over results, stale preset, review validation, empty projects/runs/errors, no models, option list, discard dialog, launch failure, resize during a run); `c` copies the command line (§8.6).
+- #14 Wording → legend texts, `open (<k> resolved hidden)`, stop dialog sentence, `UNC`, `out of credits`, direct-mode help, wave and type help, `xhigh is the deepest level`, group `Share`, `Workspace folder` / `Code folder`, column `Outcome`, `enter pick` / `enter load`, init review sentence, thinking recap (§3, §8, §9).
+- #15a thinking column 11 (§8.3). #15b Past runs columns and header alignment (§8.9). #15c thinking label 28 (§8.3). #15d filters panel unfocuses the list (§6, §8.8). #15e empty project shows only the empty text (§8.8). #15f error screens show no project; no-workspace enter opens the init Review (§8.10). #15g help wraps, lists the screen's symbols (§8.10). #15h help context line (§8.10). #15i run-state glyphs `▶ ◇ □` (§3, §8.7, §8.9). #15j ASCII for CJK locales and `DEEPSEC_TUI_ASCII`, `--help` hint (§3). #15k deepsec status glyphs stripped from log lines (§6).
+- F11 → thinking cursor and wording (§8.3, §9). F15 → column widths fixed (#15a–c).
+- Solved differently (look review): minimum raised to 80 × 24 instead of narrow budgets at 60 × 16; wide breakpoint raised to 120 instead of a 40-cell floor test per screen; Review keeps the command line first in a pinned band instead of after the facts (the command line already holds project, model and level); no "read first" delay on the Run button except when the pinned top itself must scroll; no bold-as-bright switch in the prototype, because no coloured cell carries BOLD any more.
+
+### Corrections found in the build (2026-11-24)
+
+Where the built app proved this design wrong; each was checked against the code under `src/app/screens/`.
+
+- Error detail → deepsec 2.3.16 does not store the error message of a failed file (the record has only `status: "error"`). The files-in-error context line says `enter shows what is known`, and `Error in <file>` shows Path, Last run, Scanned, Spots and where the message can be found: the log of the failed process run, on its `Batch … failed` line (§8.8; `findings/errors.rs`).
+- Owners → hidden until `o` is pressed (`<n> people hidden, o shows names`); e-mail addresses are never shown; the choice carries between list and detail (§5, §7, §8.8, key table; `findings/detail.rs`).
+- Presets → `n` renames a named preset through a `Rename preset` dialog (§5, §8.5, key table; `presets.rs`).
+- Batch counts → run records hold no batch counts. Past runs shows a Files column (files scanned or processed) instead of Batches; the Home resumable sentence and the Review's last-run cost line give no batch counts (§8.1, §8.6, §8.9; `runs.rs`, `home.rs`, `review.rs`). The live run view still counts batches from deepsec's output.
+- Unknown cost → reads `not known yet` while a run is going and `unknown` after it and in Past runs, never `$0`; a scan reads `free` (§8.7, §8.9; `run_view/draw.rs`, `runs.rs`).
+- Failed runs → a failed process or revalidate run can be resumed from Past runs like an unfinished one (`r resumes`); a failed scan offers `r runs it again` (§8.9; `runs.rs`, `workspace::RunRecord::resumable`).
+- Gone processes → a run recorded as running whose process is gone (or whose pid now belongs to another program) shows as `◇ unfinished` and can be resumed; one recorded on another host is not resumed from here (§8.9; `runs.rs` `life`). Past runs has no `stopped` state: deepsec 2.3.16 records only the phases running, done and error (dist/config.d.ts), so a stopped run has no state of its own.
+
+- Exclusive groups → the process 'Files to investigate' group and the export 'Format' group are `Rule::OneOf` entries in `src/deepsec/commands.rs`; the form builds its heading, radio, choice and sub-field rows from them and validation checks the same table (§8.4; `form.rs`, `rules.rs`). The 'Files listed in a text file' sub-field refuses `-`: the run view gives the child no standard input, so the empty-value error reads `Enter the path of the list file.` (§9).
+- Redo finished files → the form has no 'all' text value; space turns the flag on alone (every file), a typed number is the wave (§9; `--reinvestigate [n]`).
+- Include resolved → deepsec 2.3.16 `export --help` lists fixed, false-positive and accepted-risk as hidden by default; duplicate is not named there, so the help line does not claim it (§9).
+- Header crumbs → the build follows §4: the crumbs are the screens on the stack from Home (`Home › process › Model › Thinking › Settings`). The screen files under `docs/design/screens/` leave out Home and use hand-written per-screen crumbs in `prototype.html` (`crumbs:` of each screen), so fixing them is more than a one-line change and they were not regenerated; §4 wins.
+- Field order → the form keeps the argv order of the command table (script output depends on it); export shows Format first, then the other common fields in table order, not the §9 order.
+- Start errors (2026-11-25) → the no-workspace error opens init at its Model step, not its Review: init needs a model and thinking level before its Review can show the command line, and the existing flow already asks for them (`app::tests::missing_pi_or_workspace_blocks_only_what_needs_it`). Its enter hint reads `enter open init`, the Pi errors' `enter go to Home`; a start error's crumb is its title alone; Home without a workspace says `No deepsec workspace here. Only init works.` (§8.10; `error.rs`, `home.rs`, `keys.rs`).
+- Workspace search → in every folder from the start folder upwards the build looks for a config file and then for a `.deepsec` child with a config file or a `data` folder (the repository case deepsec's own upward search misses), so a sub-folder such as `src/` finds the repository's workspace; the no-workspace cause says so (§8.10; `workspace/discovery.rs`).
+- Thinking default row → deepsec reads `defaultThinkingLevel` from deepsec.config.ts before falling back to xhigh, so the default row says so (§9 Thinking rows; `deepsec/thinking.rs`).
+- Filters panel → its enter closes the panel, so the hint reads `enter close` (key table `close`), matching `enter or esc closes` in the panel (§8.8; `findings.rs`).
+- Past runs → enter does what r does; it is no longer hinted after `q quit` (§8.9; `Screen::quiet_keys`).
+- Help per screen → a screen can give a key its own help text (`Screen::key_help`): Findings' x removes filters only, Home's enter says what opens; tab is listed only at 120 columns (§5).
+
+### Corrections after the safety fixes (2026-11-25)
+
+Each line: what changed, where it is said, and the code.
+
+- Clean text → invisible format characters, strike-through and enclosing marks, wide blank fillers, more than two accents and unterminated escape sequences are handled; stderr messages are cleaned too (§6; `ui/clean.rs`, `startup.rs`).
+- Command line → shown byte for byte, `$'...'` for arguments with controls or invisible characters, UTF-8 byte escapes in ASCII mode, rows break only between arguments; the form box, the Review, the log line, the hand-over echo and launch notes share it (§6 Command line, §8.4, §8.6; `launch::shown_arg`, `command_rows`).
+- Enrich remote → the data folder must be its own git repository; every push URL is shown; `GIT_*` in the workspace `.env` files and an empty push URL list refuse enrich; `DEEPSEC_DATA_BRANCH` follows deepsec's check (§7, §8.6; `review.rs` `read_remote`, `data_branch`).
+- Provider pin → process and revalidate fill `--ai-provider` with the model's provider, marked `(set by deepsec-tui)`, never saved; init and setup never get it (§8.4, §8.5, §9; `draft.rs` `sync_provider_pin`).
+- Paid block → the head names who bills the run (own account, Vercel AI Gateway, a base URL, or decided by deepsec with the reason) (§8.6; `review.rs` `pi_route`, `route_facts`, `Config::in_full_catalog`).
+- Program row → the Review shows the absolute path of the deepsec every launch starts; deepsec is looked up once in absolute PATH entries, and the Pi catalog comes from its bundled Pi (§8.6, §8.10; `ctx.rs` `find_program`, `startup.rs`).
+- Relative PATH → an error screen of its own when deepsec is only on a relative or empty PATH entry (§8.10; `error.rs`).
+- Pi config unusable → its own error screen, and the Pi errors opened from a command say esc goes back (§8.10; `error.rs`).
+- Run view exits → exit 130 and 143 read as ended by SIGINT or SIGTERM, `Nothing to do` has its own sentence, `q` on a finished run returns deepsec's code; the child's stdout is copied to a redirected stdout (§8.7; `run_view/model.rs` `classify`, `tui::child_stdout_copy`).
+- Hand-over exits → init and setup exits 2 (needs input) and 3 (cost or time limit) have their own messages (§8.1; `app/mod.rs` `handover_note`).
+- Presets → project, run id and extra request headers are never saved and are removed from old files; writes are locked and atomic; the save row names the real path (§8.5; `presets.rs`, `screens/presets.rs`, `deepsec::NOT_SAVED`).
+- Flows → every command has a settings screen; triage has no model step (§9 Home commands; `screens::first_step`, `thinking.rs`).
+- Form wording → `1 more setting`; the init Code folder default reads `the current folder (default)` and a required field shows no `(default)`; `x` is hinted `remove changes` (§5, §6, key table; `form.rs`, `keys.rs`, `deepsec/commands.rs`).
+- Review details → the last-cost line comes from the newest run of the command that has a cost; the resume Review names the run and the project once; paths break after `/` (§8.6; `review.rs`).
+- Thinking rows → the code uses the §9 explanations (`deepsec/thinking.rs`).
+- §9 field wording → help lines and defaults copied from the code where they differed (Batches in parallel, List file, File list, Projects, Provider for the overrides).
+
+### Corrections in the last screen pass (2026-11-25)
+
+Sections 2 to 4, 8.2, 8.8, 8.9, 8.11 and 10 were read against the code. Each line: what changed, where it is said, and the code.
+
+- Golden test → it runs at 80×24, 100×30, 120×36 and 160×40 in neutral and mono, not at 200×50; ASCII and poisoned text at 80×24 and 120×36 (§4; `app/whole_tests.rs`).
+- Run times → Home, the Project picker and Past runs show a run's time in local time through one helper; Home and the picker showed UTC before (§8.2, §8.9; `ui/time.rs`).
+- Past runs cursor → the `›` sits at b+1 as in every other list; it was one cell to the right (§8.9; `runs.rs`).
+- Filters panel → it has seven rows: Severity, Check result, Type, Path prefix, Agent, Sort, Search (§8.8; `findings.rs` `PANEL_ROWS`).
+- Unreadable records → a FIFO, a link outside the data folder, a too big or too deep record count as "could not be read", and the warning names both counts when some records were read with problems, so the numbers add up to the Files in error list (§8.8, §8.11; `findings/data.rs` `is_file_level`, `findings.rs` `problem_sentence`).
+- Loading → findings show `Reading <n> records…` in the box title and on the context line and appear when all are read, not record by record; Past runs shows `Reading run records…` (§8.11; `findings.rs`, `runs.rs`).
+- Past runs reread → the thinking level is reread from the record with the reader's checks (inside the data folder, no FIFO, no final link, at most 64 MiB) instead of a plain file read (§8.9; `workspace::read_record`, the anchored reader of §7).
+- Presets path → the detail box puts the presets file on rows of its own, broken after a `/` (§8.5; `screens/presets.rs`).
+- Text inputs → form fields keep a typed or pasted tab or control character and show the validation message; the preset name and the findings filters draw clean text with the cursor counted in it (§10; `app/input.rs` `view_clean`, `form.rs`, `screens/presets.rs`, `findings.rs`).
+- Open items → the settings wording of the commands outside §9 is built; only the xhigh question stays open (§10).
+
+### Corrections in the final pass (2026-11-25)
+
+Each line: what changed, where it is said, and the code.
+
+- Command line → invisible non-ASCII characters are written as UTF-8 `\xHH` bytes, never `\u`; the Review says when the `$'...'` form needs bash or zsh (§6; `launch::shown_arg`, `launch::needs_bash`).
+- Wrapping → a word wider than its row breaks after its last `/` that fits, so the enrich refusals no longer split a folder name (§6; `ui/text.rs` `wrap`).
+- Records → one anchored reader for every record, no links followed, no FIFOs, 64 MiB at most (§7; `workspace/read.rs`).
+- Enrich → push settings and hooks are refused or shown, and every git fact is read again at the launch; what happens after the launch cannot be checked (§7, §8.6; `git_scope.rs`).
+- Provider pin → only when the workspace config is shown free of an `ai` route, and never in script mode (§8.4; `launch::config_sets_ai_route`, `config_route.rs`).
+- Who pays → the model picker's detail uses the Review's rule; the Review adds a line when Provider for the overrides names another provider; the hand-over line says the workspace config can set the route (§8.3, §8.6; `models.rs` `cost_note`, `review.rs` `other_provider_line`).
+- Presets → a held lock gives up after 1 s; the last used settings are recorded in the background at launch (§8.5; `presets.rs`, `App::record_last_used`).
+- Resumes → a run lock per resumed run, held until the child has exited; a run of another command is refused (§8.11; `launch::RunLock`, `App::release_holds`, `App::after_handoff`).
+- Run view → the stdout copy has its own thread and exit code 74 when it fails; process groups for the monitored and the hand-over child (§8.7; `run/process.rs`, `run/process/handoff.rs`, `run_view/model.rs`).

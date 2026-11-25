@@ -1,0 +1,36 @@
+ deepsec-tui › export › Settings                                             ~/code/shop/.deepsec  ·  project web-store
+┏━ Settings for export ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Command line ─────────────────────────┐
+┃ Project web-store                                                          ┃│ deepsec export --format md-dir         │
+┃                                                                            ┃│   --min-severity MEDIUM                │
+┃ ● Format                                                                   ┃│                                        │
+┃     ( ) One JSON file  (default)                                           ┃│ 2 changed settings:                    │
+┃     (•) A folder of markdown files                                         ┃│ ● Format                               │
+┃›  Save to                        show in the run log  (default)            ┃│ ● Lowest severity                      │
+┃   ✗ Save to: Choose a folder: markdown export writes one file per finding. ┃│                                        │
+┃   Projects                       all projects  (default)                   ┃│                                        │
+┃ ● Lowest severity                Medium and up                             ┃│                                        │
+┃   Include resolved findings      [ ] off  (default)                        ┃│                                        │
+┃   Only confirmed true positives  [ ] off  (default)                        ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   ▸ Advanced   8 more settings, 0 changed                                  ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   [ Review and run ]   1 field needs fixing first                          ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃ ────────────────────────────────────────────────────────────────────────── ┃│                                        │
+┃ ✗ 1 field needs fixing: Save to                                            ┃│                                        │
+┃ A file name for JSON, a folder for markdown files.                         ┃│                                        │
+┃ Flag --out    Default show in the run log                                  ┃│                                        │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ enter, then type
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default   q quit

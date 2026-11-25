@@ -1,0 +1,24 @@
+ deepsec-tui › Findings                                       project web-store
+┌─ Findings in web-store ──────────────────────────────────────────────────────┐
+│ 6 of 12 shown   S┏━ Filters ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│
+│ hidden)          ┃›  Severity      ‹ Medium and up ›                        ┃│
+│   Sev    Check Ti┃   Check result  open (not checked, true positive,…       ┃│
+│›  ◆ CRIT ✗ TP  Or┃   Search        none (/ types a search)                  ┃│
+│   ▲ HIGH ✗ TP  Re┃                                                          ┃│
+│   ▲ HIGH · NC  Av┃ 6 of 12 findings match.                                  ┃│
+│   ■ MED  ? UNC Pr┃ ←→ change   x removes all   enter or esc closes          ┃│
+│   ■ MED  ✗ TP  Po┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛│
+│   ■ MED  · NC  Admin export lacks a role check                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ src/api/checkout/handler.ts
+ ↑↓ move   ←→ change   x remove   esc back

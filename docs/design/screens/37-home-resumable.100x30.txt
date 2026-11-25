@@ -1,0 +1,30 @@
+ deepsec-tui › Home                                                               project web-store
+┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ project web-store ━┓
+┃ Set up                                                                                           ┃
+┃   init         Create a workspace, run the first audit                             $ costs money ┃
+┃   setup        Continue an interrupted init                                        $ costs money ┃
+┃   init-project Add another project to this workspace                               free          ┃
+┃ Find                                                                                             ┃
+┃   scan         Find candidate spots with pattern rules                             free          ┃
+┃›  process      Investigate candidates with AI                                      $ costs money ┃
+┃ Check                                                                                            ┃
+┃   revalidate   Re-check findings for false positives                               $ costs money ┃
+┃   triage       Sort findings into P0, P1 and P2                                    $ costs money ┃
+┃ Share                                                                                            ┃
+┃   enrich       Add git history and owners, then push                               free          ┃
+┃ Read results                                                                                     ┃
+┃   findings     Browse findings in this project                                                   ┃
+┃   past runs    See past runs, resume unfinished ones                                             ┃
+┃   report       Write a markdown and JSON report                                    free          ┃
+┃   export       Save findings as JSON or markdown files                             free          ┃
+┃   status       Show file and finding counts                                        free          ┃
+┃   metrics      Totals and cost across all projects                                 free          ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ! Last process run is unfinished (14 of 40 batches). Past runs, then r, resumes it.
+ ? help   ↑↓ move   enter open   p project   q quit

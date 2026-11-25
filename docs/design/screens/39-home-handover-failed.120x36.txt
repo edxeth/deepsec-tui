@@ -1,0 +1,36 @@
+ deepsec-tui › Home                                                          ~/code/shop/.deepsec  ·  project web-store
+┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Workspace ──────────────────────────────────┐
+┃ Set up                                                               ┃│ Workspace folder  ~/code/shop/.deepsec       │
+┃   init         Create a workspace, run the first audit $ costs money ┃│ Project           web-store                  │
+┃›  setup        Continue an interrupted init            $ costs money ┃│ Code folder       ~/code/shop                │
+┃   init-project Add another project to this workspace   free          ┃│ Last run          process, Nov 24 13:15,     │
+┃                                                                      ┃│                   unfinished                 │
+┃ Find                                                                 ┃│ Projects          4 here; p picks another    │
+┃   scan         Find candidate spots with pattern rules free          ┃└──────────────────────────────────────────────┘
+┃   process      Investigate candidates with AI          $ costs money ┃┌─ setup ──────────────────────────────────────┐
+┃                                                                      ┃│ Picks up an init that stopped and resumes at │
+┃ Check                                                                ┃│ the first unfinished step. deepsec draws its │
+┃   revalidate   Re-check findings for false positives   $ costs money ┃│ own full-screen dashboard while it runs.     │
+┃   triage       Sort findings into P0, P1 and P2        $ costs money ┃│                                              │
+┃                                                                      ┃│ Cost      $ Uses AI and costs money on your  │
+┃ Share                                                                ┃│           provider account.                  │
+┃   enrich       Add git history and owners, then push   free          ┃│ Runs      deepsec takes over the whole       │
+┃                                                                      ┃│           terminal until it ends.            │
+┃ Read results                                                         ┃│ Needs     A model and a thinking level.      │
+┃   findings     Browse findings in this project                       ┃│ Command   deepsec setup                      │
+┃   past runs    See past runs, resume unfinished ones                 ┃│                                              │
+┃   report       Write a markdown and JSON report        free          ┃│                                              │
+┃   export       Save findings as JSON or markdown files free          ┃│                                              │
+┃   status       Show file and finding counts            free          ┃│                                              │
+┃   metrics      Totals and cost across all projects     free          ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┃                                                                      ┃│                                              │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────┘
+ ✗ deepsec setup stopped with exit code 2. Nothing more was started. Run setup to continue.
+ ? help   ↑↓ move   enter open   p project   q quit

@@ -1,0 +1,30 @@
+ deepsec-tui › enrich › Review                                                    project web-store
+┏━ Review: enrich ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                                     ┃
+┃ deepsec enrich --project-id web-store --min-severity HIGH                                        ┃
+┃                                                                                                  ┃
+┃ ! enrich commits and pushes with git when it ends                                                ┃
+┃   Remote    origin git.example.com:shop/deepsec-data.git                                         ┃
+┃   Branch    main                                                                                 ┃
+┃   This publishes your findings (file paths, code snippets, owner names) to that remote. Anyone   ┃
+┃   with access to it can read them.                                                               ┃
+┃   In ~/code/shop/.deepsec/data deepsec then runs:                                                ┃
+┃     git add -A                                                                                   ┃
+┃     git commit -m "enrich: web-store (<n> files)"                                                ┃
+┃     git pull --rebase origin main                                                                ┃
+┃     git push origin HEAD:main                                                                    ┃
+┃   Set DEEPSEC_DATA_BRANCH to push another branch.                                                ┃
+┃›  Type push to confirm   pu                                                                      ┃
+┃ ── Details ───────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Command     enrich — Add git history and owners, then push                                       ┃
+┃ Project     web-store  (~/code/shop)                                                             ┃
+┃ Settings    Lowest severity                 High and up                                          ┃
+┃             Everything else uses the deepsec default.                                            ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃ [ Back to settings ]   [ Enrich and push ]  type push first                                      ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Type push, then enter.
+ enter next   esc cancel   F1 help

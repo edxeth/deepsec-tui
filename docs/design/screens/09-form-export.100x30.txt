@@ -1,0 +1,30 @@
+ deepsec-tui › export › Settings                                                  project web-store
+┏━ Settings for export ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Project web-store                                                                                ┃
+┃                                                                                                  ┃
+┃ ● Format                         Markdown folder                                                 ┃
+┃   Save to                        show in the run log  (default)                                  ┃
+┃   ✗ Save to: Choose a folder: markdown export writes one file per finding.                       ┃
+┃›  Projects                       all projects  (default)                                         ┃
+┃ ● Lowest severity                Medium and up                                                   ┃
+┃   Include resolved findings      [ ] off  (default)                                              ┃
+┃   Only confirmed true positives  [ ] off  (default)                                              ┃
+┃                                                                                                  ┃
+┃   ▸ Advanced   8 more settings, 0 changed                                                        ┃
+┃                                                                                                  ┃
+┃   [ Review and run ]   1 field needs fixing first                                                ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃ ──────────────────────────────────────────────────────────────────────────────────────────────── ┃
+┃ ✗ 1 field needs fixing: Save to                                                                  ┃
+┃ Comma-separated project ids.                                                                     ┃
+┃ Flag --project-id    Default all projects                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter, then type
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default

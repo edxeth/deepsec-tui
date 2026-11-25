@@ -1,0 +1,1139 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>deepsec-tui design prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{margin:0;background:#202020;color:#e0e0e0;font:14px/1.4 system-ui,sans-serif}
+#bar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:8px 12px;background:#2c2c2c;border-bottom:1px solid #444}
+#bar label{display:flex;gap:6px;align-items:center}
+#bar select{font:inherit}
+#wrap{padding:12px;overflow:auto}
+#term{display:inline-block;padding:6px 8px;outline:none;font-family:ui-monospace,"DejaVu Sans Mono","Cascadia Mono","Liberation Mono",Menlo,Consolas,monospace;font-size:15px;line-height:1.2;white-space:pre;border-radius:2px}
+#term:focus{box-shadow:0 0 0 2px #9a9a9a}
+#info{padding:0 12px 12px;font-size:13px;color:#bdbdbd;max-width:1100px}
+</style></head><body>
+<div id="bar">
+ <strong>deepsec-tui prototype</strong>
+ <label>Size <select id="size"><option value="120x36">120 x 36</option><option value="100x30">100 x 30</option><option value="80x24">80 x 24 (minimum)</option><option value="79x23">79 x 23 (too small)</option><option value="200x50">200 x 50</option></select></label>
+ <label>Palette <select id="pal"><option value="soldark">Dark: Solarized Dark</option><option value="tango">Dark: Tango (GNOME)</option><option value="sollight">Light: Solarized Light</option><option value="xterm">Light: xterm on white</option></select></label>
+ <label>Colour <select id="mode"><option value="color">16 ANSI colours</option><option value="mono">No colour (NO_COLOR)</option></select></label>
+ <label>Glyphs <select id="glyph"><option value="u">Unicode</option><option value="a">ASCII fallback</option></select></label>
+ <label>Screen <select id="jump"></select></label>
+</div>
+<div id="wrap"><div id="term" tabindex="0" aria-label="Terminal prototype. Click, then use the keys."></div></div>
+<div id="info">Click the terminal, then use the real keys: arrows or j/k, enter, esc, /, ?, tab, space and the letters the bottom line shows. Showing: <span id="state"></span>. Last key: <span id="lastkey">none</span>. The Screen menu jumps to any state; the keys move between them as in the app. Dim text is drawn as the terminal's faint attribute (foreground mixed 45% toward the background).</div>
+<script>
+
+/*CORE-START*/
+var S = null;
+var GL = {sel:['›','>'], crumb:['›','>'], ell:['…','...'], changed:['●','*'], err:['✗','x'], ok:['✓','+'],
+  warn:['!','!'], up:['↑','^'], down:['↓','v'], fill:['█','#'], empty:['░','.'], radioOn:['•','*'],
+  closed:['▸','+'], open:['▾','-'], stop:['□','-'], running:['▶','>'], unfinished:['◇','o'], brk:['↩','\\'], nl:['⏎','|'],
+  lt:['‹','<'], gt:['›','>'], rule:['─','-'], dash:['—','-'], dot:['·','-'], updown:['↑↓','j/k'], lr:['←→','h/l'], cost:['$','$'], minus:['−','-'], ndash:['–','-']};
+function gl(n){ return GL[n][S.ascii?1:0]; }
+var SEV = {
+  CRITICAL:{g:['◆','!'], w:'CRIT', name:'Critical', st:{fg:'red'}, wb:true},
+  HIGH:{g:['▲','^'], w:'HIGH', name:'High', st:{fg:'red'}},
+  MEDIUM:{g:['■','#'], w:'MED', name:'Medium', st:{fg:'yellow'}},
+  HIGH_BUG:{g:['●','@'], w:'HBUG', name:'High bug', st:{fg:'magenta'}},
+  BUG:{g:['○','o'], w:'BUG', name:'Bug', st:{fg:'magenta'}},
+  LOW:{g:['▼','v'], w:'LOW', name:'Low', st:{fg:'blue'}}};
+var SEV_ORDER = ['CRITICAL','HIGH','MEDIUM','HIGH_BUG','BUG','LOW'];
+var CHK = {
+  tp:{g:['✗','x'], w:'true positive', c:'TP', st:{fg:'red'}, open:true},
+  unsure:{g:['?','?'], w:'uncertain', c:'UNC', st:{fg:'yellow'}, open:true},
+  none:{g:['·','.'], w:'not checked', c:'NC', st:{dim:true}, open:true},
+  fixed:{g:['✓','+'], w:'fixed', c:'FIX', st:{fg:'green'}},
+  risk:{g:['~','~'], w:'accepted risk', c:'ACC', st:{fg:'yellow'}},
+  dup:{g:['=','='], w:'duplicate', c:'DUP', st:{dim:true}},
+  fp:{g:['–','-'], w:'false positive', c:'FP', st:{dim:true}}};
+var CHK_ORDER = ['tp','unsure','none','fixed','risk','dup','fp'];
+var ROLE = { text:{}, dim:{dim:true}, strong:{bold:true}, head:{bold:true}, key:{bold:true}, sel:{rev:true},
+  border:{dim:true}, borderFocus:{fg:'cyan'}, title:{bold:true}, cost:{fg:'yellow'},
+  err:{fg:'red'}, ok:{fg:'green'}, warn:{fg:'yellow'}, danger:{fg:'red'}, deco:{dim:true},
+  changed:{fg:'cyan'}, fill:{fg:'cyan'}, input:{ul:true}, cursor:{rev:true},
+  button:{bold:true}, buttonFocus:{rev:true,bold:true}, buttonOff:{dim:true}};
+function R(n, x){ return Object.assign({}, ROLE[n], x||{}); }
+function mrg(a,b){ return Object.assign({}, a||{}, b||{}); }
+
+/* ---------- data (synthetic) ---------- */
+var WS = '~/code/shop/.deepsec';
+var PROJECTS = [
+  {id:'web-store', root:'~/code/shop', files:412, findings:23, last:'process, Nov 24 13:15, unfinished'},
+  {id:'payments-api', root:'~/code/shop/services/payments', files:187, findings:6, last:'revalidate, Nov 21 09:40, done'},
+  {id:'admin-ui', root:'~/code/shop/apps/admin', files:96, findings:0, last:'scan, Nov 19 17:02, done'},
+  {id:'legacy-billing-importer-and-reconciliation-jobs', root:'~/code/shop/legacy/billing/importer-and-reconciliation-jobs', files:1204, findings:0, last:'never run'}];
+var ALL5 = ['minimal','low','medium','high','xhigh'];
+var PROVIDERS = [
+  {id:'northwind', yours:false, models:[
+    {id:'nw-sage-3', name:'Sage 3', think:ALL5},
+    {id:'nw-sage-3-mini', name:'Sage 3 Mini', think:['minimal','low','medium','high']},
+    {id:'nw-sage-3-long-context-preview-2026-09-14', name:'Sage 3 Long Context Preview', think:['low','medium','high','xhigh']}]},
+  {id:'lumen', yours:false, models:[
+    {id:'lumen-pro-2', name:'Lumen Pro 2', think:ALL5},
+    {id:'lumen-flash-2', name:'Lumen Flash 2', think:['minimal','low','medium']},
+    {id:'lumen-flash-2-lite', name:'Lumen Flash 2 Lite', think:[]}]},
+  {id:'orbitai', yours:false, models:[
+    {id:'orbit-large-1', name:'Orbit Large 1', think:ALL5},
+    {id:'orbit-coder-34b', name:'Orbit Coder 34B', think:[]}]},
+  {id:'homelab', yours:true, models:[
+    {id:'mesa-local-q4', name:'Mesa Local Q4', think:[]},
+    {id:'mesa-local-70b', name:'Mesa Local 70B', think:['low','medium','high']}]}];
+var PI_DEFAULT_THINKING = 'medium';
+var THINK = [
+  {v:'', label:'deepsec default (xhigh)', d:'No flag sent. xhigh is the deepest level: slowest, costs most.'},
+  {v:'minimal', label:'minimal', d:'Least reasoning. Fastest and cheapest.'},
+  {v:'low', label:'low', d:'Light reasoning. Fast and cheap.'},
+  {v:'medium', label:'medium', d:'Balanced speed, cost and depth.'},
+  {v:'high', label:'high', d:'Deep reasoning. Slower, costs more.'},
+  {v:'xhigh', label:'xhigh', d:'Deepest, written into the command.'}];
+var CMDS = [
+  {id:'init', group:'Set up', desc:'Create a workspace, run the first audit', paid:true, model:true, think:true, handover:true,
+   about:'Creates a .deepsec workspace for a codebase and runs the whole first audit: install, threat model, scan, AI investigation. deepsec draws its own full-screen dashboard while it runs.'},
+  {id:'setup', group:'Set up', desc:'Continue an interrupted init', paid:true, model:true, think:true, handover:true,
+   about:'Picks up an init that stopped and resumes at the first unfinished step. deepsec draws its own full-screen dashboard while it runs.'},
+  {id:'init-project', group:'Set up', desc:'Add another project to this workspace', paid:false,
+   about:'Registers one more codebase in this workspace. Run setup for it afterwards.'},
+  {id:'scan', group:'Find', desc:'Find candidate spots with pattern rules', paid:false,
+   about:'Runs pattern rules over the project and records every candidate spot. No AI, no cost. Run it before process.'},
+  {id:'process', group:'Find', desc:'Investigate candidates with AI', paid:true, model:true, think:true,
+   about:'An AI agent reads each candidate file and writes findings with a severity, a description and a fix.'},
+  {id:'revalidate', group:'Check', desc:'Re-check findings for false positives', paid:true, model:true, think:true,
+   about:'An AI agent reads each finding again and marks it true positive, false positive, fixed, uncertain or duplicate.'},
+  {id:'triage', group:'Check', desc:'Sort findings into P0, P1 and P2', paid:true, model:true, think:false,
+   about:'A light AI pass that ranks findings by priority without reading code. Cheaper than revalidate.'},
+  {id:'enrich', group:'Share', desc:'Add git history and owners, then push', paid:false, gitpush:true,
+   about:'Adds recent committers and owners to files with findings. When it ends, it commits the workspace data folder and pushes it with git.'},
+  {id:'findings', group:'Read results', desc:'Browse findings in this project', inapp:true,
+   about:'Lists findings with severity and check result. Filter, search and read each one.'},
+  {id:'runs', name:'past runs', group:'Read results', desc:'See past runs, resume unfinished ones', inapp:true,
+   about:'Lists every run of this project with its cost. An unfinished process or revalidate run can be resumed.'},
+  {id:'report', group:'Read results', desc:'Write a markdown and JSON report', paid:false,
+   about:'Writes report.md and report.json for the project from the current findings.'},
+  {id:'export', group:'Read results', desc:'Save findings as JSON or markdown files', paid:false,
+   about:'Saves findings as one JSON file or as a folder with one markdown file per finding.'},
+  {id:'status', group:'Read results', desc:'Show file and finding counts', paid:false,
+   about:'Prints the state of the project: files, findings by severity and recent runs.'},
+  {id:'metrics', group:'Read results', desc:'Totals and cost across all projects', paid:false,
+   about:'Prints finding totals, cost and tokens for every project, by agent and model.'}];
+function cmdById(id){ return CMDS.filter(function(c){return c.id===id;})[0]; }
+function cmdName(c){ return c.name||c.id; }
+
+var FINDINGS = [
+ {sev:'CRITICAL', chk:'tp', path:'src/api/checkout/handler.ts', lines:'41–58', title:'Order search builds SQL from request parameters', slug:'sql-injection', conf:'high',
+  owners:'team-payments · Priya Nair (last committer)', found:'20261124131502-a1b2c3d4e5f60718', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'The q and sort parameters of GET /api/orders/search are joined into a raw SQL string. An attacker can read or change any table the service account can reach.',
+  rec:'Use the query builder with bound parameters, and allow-list the sort column.', reason:'The parameter reaches db.raw() unchanged; no middleware escapes it.'},
+ {sev:'HIGH', chk:'tp', path:'src/auth/session/refresh-token.ts', lines:'12–30', title:'Refresh tokens never expire after password change', slug:'session-fixation', conf:'medium',
+  owners:'team-identity · Tomás Ruiz (last committer)', found:'20261124131502-a1b2c3d4e5f60718', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'Changing the password does not revoke existing refresh tokens, so a stolen token keeps working.', rec:'Store a token generation per user and bump it on password change.', reason:'No revocation call in the password-change path.'},
+ {sev:'HIGH', chk:'none', path:'src/api/uploads/avatar.ts', lines:'7–19', title:'Avatar upload accepts SVG with scripts', slug:'xss', conf:'high',
+  owners:'team-web · Mei Chen (last committer)', found:'20261124131502-a1b2c3d4e5f60718', checked:'',
+  desc:'SVG files are served from the main origin with their original content type, so an embedded script runs as the logged-in user.', rec:'Convert uploads to PNG, or serve them from a separate origin with Content-Disposition: attachment.', reason:''},
+ {sev:'MEDIUM', chk:'unsure', path:'src/lib/http/proxy-forward.ts', lines:'88–102', title:'Proxy forwards the Host header from the client', slug:'ssrf', conf:'low',
+  owners:'team-platform', found:'20261121094012-0c1d2e3f4a5b6c7d', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'The internal proxy copies the client Host header into upstream requests.', rec:'Set the upstream host from configuration only.', reason:'Exploitability depends on the load balancer, which the agent could not see.'},
+ {sev:'MEDIUM', chk:'tp', path:'apps/web/components/account/billing-address-form/validate-postal-code.tsx', lines:'5–22', title:'Postal code check runs a catastrophic regular expression', slug:'redos', conf:'medium',
+  owners:'team-web', found:'20261124131502-a1b2c3d4e5f60718', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'A nested quantifier makes validation take seconds on crafted input.', rec:'Replace the pattern with a linear one, or cap the input length at 16 characters first.', reason:'Reproduced the pattern shape; input is user controlled.'},
+ {sev:'MEDIUM', chk:'none', path:'src/api/admin/export.ts', lines:'30–44', title:'Admin export lacks a role check', slug:'missing-authz', conf:'medium',
+  owners:'team-platform', found:'20261124131502-a1b2c3d4e5f60718', checked:'',
+  desc:'Any logged-in user can call POST /api/admin/export.', rec:'Require the admin role in the route guard.', reason:''},
+ {sev:'HIGH_BUG', chk:'none', path:'src/jobs/retry-queue.ts', lines:'61–70', title:'Retry loop drops the last failed job', slug:'logic-bug', conf:'high',
+  owners:'team-platform', found:'20261124131502-a1b2c3d4e5f60718', checked:'',
+  desc:'An off-by-one in the retry loop skips the final job of each batch.', rec:'Loop to length, not length minus one.', reason:''},
+ {sev:'BUG', chk:'fixed', path:'src/lib/money/round.ts', lines:'3–9', title:'Rounding uses floats for cents', slug:'logic-bug', conf:'high',
+  owners:'team-payments', found:'20261118120000-1a2b3c4d5e6f7a8b', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'Amounts are rounded with floating point math.', rec:'Use integer cents.', reason:'The code now uses integer cents (commit on Nov 22).'},
+ {sev:'MEDIUM', chk:'fp', path:'src/api/health.ts', lines:'1–12', title:'Health endpoint reveals version', slug:'info-leak', conf:'low',
+  owners:'team-platform', found:'20261118120000-1a2b3c4d5e6f7a8b', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'The health endpoint returns the build version.', rec:'Remove the version field.', reason:'The endpoint is only bound to the internal network.'},
+ {sev:'LOW', chk:'risk', path:'src/config/cors.ts', lines:'4–10', title:'CORS allows any localhost port', slug:'cors', conf:'medium',
+  owners:'team-web', found:'20261118120000-1a2b3c4d5e6f7a8b', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'Development origins are allowed in production.', rec:'Load allowed origins per environment.', reason:'Accepted by the team: only affects local tools.'},
+ {sev:'HIGH', chk:'dup', path:'src/api/checkout/handler-v2.ts', lines:'40–57', title:'Order search builds SQL from request parameters', slug:'sql-injection', conf:'high',
+  owners:'team-payments', found:'20261124131502-a1b2c3d4e5f60718', checked:'20261124160233-9f8e7d6c5b4a3921',
+  desc:'Same pattern as in handler.ts.', rec:'Fix together with handler.ts.', reason:'Duplicate of the finding in src/api/checkout/handler.ts.'},
+ {sev:'BUG', chk:'none', path:'src/lib/dates/parse.ts', lines:'14–20', title:'Date parser ignores time zone suffix', slug:'logic-bug', conf:'medium',
+  owners:'team-web', found:'20261124131502-a1b2c3d4e5f60718', checked:'', desc:'Dates ending in Z are parsed as local time.', rec:'Use the ISO parser of the date library.', reason:''}];
+var ERRFILES = [
+ {path:'src/api/search/facets/build-elastic-query-from-filters.ts', run:'20261124131502-a1b2c3d4e5f60718', msg:'Batch 15/40 failed: Agent output did not include any of the 5 target file(s).', full:'Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400 chars: I could not open src/api/search/facets/build-elastic-query-from-filters.ts because the path was outside the root I was given. I checked src/api/search and src/api/search/facets, listed both folders, and the file name matched none of the entries. Please confirm the project root or pass the file again with a path relative to it, and I will investigate it in the next batch.'},
+ {path:'src/jobs/import.ts', run:'20261124131502-a1b2c3d4e5f60718', msg:'Batch 15/40 failed: Agent output did not include any of the 5 target file(s).'},
+ {path:'src/lib/pdf/render.ts', run:'20261121094012-0c1d2e3f4a5b6c7d', msg:'Pi assistant error: request timed out after 600 s.'}];
+var RUNS = [
+ {id:'20261124160233-9f8e7d6c5b4a3921', when:'Nov 24 16:02', cmd:'revalidate', state:'done', prog:'12/12', findings:'9 checked', cost:'$1.12', model:'lumen/lumen-pro-2', think:'medium'},
+ {id:'20261124131502-a1b2c3d4e5f60718', when:'Nov 24 13:15', cmd:'process', state:'unfinished', prog:'14/40', findings:'11 new', cost:'$4.82', model:'northwind/nw-sage-3', think:'high', settings:{limit:'50',concurrency:'4',filter:'src/api/'}},
+ {id:'20261123101144-77aa88bb99cc00dd', when:'Nov 23 10:11', cmd:'scan', state:'done', prog:'—', findings:'188 spots', cost:'free', model:'', think:''},
+ {id:'20261121094012-0c1d2e3f4a5b6c7d', when:'Nov 21 09:40', cmd:'process', state:'failed', prog:'31/33', findings:'4 new', cost:'$6.30', model:'orbitai/orbit-large-1', think:'', settings:{}},
+ {id:'20261120183000-55ee66ff77aa88bb', when:'Nov 20 18:30', cmd:'revalidate', state:'running', prog:'3/9', findings:'2 checked', cost:'$0.40', model:'lumen/lumen-pro-2', think:'low'},
+ {id:'20261118120000-1a2b3c4d5e6f7a8b', when:'Nov 18 12:00', cmd:'process', state:'done', prog:'52/52', findings:'8 new', cost:'$11.06', model:'northwind/nw-sage-3', think:'', settings:{}}];
+var RUNSTATE = {done:{g:'ok', w:'done', st:'ok'}, unfinished:{g:'unfinished', w:'unfinished', st:'warn'}, failed:{g:'err', w:'failed', st:'err'}, running:{g:'running', w:'running', st:'changed'}, stopped:{g:'stop', w:'stopped', st:'text'}};
+var SHORT = {'All files waiting for investigation':'All waiting files','Files changed since a git ref':'Changed since a ref','Staged changes (git index)':'Staged changes','Uncommitted and untracked files':'Uncommitted files','Only these files':'Only these files','Files listed in a text file':'Files from a list','One JSON file':'One JSON file','A folder of markdown files':'Markdown folder'};
+
+/* ---------- form fields ---------- */
+var NUM = 'num', TXT = 'text', TOG = 'toggle', CHO = 'choice', GRP = 'group', LNS = 'lines';
+var SEV_CHOICES = [{v:'',label:'any severity'}].concat(['LOW','BUG','HIGH_BUG','MEDIUM','HIGH','CRITICAL'].map(function(s){return {v:s,label:SEV[s].name+(s==='LOW'?'':' and up')};}));
+var FIELDS = {
+ process:{common:[
+  {id:'scope', type:GRP, label:'Files to investigate', help:'Which files the AI reads. With a changed-files choice the command exits with code 1 when it finds something, so scripts can stop on it.',
+   options:[{v:'', label:'All files waiting for investigation'},
+    {v:'diff', label:'Files changed since a git ref', flag:'--diff', sub:{label:'Git ref', ph:'origin/main', req:'Enter a git ref, such as origin/main or HEAD~3.', help:'Compared with HEAD. Examples: origin/main, HEAD~3, v2.1.0.'}},
+    {v:'diff-staged', label:'Staged changes (git index)', flag:'--diff-staged'},
+    {v:'diff-working', label:'Uncommitted and untracked files', flag:'--diff-working'},
+    {v:'files', label:'Only these files', flag:'--files', sub:{label:'Paths', req:'Enter at least one path.', help:'Comma-separated paths, relative to the project root.'}},
+    {v:'files-from', label:'Files listed in a text file', flag:'--files-from', sub:{label:'List file', req:'Enter the path of the list file, or - for stdin.', help:'One path per line.'}}]},
+  {id:'limit', type:NUM, label:'Most files to investigate', def:'all files', help:'Stops after this many files. A lower number makes a cheaper run.'},
+  {id:'concurrency', type:NUM, label:'Batches in parallel', def:'7 (CPU cores '+'−'+' 1)', help:'How many batches the AI works on at once. Higher is faster, not cheaper.'},
+  {id:'filter', type:TXT, label:'Only paths starting with', def:'all paths', help:'A path prefix such as src/api/. Files outside it are skipped.'}],
+ advanced:[
+  {id:'batch-size', type:NUM, label:'Files per batch', def:'5', help:'How many files the AI reads in one conversation.'},
+  {id:'max-turns', type:NUM, label:'Most agent turns per batch', def:'150', help:'Caps the back-and-forth per batch. Lower can cut cost but may leave work unfinished.'},
+  {id:'reinvestigate', type:TXT, label:'Redo finished files', def:'off', check:'reinv', help:'A wave is one earlier re-investigation pass. Type all to redo every file, or a wave number N to skip files already done in wave N.'},
+  {id:'only-slugs', type:TXT, label:'Only these vulnerability types', def:'all types', help:'Types are names such as xss or sql-injection; separate them with commas.'},
+  {id:'skip-slugs', type:TXT, label:'Skip these vulnerability types', def:'none', help:'Skips a file when all of its candidate types are in this list.'},
+  {id:'manifest', type:TXT, label:'File list (JSON)', def:'none', help:'A JSON file with an array of paths to process instead of all waiting files.'},
+  {id:'no-ignore', type:TOG, label:'Include test and build files', def:'off', help:'Changed-files choices skip tests, dist and similar folders. Turn on to include them.'},
+  {id:'comment-out', type:TXT, label:'Write PR comment to', def:'none', help:'Writes a pull-request comment in markdown to this file, only when there are findings.'},
+  {id:'root', type:TXT, label:'Project folder override', def:'from project.json', help:'Reads the code from another checkout. Rarely needed.'},
+  {id:'run-id', type:TXT, label:'Resume run with id', def:'start a new run', help:'Continues an unfinished run. Past runs (on Home) fills this in for you.'},
+  {id:'ai-provider', type:TXT, label:'Provider for the overrides', def:'the model provider', help:'Which provider the next three settings change.'},
+  {id:'ai-base-url', type:TXT, label:'Provider base URL', def:'from your Pi config', help:'Sends requests to another URL, such as a gateway.'},
+  {id:'ai-api-key-env', type:TXT, label:'API key variable name', def:'from your Pi config', help:'The name of an environment variable that holds the key. Never the key itself.'},
+  {id:'ai-header', type:LNS, label:'Extra request headers', def:'none', help:'One name=value per line. Each becomes its own flag.'}]},
+ export:{common:[
+  {id:'format', type:GRP, label:'Format', help:'One JSON file, or a folder with one markdown file per finding.',
+   options:[{v:'', label:'One JSON file'}, {v:'md-dir', label:'A folder of markdown files', flag:'--format', val:'md-dir'}]},
+  {id:'out', type:TXT, label:'Save to', def:'show in the run log', check:'out', help:'A file name for JSON, a folder for markdown files.'},
+  {id:'project-id', type:TXT, label:'Projects', def:'all projects', help:'Comma-separated project ids.'},
+  {id:'min-severity', type:CHO, label:'Lowest severity', options:SEV_CHOICES, help:'Leaves out findings below this severity.'},
+  {id:'include-resolved', type:TOG, label:'Include resolved findings', def:'off', help:'Resolved means fixed, false positive, accepted risk or duplicate. They are left out unless this is on.'},
+  {id:'only-true-positive', type:TOG, label:'Only confirmed true positives', def:'off', help:'Keeps only findings that revalidate confirmed.'}],
+ advanced:[
+  {id:'only-severity', type:CHO, label:'Only this severity', options:[{v:'',label:'any severity'}].concat(SEV_ORDER.map(function(s){return {v:s,label:SEV[s].name};})), help:'Keeps findings of exactly this severity.'},
+  {id:'discovered-today', type:TOG, label:'Only found today', def:'off', help:'Keeps findings whose latest analysis ran today, local time.'},
+  {id:'since', type:TXT, label:'Only found on or after', def:'any date', help:'An ISO date or time, such as 2026-11-01.'},
+  {id:'only-slugs', type:TXT, label:'Only these vulnerability types', def:'all types', help:'Types are names such as xss or sql-injection; separate them with commas.'},
+  {id:'skip-slugs', type:TXT, label:'Skip these vulnerability types', def:'none', help:'Comma-separated types to leave out.'},
+  {id:'require-owner', type:TOG, label:'Only findings with an owner', def:'off', help:'Leaves out findings with no assignee and no team.'},
+  {id:'only-agent', type:CHO, label:'Only from agent', options:[{v:'',label:'any agent'},{v:'pi',label:'pi'},{v:'codex',label:'codex'},{v:'claude',label:'claude'}], help:'Keeps findings that this agent backend produced.'},
+  {id:'only-marker', type:NUM, label:'Only from wave', def:'any wave', help:'Keeps findings from this re-investigation wave number.'}]},
+ enrich:{common:[
+  {id:'filter', type:TXT, label:'Only paths starting with', def:'all paths', help:'A path prefix such as src/api/.'},
+  {id:'min-severity', type:CHO, label:'Lowest severity', options:SEV_CHOICES, help:'Only files with a finding at this severity or above.'},
+  {id:'force', type:TOG, label:'Enrich finished files again', def:'off', help:'Redoes files that already have git history.'}],
+ advanced:[{id:'concurrency', type:NUM, label:'Owner lookups in parallel', def:'7 (CPU cores '+'−'+' 1)', help:'Parallel requests to the ownership lookup.'}]}};
+function allFields(cmd){ var f = FIELDS[cmd]; return f ? f.common.concat(f.advanced) : []; }
+function findField(cmd, id){ return allFields(cmd).filter(function(f){return f.id===id;})[0]; }
+function fieldError(cmd, f, vals){
+  var v = vals[f.id];
+  if (f.type===NUM && v!==undefined && !/^[1-9][0-9]*$/.test(v)) return 'Enter a whole number of 1 or more, such as 50.';
+  if (f.type===GRP && v){ var o = f.options.filter(function(o){return o.v===v;})[0]; if (o && o.sub && !(vals[o.v]||'').trim()) return o.sub.req; }
+  if (f.check==='reinv' && v!==undefined && v!=='all' && !/^[0-9]+$/.test(v)) return 'Type all, or a wave number such as 2.';
+  if (f.check==='out' && vals.format==='md-dir' && !(v||'').trim()) return 'Choose a folder: markdown export writes one file per finding.';
+  return null;
+}
+function formErrors(cmd){ var vals = S.forms[cmd]||{}; var out=[]; allFields(cmd).forEach(function(f){ var e=fieldError(cmd,f,vals); if(e) out.push({f:f,e:e}); }); return out; }
+function changedCount(cmd, list){ var vals=S.forms[cmd]||{}; return list.filter(function(f){ return vals[f.id]!==undefined; }).length; }
+function shq(s){ return /^[A-Za-z0-9_.\/:=,@+%-]+$/.test(s) ? s : "'"+s.replace(/'/g, "'\\''")+"'"; }
+function argv(cmd){
+  var c = cmdById(cmd); var a = ['deepsec', cmd];
+  if (cmd!=='metrics' && cmd!=='export' && cmd!=='init') a.push('--project-id', S.project);
+  if (c.model){ if (c.think || cmd==='init' || cmd==='setup') a.push('--agent','pi'); a.push('--model', S.model); }
+  if (c.think && S.thinking) a.push('--thinking-level', S.thinking);
+  var vals = S.forms[cmd]||{};
+  allFields(cmd).forEach(function(f){
+    var v = vals[f.id]; if (v===undefined) return;
+    if (f.type===GRP){ var o=f.options.filter(function(o){return o.v===v;})[0]; if(!o||!o.flag) return; a.push(o.flag); if(o.val) a.push(o.val); if(o.sub) a.push(vals[o.v]||''); return; }
+    if (f.type===TOG){ if (v==='true') a.push('--'+f.id); return; }
+    if (f.type===LNS){ v.split('\n').forEach(function(l){ if(l) a.push('--'+f.id, l); }); return; }
+    if (f.id==='reinvestigate' && v==='all'){ a.push('--reinvestigate'); return; }
+    a.push('--'+f.id, v);
+  });
+  return a;
+}
+function cmdline(cmd){ return argv(cmd).map(shq).join(' '); }
+function valueLabel(cmd, f, v){
+  if (f.type===GRP){ var o=f.options.filter(function(o){return o.v===v;})[0]; var s=o?o.label:v; if(o&&o.sub) s += ': '+((S.forms[cmd]||{})[o.v]||''); return s; }
+  if (f.type===CHO){ var o2=f.options.filter(function(o){return o.v===v;})[0]; return o2?o2.label:v; }
+  if (f.type===TOG) return v==='true'?'on':'off';
+  if (f.type===LNS) return v.split('\n').join(' · ');
+  return v;
+}
+
+/* ---------- grid ---------- */
+function grid(w,h){ var rows=[]; for(var y=0;y<h;y++){ var r=[]; for(var x=0;x<w;x++) r.push({c:' ',s:{}}); rows.push(r);} return {w:w,h:h,rows:rows}; }
+function chars(t){ return Array.from(String(t)); }
+function len(t){ return chars(t).length; }
+var CLIPS = [], BORDER_OK = false;
+function clipNote(kind, text, x, y){ if(String(text).trim()) CLIPS.push({kind:kind, text:String(text), x:x, y:y}); }
+function put(g,x,y,text,s,maxX){ if(y<0||y>=g.h){ clipNote('row-outside', text, x, y); return x+len(text); } var lim=Math.min(g.w, maxX===undefined?g.w:maxX); var cs=chars(text); for(var i=0;i<cs.length;i++){ if(x>=lim){ clipNote('cut', cs.slice(i).join(''), x, y); return x; } if(x>=0){ if(!BORDER_OK && g.bmap && g.bmap[y*g.w+x] && cs[i]!==' ') clipNote('on-border', cs.slice(i).join(''), x, y); g.rows[y][x]={c:cs[i],s:s||{}}; } x++; } return x; }
+function fill(g,x,y,w,s,ch){ for(var i=0;i<w;i++) put(g,x+i,y,ch||' ',s); }
+function line(g,x,y,segs,w){ var cx=x, lim=x+w; segs.forEach(function(sg){ if(sg) cx=put(g,cx,y,sg[0],sg[1]||{},lim); }); return cx; }
+function segLen(segs){ return segs.reduce(function(n,sg){ return n+(sg?len(sg[0]):0); },0); }
+function fit(t,w,mode){ var a=chars(t); if(a.length<=w) return String(t); var e=gl('ell'), el=len(e); if(w<=el){ if(String(t).trim()) CLIPS.push({kind:'fit-too-narrow', text:String(t), w:w}); return a.slice(0,Math.max(0,w)).join(''); }
+  if(mode==='mid'){ var keep=w-el, head=Math.floor(keep*0.4), tail=keep-head; return a.slice(0,head).join('')+e+a.slice(a.length-tail).join(''); }
+  return a.slice(0,w-el).join('')+e; }
+function pad(t,w,mode){ t=fit(t,w,mode); return t+' '.repeat(Math.max(0,w-len(t))); }
+function rpad(t,w){ t=fit(t,w); return ' '.repeat(Math.max(0,w-len(t)))+t; }
+function wrap(t,w){ var out=[]; String(t).split('\n').forEach(function(p){ var ln=''; p.split(' ').forEach(function(word){ if(!ln.length) ln=word; else if(len(ln)+1+len(word)<=w) ln+=' '+word; else { out.push(ln); ln=word; } while(len(ln)>w){ out.push(chars(ln).slice(0,w).join('')); ln=chars(ln).slice(w).join(''); } }); out.push(ln); }); return out; }
+function parts(list, w){ var sep='  '+gl('dot')+'  '; var out=list.filter(Boolean); while(out.length>1 && len(out.join(sep))>w) out.pop(); return [[out.join(sep),{}]]; }
+function wrapCmd(t,w){ var words=[], out=[], ln=''; t.split(' ').forEach(function(wd){ var lim=w-3; while(len(wd)>lim){ words.push(chars(wd).slice(0,lim-1).join('')+gl('brk')); wd=chars(wd).slice(lim-1).join(''); } words.push(wd); }); words.forEach(function(wd){ var lim = out.length? w-2 : w; if(!ln.length) ln=wd; else if(len(ln)+1+len(wd)<=lim) ln+=' '+wd; else { out.push(ln); ln=wd; } }); if(ln) out.push(ln); return out.map(function(l,i){ return i? '  '+l : l; }); }
+function wrapSegs(segs,w){ var cells=[]; segs.forEach(function(sg){ if(sg) chars(sg[0]).forEach(function(c){ cells.push([c,sg[1]||{}]); }); });
+  var words=[], wd=[]; cells.forEach(function(c){ wd.push(c); if(c[0]===' '){ words.push(wd); wd=[]; } }); if(wd.length) words.push(wd);
+  var lines=[], cur=[]; words.forEach(function(wd){ var core=wd[wd.length-1][0]===' '? wd.length-1 : wd.length; if(cur.length && cur.length+core>w){ lines.push(cur); cur=[]; } cur=cur.concat(wd); });
+  if(cur.length) lines.push(cur); return lines; }
+function dimAll(g){ g.rows.forEach(function(r){ r.forEach(function(c){ c.s = mrg(c.s,{dim:true}); }); }); }
+function clear(g,x,y,w,h){ for(var j=0;j<h;j++){ fill(g,x,y+j,w,{}); if(g.bmap) for(var i=0;i<w;i++) delete g.bmap[(y+j)*g.w+x+i]; } }
+function box(g,x,y,w,h,title,o){ o=o||{}; var f=o.focus, u=!S.ascii; BORDER_OK=true; g.bmap=g.bmap||{}; for(var bi=0;bi<w;bi++){ g.bmap[y*g.w+x+bi]=1; g.bmap[(y+h-1)*g.w+x+bi]=1; } for(var bj=0;bj<h;bj++){ g.bmap[(y+bj)*g.w+x]=1; g.bmap[(y+bj)*g.w+x+w-1]=1; }
+  var B = u ? (f?['┏','━','┓','┃','┗','┛']:['┌','─','┐','│','└','┘']) : (f?['+','=','+','|','+','+']:['+','-','+','|','+','+']);
+  var st = o.style || (f?R('borderFocus'):R('border'));
+  put(g,x,y,B[0],st); fill(g,x+1,y,w-2,st,B[1]); put(g,x+w-1,y,B[2],st);
+  for(var i=1;i<h-1;i++){ put(g,x,y+i,B[3],st); put(g,x+w-1,y+i,B[3],st); }
+  put(g,x,y+h-1,B[4],st); fill(g,x+1,y+h-1,w-2,st,B[1]); put(g,x+w-1,y+h-1,B[5],st);
+  var rt = o.right ? ' '+o.right+' ' : '';
+  if (title){ var t=' '+fit(title, Math.max(4, w-6-len(rt)))+' '; put(g,x+2,y,t,o.titleStyle||R('title')); }
+  if (rt){ if(o.rightSegs){ line(g,x+w-2-len(rt),y,[[' ',{}]].concat(o.rightSegs).concat([[' ',{}]]),len(rt)); } else put(g,x+w-2-len(rt),y,rt,o.rightStyle||R('text')); }
+  BORDER_OK=false;
+  return {x:x+2,y:y+1,w:w-4,h:h-2,bx:x,by:y,bw:w,bh:h}; }
+function scrollMarks(g,inner,above,below){ var bx=inner.bx+inner.bw-2; BORDER_OK=true;
+  if(above>0){ var t=' '+gl('up')+' '+above+' more '; put(g,bx-len(t),inner.by,t,R('strong')); }
+  if(below>0){ var t2=' '+gl('down')+' '+below+' more '; put(g,bx-len(t2),inner.by+inner.bh-1,t2,R('strong')); } BORDER_OK=false; }
+function offsetFor(cur,n,h){ if(n<=h) return 0; return Math.max(0, Math.min(cur-Math.floor(h/2), n-h)); }
+function drawRows(g,inner,rows,curRow,draw,y0,h){ y0 = y0===undefined?inner.y:y0; h = h===undefined?inner.h:h;
+  var off=offsetFor(Math.max(0,curRow),rows.length,h);
+  for(var i=0;i<h && off+i<rows.length;i++) draw(rows[off+i], y0+i, off+i===curRow);
+  return {above:off, below:Math.max(0,rows.length-off-h)}; }
+function selRow(g,x,y,w,on,focus){ if(on && focus!==false) fill(g,x-2,y,w+3,R('sel')); put(g,x-2,y, on?gl('sel'):' ', on&&focus!==false?R('sel',{bold:true}):(on?R('strong'):{})); }
+function center(g,a,lines){ var y=a.y+Math.max(0,Math.floor((a.h-lines.length)/2)); lines.forEach(function(segs,i){ var l=segLen(segs); line(g,a.x+Math.max(0,Math.floor((a.w-l)/2)),y+i,segs,a.w); }); }
+function sevSegs(sev, wide){ var s=SEV[sev]; return [[gl('dummy')||'',{}]]; }
+GL.dummy=['',''];
+function sevCell(sev, w){ var s=SEV[sev]; return [[s.g[S.ascii?1:0], s.st],[' '+pad(s.w,w-2), s.wb?{bold:true}:{}]]; }
+function chkCell(c, w){ var k=CHK[c]; var txt = w>=15 ? k.w : k.c; return [[k.g[S.ascii?1:0], k.st],[' '+pad(txt,w-2), {}]]; }
+function withSel(segs,on){ return on? segs.map(function(sg){ return [sg[0], mrg(sg[1],{rev:true,dim:false})]; }) : segs; }
+
+/* ---------- keys: one table ---------- */
+var KEYS = {
+ help:{k:'?', l:'help', d:'Show every key for this screen. While typing, press esc first, or F1.'},
+ pick:{k:'enter', l:'pick', d:'Make the selected project the current one, or pick the selected option.'},
+ load:{k:'enter', l:'load', d:'Load the selected preset into the settings, or save a new one.'},
+ next:{k:'enter', l:'next', d:'With push typed, move to the Enrich and push button. It does not press it.'},
+ save:{k:'enter', l:'save', d:'Save the typed value.'},
+ cancel:{k:'esc', l:'cancel', d:'Cancel typing. ctrl+c does the same.'},
+ f1:{k:'F1', l:'help', d:'Show the keys while typing. esc, then ? works too.'},
+ copy:{k:'c', l:'copy', d:'Copy the command line to the clipboard (OSC 52; some terminals ignore it).'},
+ scrolld:{k:'↑↓', ka:'j/k', l:'scroll', d:'Scroll the details of the review.'},
+ force:{k:'ctrl+c', l:'force stop', d:'Stop now. The batches in progress are lost.'},
+ move:{k:'↑↓', ka:'j/k', l:'move', d:'Move up and down. j and k work too. g and G (or Home and End) jump to the first and last row; PgUp and PgDn (or ctrl+u and ctrl+d) move a page.'},
+ open:{k:'enter', l:'open', d:'Open the selected row.'},
+ choose:{k:'enter', l:'choose', d:'Choose the selected row and go to the next step.'},
+ back:{k:'esc', l:'back', d:'Go back one screen. Closes a dialog, cancels typing or clears the filter first.'},
+ quit:{k:'q', l:'quit', d:'Quit deepsec-tui. Asks first while a run is going or when changed settings would be lost. ctrl+c does the same outside the run view and outside typing.'},
+ filter:{k:'/', l:'filter', d:'Filter the list as you type. enter keeps the filter, esc clears it.'},
+ pane:{k:'tab', l:'other pane', d:'Move focus to the other pane. ← and → (or h and l) do the same. Only at 120 columns or wider.'},
+ project:{k:'p', l:'project', d:'Pick another project in this workspace.'},
+ edit:{k:'enter', l:'edit', d:'Start typing in a text setting, or open the list of options of a choice setting. On a section row, opens or closes the section. enter saves the typed value, esc cancels it.'},
+ toggle:{k:'space', l:'toggle', d:'Turn the selected setting on or off, step a choice, or pick the selected option.'},
+ change:{k:'←→', ka:'h/l', l:'change', d:'Step a choice setting to the previous or next value.'},
+ reset:{k:'d', l:'default', d:'Set the selected setting back to the deepsec default.'},
+ advanced:{k:'a', l:'advanced', d:'Show or hide the advanced settings.'},
+ presets:{k:'s', l:'presets', d:'Open presets: load saved settings, or save these settings as a preset.'},
+ run:{k:'r', l:'review and run', d:'Go to the review screen, where the run starts. Nothing runs before you confirm there. On a past run, prepares a resume.'},
+ press:{k:'enter', l:'press', d:'Press the focused button.'},
+ buttons:{k:'←→', ka:'h/l', l:'buttons', d:'Move between the buttons. tab works too.'},
+ scrollv:{k:'↑↓', ka:'j/k', l:'scroll', d:'Scroll the text.'},
+ filters:{k:'f', l:'filters', d:'Choose severity and check-result filters.'},
+ remove:{k:'x', l:'remove', d:'Remove: clears every filter, or deletes the selected preset after asking.'},
+ errors:{k:'e', l:'files in error', d:'Show files whose investigation ended in an error.'},
+ stop:{k:'esc', l:'stop run'+'…', d:'Stop the run, after asking. ctrl+c does the same. Finished batches are kept and the run can be resumed.'},
+ newest:{k:'G', l:'newest', d:'Jump to the newest log line and follow new lines again.'},
+ scroll:{k:'↑↓', ka:'j/k', l:'scroll log', d:'Scroll the log. Scrolling up pauses following.'},
+ findings:{k:'enter', l:'open findings', d:'Open the findings of this run.'},
+ resume:{k:'r', l:'resume', d:'Prepare a resume of this run on the review screen.'},
+ cont:{k:'enter', l:'continue', d:'Continue to the next step.'},
+ retry:{k:'r', l:'check again', d:'Check again after you fixed the cause.'}};
+function keyLabel(id){ var k=KEYS[id]; return (S.ascii && k.ka) ? k.ka : k.k; }
+
+/* ---------- frame ---------- */
+function header(g, crumbs){
+  var p = PROJECTS.filter(function(x){return x.id===S.project;})[0];
+  if(S.noHeaderProject || (SCREENS[topScr().id]||{}).err){ line(g,1,0,[['deepsec-tui',R('strong')]].concat(crumbs.reduce(function(a,c,i){ return a.concat([[' '+gl('crumb')+' ',R('deco')],[c, i===crumbs.length-1?R('strong'):{}]]); },[])),g.w-2); return; }
+  var right = (g.w>=120 ? fit(WS, Math.max(10,g.w-70), 'mid')+'  '+gl('dot')+'  ' : '') + 'project '+fit(S.project, 24, 'mid');
+  var rl = len(right);
+  var parts = crumbs.slice(); var dropped = false;
+  function build(){ return [['deepsec-tui',R('strong')]].concat((dropped?[[' '+gl('crumb')+' '+gl('ell'),R('deco')]]:[])).concat(parts.reduce(function(a,c,i){ return a.concat([[' '+gl('crumb')+' ',R('deco')],[c, i===parts.length-1?R('strong'):{}]]); },[])); }
+  while (segLen(build()) + rl + 3 > g.w && parts.length>1){ parts.shift(); dropped=true; }
+  line(g,1,0,build(),g.w-rl-3);
+  put(g,g.w-1-rl,0,right,R('text'));
+}
+function hints(g, ids){
+  ids=ids.slice(); function width(list){ return list.reduce(function(n,id,i){ return n+len(keyLabel(id))+1+len(KEYS[id].l)+(i?3:0); },0); }
+  while(width(ids)>g.w-2){ var j=-1; for(var i=ids.length-1;i>=0;i--){ if(ids[i]!=='help'&&ids[i]!=='back'){ j=i; break; } } if(j<0) break; ids.splice(j,1); }
+  var x=1, y=g.h-1;
+  ids.forEach(function(id, i){ var k=keyLabel(id), l=KEYS[id].l; var need=len(k)+1+len(l)+(i?3:0); if(x+need>g.w-1) return; if(i) x=put(g,x,y,'   ',{}); x=put(g,x,y,k,R('key')); x=put(g,x,y,' '+l,{}); });
+}
+function context(g, segs){ if(!segs) return; line(g,1,g.h-2,segs,g.w-2); }
+
+/* ---------- screens ---------- */
+var SCREENS = {};
+function topScr(){ return S.stack[S.stack.length-1]; }
+function push(id, st){ S.stack.push(Object.assign({id:id, cur:0}, st||{})); }
+function pop(){ if(S.stack.length>1) S.stack.pop(); else S.msg=[['This is the first screen. q quits.',{}]]; }
+function navKey(k, cur, n){ if(n<=0) return 0;
+  if(k==='up'||k==='k') return Math.max(0,cur-1); if(k==='down'||k==='j') return Math.min(n-1,cur+1);
+  if(k==='g'||k==='home') return 0; if(k==='G'||k==='end') return n-1;
+  if(k==='pgup'||k==='ctrl+u') return Math.max(0,cur-10); if(k==='pgdn'||k==='ctrl+d') return Math.min(n-1,cur+10);
+  return cur; }
+function isNav(k){ return ['up','down','j','k','g','G','home','end','pgup','pgdn','ctrl+u','ctrl+d'].indexOf(k)>=0; }
+function isChar(k){ return len(k)===1; }
+function editKey(st, k, onDone){ // returns true when consumed
+  if(!st.editing) return false;
+  if(k==='esc'){ st.editing=null; return true; }
+  if(k==='enter'){ var v=st.editing.buf; st.editing=null; onDone(v); return true; }
+  if(k==='backspace'){ st.editing.buf = chars(st.editing.buf).slice(0,-1).join(''); return true; }
+  if(k==='space'){ st.editing.buf += ' '; return true; }
+  if(isChar(k)){ st.editing.buf += k; return true; }
+  return true; }
+function filterKey(st, k){ var f=st.filter||(st.filter={text:'',typing:false});
+  if(f.typing){ if(k==='esc'){ f.text=''; f.typing=false; st.cur=0; return true; } if(k==='enter'){ f.typing=false; return true; }
+    if(k==='backspace'){ f.text=chars(f.text).slice(0,-1).join(''); st.cur=0; return true; } if(k==='space'){ f.text+=' '; return true; } if(isChar(k)){ f.text+=k; st.cur=0; return true; } return isNav(k)?false:true; }
+  if(k==='/'){ f.typing=true; return true; }
+  if(k==='esc' && f.text){ f.text=''; st.cur=0; return true; }
+  return false; }
+function filterCtx(st, n, total, noun){ var f=st.filter; if(!f||(!f.typing&&!f.text)) return null;
+  var segs=[['/ ',R('key')],[f.text,R('strong')]]; if(f.typing) segs.push([' ',R('cursor')]);
+  segs.push(['   '+n+' of '+total+' '+noun+' match',{}]);
+  segs.push([f.typing?'   enter keeps · esc clears':'   esc clears',R('text')]); return segs; }
+function smartMatch(hay, needle){ if(!needle) return true; var cs = /[A-Z]/.test(needle); return (cs?hay:hay.toLowerCase()).indexOf(cs?needle:needle.toLowerCase())>=0; }
+function wide(g){ return g.w>=120; }
+function startFlow(cmd){ S.cmd=cmd; var c=cmdById(cmd);
+  if(c.id==='findings'){ push('findings'); return; } if(c.id==='runs'){ push('runs'); return; }
+  if(c.model) push('models'); else if(FIELDS[cmd]) push('form'); else push('review'); }
+
+SCREENS.home = {
+ title:'Home', crumbs:function(){ return ['Home']; },
+ hints:function(){ return ['help','move','open','project','quit']; },
+ items:function(){ var out=[], grp=null; CMDS.forEach(function(c){ if(c.group!==grp){ grp=c.group; out.push({head:grp}); } out.push({cmd:c}); }); return out; },
+ render:function(g,a,st){
+  var items=this.items(), sel=items.filter(function(i){return i.cmd;}); var cur=sel[st.cur].cmd; var W=wide(g);
+  var lw = W ? 72 : a.w;
+  var inner = box(g,a.x,a.y,lw,a.h,'Commands',{focus:true, right: W?null:'project '+fit(S.project,20,'mid')});
+  var rows=[]; items.forEach(function(it){ if(it.head && W && rows.length) rows.push({blank:true}); rows.push(it); });
+  var curRow = rows.indexOf(rows.filter(function(r){return r.cmd===cur;})[0]);
+  var tagW=13, nameW=13, descW=inner.w-2-nameW-tagW-1;
+  var sc = drawRows(g,inner,rows,curRow,function(r,y,on){
+    if(r.blank) return;
+    if(r.head){ put(g,inner.x,y,r.head,R('head')); return; }
+    var c=r.cmd; selRow(g,inner.x+1,y,inner.w-1,on);
+    var segs=[[pad(cmdName(c),nameW),R('strong')],[pad(c.desc,descW),{}],[' ',{}]];
+    if(c.paid) segs.push([gl('cost')+' ',R('cost')],[pad('costs money',tagW-2),{}]);
+    else if(c.inapp) segs.push([pad('',tagW),{}]);
+    else segs.push([pad('free',tagW),{}]);
+    line(g,inner.x+2,y,withSel(segs,on),inner.w-2);
+  });
+  scrollMarks(g,inner,sc.above,sc.below);
+  if(!W) return;
+  var rx=a.x+lw, rw=a.w-lw; var p=PROJECTS.filter(function(x){return x.id===S.project;})[0];
+  var L=18, vw=rw-4-L; var wsRows=[['Workspace folder',WS],['Project',p.id],['Code folder',p.root],['Last run',p.last],['Projects',PROJECTS.length+' here; p picks another']];
+  var wsL=[]; wsRows.forEach(function(r,i){ wrap(r[1],vw).forEach(function(l,j){ wsL.push([[pad(j?'':r[0],L),{}],[l,i===1?R('strong'):{}]]); }); });
+  if(S.resumable) wrapSegs([[gl('warn')+' ',R('warn')],['Last process run is unfinished (14 of 40 batches). Past runs, then r, resumes it.',{}]], rw-4).forEach(function(l){ wsL.push(l); });
+  var wsH=wsL.length+2; var wi=box(g,rx,a.y,rw,wsH,'Workspace');
+  wsL.forEach(function(l,i){ line(g,wi.x,wi.y+i,l,wi.w); });
+  var ci=box(g,rx,a.y+wsH,rw,a.h-wsH,cmdName(cur));
+  var y=ci.y; wrap(cur.about,ci.w).forEach(function(l){ if(y<ci.y+ci.h) put(g,ci.x,y,l,{}); y++; }); y++;
+  var cost = cur.paid ? [[gl('cost')+' ',R('cost')],['Uses AI and costs money on your provider account.',{}]] : cur.inapp ? [['Free. Reads the workspace; nothing runs.',{}]] : [['Free. No AI.',{}]];
+  var facts=[['Cost',cost]];
+  if(cur.gitpush) facts.push(['Git',[[gl('warn')+' ',R('danger')],['Commits and pushes the workspace data folder.',{}]]]);
+  if(!cur.inapp) facts.push(['Runs',[[cur.handover?'deepsec takes over the whole terminal until it ends.':'Inside deepsec-tui with a live view.',{}]]]);
+  if(cur.model) facts.push(['Needs',[[cur.think?'A model and a thinking level.':'A model.',{}]]]);
+  if(!cur.inapp) facts.push(['Command',[['deepsec '+cur.id,{}]]]);
+  facts.forEach(function(f){ var ls = wrapSegs(f[1], ci.w-10); if(y+ls.length>ci.y+ci.h) return; put(g,ci.x,y,f[0],{}); ls.forEach(function(l,i){ line(g,ci.x+10,y+i,l,ci.w-10); }); y+=ls.length; });
+ },
+ context:function(g,st){ var cur=this.items().filter(function(i){return i.cmd;})[st.cur].cmd;
+  if(!wide(g) && S.resumable && ['process','revalidate','runs'].indexOf(cur.id)>=0) return [[gl('warn')+' ',R('warn')],['Last process run is unfinished (14 of 40 batches). Past runs, then r, resumes it.',{}]];
+  if(wide(g)) return null;
+  if(cur.inapp) return [[cur.about,{}]];
+  if(cur.gitpush) return [[gl('warn')+' ',R('danger')],['Free, but ends with a git commit and push of the data folder.',{}]];
+  if(cur.handover) return [[gl('cost')+' ',R('cost')],['Costs money. deepsec takes over the terminal until it ends.',{}]];
+  return cur.paid ? [[gl('cost')+' ',R('cost')],['Uses AI and costs money on your provider account.',{}]] : [['Free. No AI.',{}]]; },
+ key:function(k,st){ var sel=this.items().filter(function(i){return i.cmd;});
+  if(isNav(k)){ st.cur=navKey(k,st.cur,sel.length); return; }
+  if(k==='enter'){ startFlow(sel[st.cur].cmd.id); return; }
+  if(k==='p'){ push('projects',{cur:PROJECTS.map(function(p){return p.id;}).indexOf(S.project)}); return; }
+  if(k==='esc') pop(); }
+};
+
+SCREENS.projects = {
+ title:'Projects', crumbs:function(){ return ['Projects']; },
+ hints:function(){ return ['help','move','pick','back','filter','quit']; },
+ list:function(st){ var t=(st.filter||{}).text||''; if(S.noProjects) return []; return PROJECTS.filter(function(p){ return smartMatch(p.id+' '+p.root,t); }); },
+ render:function(g,a,st){ var L=this.list(st), W=wide(g);
+  var right = S.noProjects ? '0 projects' : (st.filter&&st.filter.text)? L.length+' of '+PROJECTS.length+' match' : PROJECTS.length+' projects';
+  var inner=box(g,a.x,a.y,a.w,a.h,'Projects in '+WS,{focus:true,right:right});
+  if(S.noProjects){ center(g,inner,[[['No projects in '+WS+'.',R('strong')]],[['Run init-project from Home to add one.',{}]]]); return; }
+  var cols = W ? [['',2],['Project',26],['Code folder',inner.w-2-26-7-10-26],['Files',7,'r'],['Findings',10,'r'],['Last run',26]] : [['',2],['Project',26],['Files',7,'r'],['Findings',10,'r'],['Last run',inner.w-2-26-17]];
+  var x=inner.x; cols.forEach(function(c){ put(g,x,inner.y,c[2]==='r'?rpad(c[0],c[1]-1)+' ':pad(c[0],c[1]),R('deco')); x+=c[1]; });
+  if(!L.length){ center(g,{x:inner.x,y:inner.y+1,w:inner.w,h:inner.h-1},[[['No project matches "'+st.filter.text+'".',R('strong')]],[['esc clears the filter.',{}]]]); return; }
+  var sc=drawRows(g,inner,L,st.cur,function(p,y,on){ selRow(g,inner.x+1,y,inner.w-1,on);
+    var cur = p.id===S.project;
+    var vals = W ? [[pad(p.id,24,'mid')+'  ',R('strong')],[pad(p.root,cols[2][1]-2,'mid')+'  ',{}],[rpad(String(p.files),cols[3][1]-1)+' ',{}],[rpad(String(p.findings),cols[4][1]-1)+' ',{}],[' '+pad(p.last,25),{}]]
+                 : [[pad(p.id,24,'mid')+'  ',R('strong')],[rpad(String(p.files),cols[2][1]-1)+' ',{}],[rpad(String(p.findings),cols[3][1]-1)+' ',{}],[' '+pad(p.last,cols[4][1]-1),{}]];
+    if(cur) put(g,inner.x,y,gl('changed'),on?R('sel'):R('changed'));
+    line(g,inner.x+2,y,withSel(vals,on),inner.w-2); }, inner.y+1, inner.h-1);
+  scrollMarks(g,inner,sc.above,sc.below); },
+ context:function(g,st){ var L=this.list(st); var f=filterCtx(st,L.length,PROJECTS.length,'projects'); if(f) return f; var p=L[st.cur]; if(!p) return null;
+  return parts([p.id, p.root, 'last run '+p.last], g.w-2); },
+ key:function(k,st){ if(filterKey(st,k)) return; var L=this.list(st);
+  if(isNav(k)){ st.cur=navKey(k,st.cur,L.length); return; }
+  if(k==='enter' && L[st.cur]){ S.project=L[st.cur].id; pop(); S.msg=[[gl('ok')+' ',R('ok')],['Project is now '+S.project+'.',{}]]; return; }
+  if(k==='esc') pop(); }
+};
+
+function modelRows(st){ var t=(st.filter||{}).text||''; var rows=[], n=0, total=0;
+  PROVIDERS.forEach(function(p){ var ms=p.models.filter(function(m){ total++; return smartMatch(p.id+'/'+m.id+' '+m.name,t); });
+    if(ms.length){ rows.push({head:p}); ms.forEach(function(m){ rows.push({p:p,m:m}); n++; }); } });
+  return {rows:rows, n:n, total:total}; }
+SCREENS.models = {
+ title:'Model', crumbs:function(){ return [S.cmd,'Model']; },
+ hints:function(){ return ['help','move','choose','filter','back','quit']; },
+ render:function(g,a,st){ var M=modelRows(st), W=wide(g); var sel=M.rows.filter(function(r){return r.m;}); st.cur=Math.min(st.cur,Math.max(0,sel.length-1));
+  var lw = W ? a.w-46 : a.w; var f=st.filter;
+  var right = (f&&f.text)? M.n+' of '+M.total+' match' : M.total+' models';
+  var inner=box(g,a.x,a.y,lw,a.h,'Models from your Pi config',{focus:true,right:right});
+  if(!sel.length){ center(g,inner,[[['No models match "'+f.text+'".',R('strong')]],[['esc clears the filter.',{}]]]); }
+  else {
+  var nameW = W ? 30 : 0, thW = 11, idW = inner.w-2-nameW-thW;
+  var curRow = M.rows.indexOf(sel[st.cur]);
+  var sc=drawRows(g,inner,M.rows,curRow,function(r,y,on){
+    if(r.head){ line(g,inner.x,y,[[r.head.id,R('head')],[r.head.yours?'   added by you in models.json':'',R('text')]],inner.w); return; }
+    selRow(g,inner.x+1,y,inner.w-1,on);
+    var segs=[[pad(r.m.id,idW-1,'mid')+' ',R('strong')]]; if(W) segs.push([pad(r.m.name,nameW),{}]);
+    segs.push([pad(r.m.think.length?'thinking':'no thinking',thW),R('text')]);
+    line(g,inner.x+2,y,withSel(segs,on),inner.w-2); });
+  scrollMarks(g,inner,sc.above,sc.below); }
+  if(!W) return;
+  var di=box(g,a.x+lw,a.y,a.w-lw,a.h,'Selected model'); var r=sel[st.cur]; if(!r){ put(g,di.x,di.y,'Nothing selected.',R('text')); return; }
+  var y=di.y; var L=10;
+  wrap(r.p.id+'/'+r.m.id, di.w).forEach(function(l){ put(g,di.x,y++,l,R('strong')); }); y++;
+  [['Name',r.m.name],['Provider',r.p.id+(r.p.yours?' (yours, models.json)':' (Pi built-in)')],['Thinking',r.m.think.length? r.m.think.join(', ') : 'not supported; the level has no effect']].forEach(function(row){ put(g,di.x,y,row[0],R('text')); wrap(row[1],di.w-L).forEach(function(l){ put(g,di.x+L,y++,l,{}); }); });
+  y++; wrap('Runs '+S.cmd+' with this model through Pi. The cost goes to the '+r.p.id+' account in your Pi config.', di.w).forEach(function(l){ put(g,di.x,y++,l,R('text')); }); },
+ context:function(g,st){ var M=modelRows(st); var f=filterCtx(st,M.n,M.total,'models'); if(f) return f; if(wide(g)) return [['Pick the model that does the work. / filters the list.',{}]];
+  var r=M.rows.filter(function(x){return x.m;})[st.cur]; if(!r) return null; return [[r.p.id+'/'+r.m.id,R('strong')]]; },
+ key:function(k,st){ if(filterKey(st,k)) return; var M=modelRows(st); var sel=M.rows.filter(function(r){return r.m;});
+  if(isNav(k)){ st.cur=navKey(k,st.cur,sel.length); return; }
+  if(k==='enter' && sel[st.cur]){ var r=sel[st.cur]; S.model=r.p.id+'/'+r.m.id; S.modelThink=r.m.think; if(cmdById(S.cmd).think) push('thinking',{cur:thinkRows().map(function(t){return t.v;}).indexOf(PI_DEFAULT_THINKING)}); else push(FIELDS[S.cmd]?'form':'review'); return; }
+  if(k==='esc') pop(); }
+};
+function thinkRows(){ var sup=S.modelThink||ALL5; return THINK.filter(function(t){ return t.v==='' || sup.indexOf(t.v)>=0; }); }
+SCREENS.thinking = {
+ title:'Thinking level', crumbs:function(){ return [S.cmd,'Model','Thinking']; },
+ hints:function(){ return ['help','move','choose','back','quit']; },
+ render:function(g,a,st){ var rows=thinkRows(); if(st.cur<0) st.cur=0;
+  var inner=box(g,a.x,a.y,a.w,a.h,'Thinking level',{focus:true});
+  var y=inner.y; var intro = 'Model '+S.model+'. Deeper thinking finds subtler problems but takes longer and costs more.';
+  wrap(intro,inner.w).forEach(function(l){ put(g,inner.x,y++,l,{}); });
+  if(rows.length<6) wrap('This model supports '+((S.modelThink||[]).length? (S.modelThink||[]).join(', ') : 'no thinking levels')+'; the other levels are not offered.',inner.w).forEach(function(l){ put(g,inner.x,y++,l,R('text')); });
+  y++; var lw=28;
+  rows.forEach(function(t,i){ var on=i===st.cur; selRow(g,inner.x+1,y,inner.w-1,on);
+    var label = t.label + (t.v===PI_DEFAULT_THINKING?'':'');
+    var segs=[[pad(t.label,10),R('strong')]];
+    if(t.v===''){ segs=[[pad(t.label,lw),R('strong')]]; } else segs=[[pad(t.label + (t.v===PI_DEFAULT_THINKING?'  (your Pi default)':''),lw),R('strong')]];
+    var dl=wrap(t.d,inner.w-2-lw); segs.push([pad(dl[0],inner.w-2-lw),{}]);
+    line(g,inner.x+2,y,withSel(segs,on),inner.w-2); y++; dl.slice(1).forEach(function(l){ line(g,inner.x+2+lw,y++,withSel([[l,{}]],on),inner.w-2-lw); }); }); },
+ context:function(){ return [['The level is sent as the thinking level of the AI agent.',{}]]; },
+ key:function(k,st){ var rows=thinkRows(); if(isNav(k)){ st.cur=navKey(k,st.cur,rows.length); return; }
+  if(k==='enter'){ S.thinking=rows[st.cur].v; push(FIELDS[S.cmd]?'form':'review'); return; } if(k==='esc') pop(); }
+};
+
+/* form */
+function formVW(w){ return (w>=120?78:w)-4-2-31; }
+function formRows(cmd, st, W){ var VW=formVW(S.w); var vals=S.forms[cmd]||(S.forms[cmd]={}); var F=FIELDS[cmd]; var rows=[];
+  function addField(f){
+    var errDone=false; function pushErr(){ if(errDone) return; errDone=true; var e=fieldError(cmd,f,vals); if(e && st.showErrors!==false){ var lab=f.label; if(f.type===GRP){ var oo=f.options.filter(function(o){return o.v===(vals[f.id]||'');})[0]; if(oo&&oo.sub) lab=oo.sub.label; } var FWi=(S.w>=120?78:S.w)-4; wrap(lab+': '+e,FWi-4).forEach(function(l,i){ rows.push({kind:'error', f:f, e:l, first:i===0}); }); } }
+    if(f.type===GRP && W){ rows.push({kind:'glabel', f:f});
+      f.options.forEach(function(o){ rows.push({kind:'opt', f:f, o:o, sel:true}); if(o.sub && (vals[f.id]||'')===o.v){ rows.push({kind:'sub', f:f, o:o, sel:true}); pushErr(); } });
+    } else { rows.push({kind:'field', f:f, sel:true}); if(f.type===GRP){ var o=f.options.filter(function(o){return o.v===(vals[f.id]||'');})[0]; if(o&&o.sub) rows.push({kind:'sub', f:f, o:o, sel:true}); } }
+    pushErr(); }
+  F.common.forEach(addField);
+  rows.push({kind:'blank'}); rows.push({kind:'adv', sel:true});
+  if(st.adv) F.advanced.forEach(addField);
+  rows.push({kind:'blank'}); rows.push({kind:'button', sel:true});
+  return rows; }
+function rowHelp(cmd,r){ if(!r) return null; var vals=S.forms[cmd]||{};
+  if(r.kind==='adv') return {help:'Rarely needed settings. Changed ones stay counted here while the section is closed.', flag:''};
+  if(r.kind==='button') return {help:'Shows the full command and what it costs. Nothing runs before you confirm there.', flag:''};
+  if(r.kind==='sub') return {help:r.o.sub.help||'', flag:r.o.flag, def:''};
+  var f=r.f; var flag = f.type===GRP ? (r.kind==='opt' ? (r.o.flag ? r.o.flag+(r.o.val?' '+r.o.val:'') : 'no flag') : f.options.filter(function(o){return o.flag;}).map(function(o){return o.flag;}).filter(function(v,i,a){return a.indexOf(v)===i;}).join(', ')) : '--'+f.id;
+  var def = f.type===GRP ? f.options[0].label : f.type===CHO ? f.options[0].label : f.def;
+  return {help:f.help, flag:flag, def:def}; }
+SCREENS.form = {
+ title:'Settings', crumbs:function(){ var c=cmdById(S.cmd); return c.model ? (c.think?[S.cmd,'Model','Thinking','Settings']:[S.cmd,'Model','Settings']) : [S.cmd,'Settings']; },
+ hints:function(g,st){ if(st.editing) return ['save','cancel','f1']; return ['help','run','move','edit','back','presets','advanced','reset','quit']; },
+ render:function(g,a,st){ var cmd=S.cmd, W=wide(g), vals=S.forms[cmd]||(S.forms[cmd]={}); var rows=formRows(cmd,st,W); var sel=rows.filter(function(r){return r.sel;}); st.cur=Math.min(st.cur,sel.length-1);
+  var fw = W ? 78 : a.w; var c=cmdById(cmd);
+  var inner=box(g,a.x,a.y,fw,a.h,'Settings for '+cmd,{focus:true});
+  var y=inner.y; var thT=S.thinking||'deepsec default (xhigh)'; var mAvail=inner.w-len('Project '+S.project)-(c.model?len('   Model '):0)-(c.think?len('   Thinking '+thT):0); var recap=[['Project ',{}],[S.project,{}]]; if(c.model){ recap.push(['   Model ',{}],[fit(S.model,Math.max(8,mAvail),'mid'),{}]); } if(c.think){ recap.push(['   Thinking ',{}],[thT,{}]); }
+  line(g,inner.x,y,recap,inner.w); y+=2;
+  var helpH=4, listH=inner.h-2-helpH; var LW = 31, VW=inner.w-2-LW;
+  var cur=sel[st.cur]; var curRow=rows.indexOf(cur);
+  var sc=drawRows(g,inner,rows,curRow,function(r,yy,on){
+    var x=inner.x+2;
+    if(r.kind==='blank') return;
+    if(r.kind==='glabel'){ var changed=vals[r.f.id]!==undefined; put(g,inner.x,yy,changed?gl('changed'):' ',R('changed')); put(g,x,yy,r.f.label,changed?R('strong'):{}); return; }
+    if(r.kind==='error'){ line(g,x,yy,[[r.first?gl('err')+' ':'  ',R('err')],[r.e,R('strong')]],inner.w-2); return; }
+    if(on) st.curY=yy;
+    selRow(g,inner.x+1,yy,inner.w-1,on);
+    if(r.kind==='adv'){ var n=FIELDS[cmd].advanced.length, ch=changedCount(cmd,FIELDS[cmd].advanced);
+      line(g,x,yy,withSel([[(st.adv?gl('open'):gl('closed'))+' Advanced',R('strong')],['   '+n+' more settings, '+ch+' changed',ch?R('strong'):R('text')]],on),inner.w-2); if(ch) put(g,inner.x,yy,gl('changed'),on?R('sel'):R('changed')); return; }
+    if(r.kind==='button'){ var errs=formErrors(cmd).length; line(g,x,yy,[['[ Review and run ]',on?R('buttonFocus'):R('button')],[errs?'   '+errs+(errs>1?' fields need':' field needs')+' fixing first':'',R('text')]],inner.w-2); return; }
+    if(r.kind==='opt'){ var chosen=(vals[r.f.id]||'')===r.o.v; var isDef=r.o.v==='';
+      line(g,x+2,yy,withSel([['('+(chosen?gl('radioOn'):' ')+') ',chosen?R('strong'):{}],[r.o.label,chosen&&!isDef?R('strong'):(chosen?{}:{})],[isDef?'  (default)':'',{}]],on),inner.w-4); return; }
+    if(r.kind==='sub'){ var sv=vals[r.o.v]||''; var lab=r.o.sub.label;
+      line(g,x,yy,withSel([[pad('    '+lab,LW),{}]],on),LW);
+      if(st.editing && on){ line(g,x+LW,yy,[[fit(st.editing.buf,VW-2),R('input')],[' ',R('cursor')]],VW); }
+      else line(g,x+LW,yy,withSel(sv?[[fit(sv,VW,'mid'),R('strong')]]:[['empty',R('text')]],on),VW); return; }
+    var f=r.f, v=vals[f.id], changed=v!==undefined;
+    put(g,inner.x,yy,changed?gl('changed'):' ',on?R('sel'):R('changed'));
+    line(g,x,yy,withSel([[pad(f.label,LW),changed?R('strong'):{}]],on),LW);
+    var vs;
+    if(st.editing && on){ line(g,x+LW,yy,[[fit(st.editing.buf,VW-2),R('input')],[' ',R('cursor')]],VW); return; }
+    if(f.type===TOG) vs = changed? [['[x] on',R('strong')]] : [['[ ] off',{}],['  (default)',{}]];
+    else if(f.type===CHO||f.type===GRP){ var lab2 = valueLabel(cmd,f,v||''); if(f.type===GRP){ var o=f.options.filter(function(o){return o.v===(v||'');})[0]; lab2=o?o.label:''; }
+      if(f.type===GRP && !W && SHORT[lab2]) lab2=SHORT[lab2];
+      var arrows = on; var dm = (!changed && len(lab2)+4+11<=VW) ? [['  (default)',{}]] : []; vs = (arrows?[[gl('lt')+' ',R('strong')]]:[]).concat([[fit(lab2,VW-4),changed?R('strong'):{}]]).concat(arrows?[[' '+gl('gt'),R('strong')]]:[]).concat(dm); }
+    else vs = changed? [[fit(valueLabel(cmd,f,v),VW,'mid'),R('strong')]] : [[fit(f.def,VW-11),{}],['  (default)',{}]];
+    line(g,x+LW,yy,withSel(vs,on),VW);
+  }, y, listH);
+  var hy=inner.y+inner.h-helpH; fill(g,inner.x,hy,inner.w,R('deco'),gl('rule'));
+  if(sc.above>0) put(g,inner.x+inner.w-12,y-1,rpad(gl('up')+' '+sc.above+' more',12),R('strong'));
+  if(sc.below>0) put(g,inner.x+inner.w-13,hy,' '+rpad(gl('down')+' '+sc.below+' more',11)+' ',R('strong'));
+  var h=rowHelp(cmd,cur); var errsH=formErrors(cmd); var HR=[];
+  if(errsH.length) HR.push({k:'err', segs:[[gl('err')+' ',R('err')],[fit(errsH.length+(errsH.length>1?' fields need':' field needs')+' fixing: '+errsH.map(function(e){return e.f.label;}).join(', '),inner.w-2),R('strong')]]});
+  if(h){ var hl=wrap(h.help,inner.w); var fullV = (cur&&cur.kind==='field'&&vals[cur.f.id]!==undefined&&len(valueLabel(cmd,cur.f,vals[cur.f.id]))>VW) ? wrapSegs([['Value ',{}],[valueLabel(cmd,cur.f,vals[cur.f.id]),{}]],inner.w) : [];
+    var fl=[]; if(h.flag) fl.push(['Flag ',{}],[h.flag,{}]); if(h.def) fl.push([(h.flag?'    ':'')+'Default ',{}],[h.def,{}]); var flw=fl.length?wrapSegs(fl,inner.w):[];
+    var room=3-HR.length-flw.length-fullV.length; var hs=hl.filter(function(l){return l;}); if(hs.length>room){ var rest=hs.slice(Math.max(0,room-1)).join(' '); hs=hs.slice(0,Math.max(0,room)); if(hs.length) hs[hs.length-1]=fit(rest,inner.w); }
+    hs.forEach(function(l){ HR.push({segs:[[l,{}]]}); }); fullV.forEach(function(l){ HR.push({segs:l}); }); flw.forEach(function(l){ HR.push({segs:l}); }); }
+  HR.slice(0,3).forEach(function(r,i){ line(g,inner.x,hy+1+i,r.segs,inner.w); });
+  if(!W) return;
+  var ci=box(g,a.x+fw,a.y,a.w-fw,a.h,'Command line'); var yy=ci.y;
+  wrapCmd(cmdline(cmd),ci.w).forEach(function(l){ put(g,ci.x,yy++,l,{}); }); yy++;
+  var ch=changedCount(cmd,allFields(cmd)); put(g,ci.x,yy++,ch? ch+' changed '+(ch>1?'settings':'setting')+':' : 'All settings use the deepsec default.',R('text'));
+  var hidden=0; allFields(cmd).forEach(function(f){ if(vals[f.id]===undefined) return; if(yy>=ci.y+ci.h){ hidden++; return; } line(g,ci.x,yy++,[[gl('changed')+' ',R('changed')],[fit(f.label,ci.w-2),{}]],ci.w); }); scrollMarks(g,ci,0,hidden); },
+ context:function(g,st){ if(st.editing) return [['enter saves '+gl('dot')+' esc cancels',{}]]; var W=wide(g); var rows=formRows(S.cmd,st,W).filter(function(r){return r.sel;}); var r=rows[st.cur]; if(!r) return null;
+  if(r.kind==='sub' || (r.kind==='field' && (r.f.type===NUM||r.f.type===TXT||r.f.type===LNS))) return [['enter, then type',{}]];
+  if(r.kind==='opt' || r.kind==='field') return [[keyLabel('change')+' or space changes it '+gl('dot')+' enter lists the options',{}]]; return null; },
+ key:function(k,st){ var cmd=S.cmd, W=wide({w:S.w}), vals=S.forms[cmd]; var rows=formRows(cmd,st,W); var sel=rows.filter(function(r){return r.sel;}); var r=sel[st.cur];
+  if(editKey(st,k,function(v){ if(r.kind==='sub'){ vals[r.o.v]=v; } else { if(v==='') delete vals[r.f.id]; else vals[r.f.id]=v; } })) return;
+  if(isNav(k)){ st.cur=navKey(k,st.cur,sel.length); return; }
+  function stepChoice(f,d){ var opts=f.options; var i=opts.map(function(o){return o.v;}).indexOf(vals[f.id]||''); i=(i+d+opts.length)%opts.length; if(opts[i].v==='') delete vals[f.id]; else vals[f.id]=opts[i].v; }
+  if(k==='esc'){ pop(); return; }
+  if(k==='a'){ st.adv=!st.adv; return; }
+  if(k==='s'){ push('presets'); return; }
+  if(k==='r'){ var errs=formErrors(cmd); if(errs.length){ S.msg=[[gl('err')+' ',R('err')],['Fix '+errs.length+(errs.length>1?' settings':' setting')+' before the review: '+errs.map(function(e){return e.f.label;}).join(', ')+'.',{}]]; if(FIELDS[cmd].advanced.indexOf(errs[0].f)>=0) st.adv=true; var rs=formRows(cmd,st,W).filter(function(x){return x.sel;}); st.cur=Math.max(0,rs.map(function(x){return x.f;}).indexOf(errs[0].f)); return; } push('review'); return; }
+  if(!r) return;
+  if(k==='d'){ if(r.f){ delete vals[r.f.id]; if(r.f.type===GRP) r.f.options.forEach(function(o){ delete vals[o.v]; }); } return; }
+  if(r.kind==='adv' && (k==='enter'||k==='space')){ st.adv=!st.adv; return; }
+  if(r.kind==='button' && k==='enter'){ this.key('r',st); return; }
+  if(r.kind==='opt' && k==='space'){ if(r.o.v==='') delete vals[r.f.id]; else vals[r.f.id]=r.o.v; return; }
+  if(r.kind==='opt' && k==='enter'){ S.overlay={type:'options', f:r.f, cur:Math.max(0,r.f.options.map(function(o){return o.v;}).indexOf(vals[r.f.id]||'')), y:st.curY}; return; }
+  if(r.kind==='sub' && k==='enter'){ st.editing={buf:vals[r.o.v]||''}; return; }
+  if(r.kind!=='field') return; var f=r.f;
+  if(f.type===TOG && (k==='space'||k==='left'||k==='right'||k==='h'||k==='l')){ if(vals[f.id]) delete vals[f.id]; else vals[f.id]='true'; return; }
+  if((f.type===TOG||f.type===CHO||f.type===GRP) && k==='enter'){ var opts=optList(f); S.overlay={type:'options', f:f, cur:Math.max(0,opts.map(function(o){return o.v;}).indexOf(vals[f.id]||'')), y:st.curY}; return; }
+  if((f.type===CHO||f.type===GRP) && (k==='space'||k==='right'||k==='l')){ stepChoice(f,1); return; }
+  if((f.type===CHO||f.type===GRP) && (k==='left'||k==='h')){ stepChoice(f,-1); return; }
+  if((f.type===NUM||f.type===TXT||f.type===LNS) && k==='enter'){ st.editing={buf:vals[f.id]||''}; return; } }
+};
+
+function optList(f){ return f.type===TOG ? [{v:'',label:'off'},{v:'true',label:'on'}] : f.options; }
+function drawOptions(g,o){ var opts=optList(o.f); var W=wide(g); var lw=Math.max.apply(null,opts.map(function(x){return len(x.label);}))+12; var w=Math.min(lw,g.w-4); var h=opts.length+2;
+  var ry=topScr().curY||4; var x=Math.min(2+2+31, g.w-w-1); var y=ry+1; if(y+h>g.h-2) y=Math.max(1,ry-h);
+  clear(g,x,y,w,h); var inner=box(g,x,y,w,h,o.f.label,{focus:true}); var vals=S.forms[S.cmd]||{};
+  opts.forEach(function(op,i){ var on=i===o.cur; var chosen=(vals[o.f.id]||'')===op.v; selRow(g,inner.x+1,inner.y+i,inner.w-1,on); line(g,inner.x+2,inner.y+i,withSel([['('+(chosen?gl('radioOn'):' ')+') ',{}],[fit(op.label,inner.w-6),{}]],on),inner.w-2); }); }
+/* presets */
+function presetList(){ return [{save:true}, {last:true, name:'Last used settings', when:'Nov 24 13:15', model:'northwind/nw-sage-3', thinking:'high', vals:{limit:'50',concurrency:'4',filter:'src/api/'}}].concat(S.presets.filter(function(p){return p.cmd===S.cmd;})); }
+function presetSummary(p){ var parts=[]; if(p.model) parts.push(p.model); if(p.thinking) parts.push('thinking '+p.thinking); Object.keys(p.vals).forEach(function(id){ var f=findField(S.cmd,id); if(f) parts.push(f.label+' '+valueLabel(S.cmd,f,p.vals[id])); }); return parts.join(', '); }
+SCREENS.presets = {
+ title:'Presets', crumbs:function(){ return [S.cmd,'Settings','Presets']; },
+ hints:function(){ return ['help','move','open','remove','back','quit']; },
+ render:function(g,a,st){ var L=presetList(), W=wide(g); st.cur=Math.min(st.cur,L.length-1);
+  var lw = W? 60 : a.w, lh = W? a.h : Math.min(L.length+3, Math.floor(a.h/2));
+  var inner=box(g,a.x,a.y,lw,lh,'Presets for '+S.cmd,{focus:true,right:(L.length-2)+' saved'});
+  var sc=drawRows(g,inner,L,st.cur,function(p,y,on){ selRow(g,inner.x+1,y,inner.w-1,on);
+    if(p.save){ line(g,inner.x+2,y,withSel([['+ Save the current settings as a preset',R('strong')]],on),inner.w-2); return; }
+    line(g,inner.x+2,y,withSel([[pad(p.name,inner.w-2-14),R('strong')],[rpad(p.when,14),R('text')]],on),inner.w-2); });
+  scrollMarks(g,inner,sc.above,sc.below);
+  var d = W ? box(g,a.x+lw,a.y,a.w-lw,a.h,'What it sets') : box(g,a.x,a.y+lh,a.w,a.h-lh,'What it sets');
+  var p=L[st.cur], y=d.y; var LW2=32;
+  if(p.save){ var vals=S.forms[S.cmd]||{}; wrap('Saves the model, the thinking level and every changed setting under a name. Presets live in ~/.config/deepsec-tui/presets.json, never in the workspace.',d.w).forEach(function(l){ put(g,d.x,y++,l,{}); }); y++;
+    p={model:S.model, thinking:S.thinking, vals:vals}; }
+  [['Model',p.model||'not saved'],['Thinking level',p.thinking||'deepsec default']].concat(Object.keys(p.vals).map(function(id){ var f=findField(S.cmd,id); return [f?f.label:id, f?valueLabel(S.cmd,f,p.vals[id]):p.vals[id]]; })).forEach(function(r){ if(y>=d.y+d.h) return; put(g,d.x,y,pad(r[0],LW2-1),R('text')); put(g,d.x+LW2,y++,fit(r[1],d.w-LW2,'mid'),{}); });
+  if(y<d.y+d.h) put(g,d.x,y,'Everything else: deepsec default.',R('text')); },
+ context:function(g,st){ var p=presetList()[st.cur]; if(p&&p.last) return [['Your settings from the last process run. Saved for you after every launch.',R('text')]]; return null; },
+ key:function(k,st){ var L=presetList(); if(isNav(k)){ st.cur=navKey(k,st.cur,L.length); return; }
+  var p=L[st.cur];
+  if(k==='enter'){ if(p.save){ S.overlay={type:'dialog', kind:'save', title:'Save as preset', input:{label:'Name', buf:'api-only-quick'}, focus:0, buttons:['Cancel','Save preset']}; return; }
+    S.forms[S.cmd]=Object.assign({},p.vals); if(p.model) S.model=p.model; if(p.thinking!==undefined) S.thinking=p.thinking; pop(); S.msg=[[gl('ok')+' ',R('ok')],['Loaded '+(p.last?'your last settings':'preset '+p.name)+'.',{}]]; return; }
+  if(k==='x' && !p.save && !p.last){ S.overlay={type:'dialog', kind:'delete', title:'Delete preset?', lines:[[['Delete the preset '+p.name+'? This cannot be undone.',{}]]], focus:0, buttons:['Keep it','Delete'], danger:true, target:p.name}; return; }
+  if(k==='x'){ S.msg=[['This row cannot be deleted.',{}]]; return; }
+  if(k==='esc') pop(); }
+};
+
+/* review */
+function reviewInfo(){ var cmd=S.cmd, c=cmdById(cmd), vals=S.forms[cmd]||{}; return {c:c, vals:vals, changed:allFields(cmd).filter(function(f){return vals[f.id]!==undefined;})}; }
+SCREENS.review = {
+ title:'Review', crumbs:function(){ return [S.cmd,'Review']; },
+ hints:function(g,st){ this.initFocus(st); var F=this.focusables(); return F[st.focus]==='input'? ['next','cancel','f1'] : ['help','buttons','press','back','copy','scrolld','quit']; },
+ invalid:function(){ return FIELDS[S.cmd] ? formErrors(S.cmd) : []; },
+ focusables:function(){ var c=cmdById(S.cmd); var f=[]; if(c.gitpush && !S.noRemote && !this.invalid().length) f.push('input'); f.push('back','run'); return f; },
+ initFocus:function(st){ if(st.focus!==undefined) return; var c=cmdById(S.cmd), F=this.focusables(); st.focus = F[0]==='input' ? 0 : ((c.paid||c.gitpush||this.invalid().length) ? F.indexOf('back') : F.indexOf('run')); },
+ runOk:function(st){ var c=cmdById(S.cmd); if(this.invalid().length) return 'fix the settings first'; if(c.gitpush && S.noRemote) return 'add a git remote first'; if(c.gitpush && st.typed!=='push') return 'type push first'; if(st.mustScroll && !st.readAll) return 'scroll to the end of the command first'; return ''; },
+ top:function(w){ var I=reviewInfo(), c=I.c, out=[]; var errs=this.invalid();
+  function para(segs, ind){ wrapSegs(segs, w-ind).forEach(function(l){ out.push(ind? [[' '.repeat(ind),{}]].concat(l) : l); }); }
+  out.push([['Command line',R('head')]]);
+  wrapCmd(cmdline(S.cmd), w).forEach(function(l){ out.push([[l,{}]]); });
+  out.push([]);
+  if(errs.length){ para([[gl('err')+' ',R('err')],['Fix '+errs.length+' setting'+(errs.length>1?'s':'')+' first: '+errs.map(function(e){return e.f.label;}).join(', ')+'.',R('strong')]],0); return out; }
+  if(c.paid){ var acct=S.model.split('/')[0];
+    para([[gl('cost')+' ',R('cost')],['This run uses AI and costs money on your '+acct+' account.',R('strong')]],0);
+    var capText = c.handover ? 'deepsec has no spending cap for '+S.cmd+'. It takes over the screen until it ends; ctrl+c inside it stops the run, and setup continues it.'
+      : (I.vals.limit ? 'deepsec has no spending cap for '+S.cmd+'. Most files to investigate ('+I.vals.limit+') limits the work.' : 'Nothing here limits the cost. Most files to investigate is the simplest cap.');
+    para([[capText,{}]],2);
+    if(S.cmd==='process') para([['Your last process run here cost $11.06 (52 of 52 batches).',{}]],2); }
+  if(c.gitpush){ var L=10; para([[gl('warn')+' ',R('danger')],['enrich commits and pushes with git when it ends',R('strong')]],0);
+    if(S.noRemote){ para([[pad('Remote',L),{}],[gl('err')+' ',R('err')],['No git remote in '+WS+'/data. enrich would fail at the push.',{}]],2); }
+    else { para([[pad('Remote',L),{}],['origin git.example.com:shop/deepsec-data.git',{}]],2); para([[pad('Branch',L),{}],['main',{}]],2);
+      para([['This publishes your findings (file paths, code snippets, owner names) to that remote. Anyone with access to it can read them.',{}]],2);
+      para([['In '+WS+'/data deepsec then runs:',{}]],2);
+      ['git add -A','git commit -m "enrich: '+S.project+' (<n> files)"','git pull --rebase origin main','git push origin HEAD:main'].forEach(function(l){ para([[l,{}]],4); });
+      para([['Set DEEPSEC_DATA_BRANCH to push another branch.',{}]],2); out.push({input:true}); } }
+  if(!c.paid && !c.gitpush) out.push([[gl('ok')+' ',R('ok')],['Free: no AI is used.',{}]]);
+  return out; },
+ details:function(w){ var I=reviewInfo(), c=I.c, out=[], L=12; var p=PROJECTS.filter(function(x){return x.id===S.project;})[0];
+  function row(label, text, st){ wrap(text, w-L).forEach(function(l,i){ out.push([[pad(i?'':label,L),{}],[l,st||{}]]); }); }
+  row('Command', cmd2(c)); if(S.cmd!=='metrics') row('Project', S.project+'  ('+p.root+')');
+  if(c.model) row('Model', S.model); if(c.think) row('Thinking', S.thinking||'deepsec default (xhigh)');
+  if(I.vals['run-id']) row('Resumes', 'run '+I.vals['run-id']);
+  if(FIELDS[S.cmd]){ if(!I.changed.length) row('Settings','All deepsec defaults.');
+  I.changed.forEach(function(f,i){ var lw=Math.min(32, Math.floor((w-L)/2)); var vl=wrap(valueLabel(S.cmd,f,I.vals[f.id]), w-L-lw); vl.forEach(function(v,j){ out.push([[pad(i||j?'':'Settings',L),{}],[pad(j?'':f.label,lw),{}],[v,R('strong')]]); }); });
+  if(I.changed.length) row('', 'Everything else uses the deepsec default.'); }
+  return out; },
+ render:function(g,a,st){ var c=cmdById(S.cmd); this.initFocus(st); var F=this.focusables();
+  var inner=box(g,a.x,a.y,a.w,a.h,'Review: '+S.cmd,{focus:true});
+  var T=this.top(inner.w), D=this.details(inner.w);
+  var avail=inner.h-2; var topH=T.length; st.mustScroll = T.length > avail-2;
+  if(st.mustScroll){ topH=avail-2; st.tmax=T.length-topH; st.toff=Math.min(st.toff||0,st.tmax); if(st.toff>=st.tmax) st.readAll=true; } else st.toff=0;
+  for(var i=0;i<topH;i++){ var Lr=T[(st.toff||0)+i]; var y=inner.y+i; if(!Lr) continue;
+    if(Lr.input){ var typed=(st.typed||''); var foc=F[st.focus]==='input';
+      if(foc) put(g,inner.x-1,y,gl('sel'),R('strong')); line(g,inner.x+2,y,[['Type push to confirm   ',{}],[pad(typed,8),R('input')],[foc?' ':'',foc?R('cursor'):{}]],inner.w-2); continue; }
+    line(g,inner.x,y,Lr,inner.w); }
+  var ry=inner.y+topH; fill(g,inner.x,ry,inner.w,R('deco'),gl('rule')); put(g,inner.x+2,ry,' Details ',{});
+  var dh=avail-topH-1; st.max=Math.max(0,D.length-dh); st.off=Math.min(st.off||0,st.max);
+  for(var j=0;j<dh && st.off+j<D.length;j++) line(g,inner.x,ry+1+j,D[st.off+j],inner.w);
+  if(st.off>0) put(g,inner.x+inner.w-12,ry,rpad(' '+gl('up')+' '+st.off+' more ',12),R('strong'));
+  if(st.mustScroll && st.toff<st.tmax) scrollMarks(g,inner,0,0), put(g,inner.x+inner.w-14,ry,rpad(' '+gl('down')+' '+(st.tmax-st.toff)+' above ',14),R('strong'));
+  scrollMarks(g,inner,0,D.length-dh-st.off);
+  var by=inner.y+inner.h-1; var runLabel = c.gitpush ? 'Enrich and push' : c.handover ? 'Hand over to deepsec '+S.cmd : (c.paid ? 'Run '+S.cmd+' '+gl('dot')+' costs money' : 'Run '+S.cmd);
+  var why=this.runOk(st); var backLabel = FIELDS[S.cmd] ? 'Back to settings' : 'Back';
+  var x=line(g,inner.x,by,[['[ '+backLabel+' ]',F[st.focus]==='back'?R('buttonFocus'):R('button')],['   ',{}]],inner.w);
+  line(g,x,by,[['[ '+runLabel+' ]', why?R('buttonOff'):(F[st.focus]==='run'?R('buttonFocus'):R('button'))],[why?'  '+why:'',{}]],inner.w-(x-inner.x)); },
+ context:function(g,st){ var c=cmdById(S.cmd); this.initFocus(st); var F=this.focusables(); var f=F[st.focus]; var why=this.runOk(st);
+  if(f==='run'){ if(why) return [[why.charAt(0).toUpperCase()+why.slice(1)+'.',{}]]; if(c.gitpush) return [['enter runs enrich, which then commits and pushes the data folder.',{}]]; if(c.handover) return [[gl('cost')+' ',R('cost')],['enter hands the terminal to deepsec '+S.cmd+'; it costs money.',{}]]; return c.paid? [[gl('cost')+' ',R('cost')],['enter starts the paid run.',{}]] : [['enter starts the run.',{}]]; }
+  if(f==='input') return [['Type push, then enter.',{}]];
+  return [[FIELDS[S.cmd]?'enter goes back to the settings. Nothing has run.':'enter goes back. Nothing has run.',{}]]; },
+ key:function(k,st){ var c=cmdById(S.cmd); this.initFocus(st); var F=this.focusables(); var f=F[st.focus];
+  if(f==='input'){ if(isChar(k) || k==='backspace' || k==='space'){ st.typed = k==='backspace' ? chars(st.typed||'').slice(0,-1).join('') : (st.typed||'')+(k==='space'?' ':k); return; }
+    if(k==='enter'){ if(st.typed==='push'){ st.focus=F.indexOf('run'); } else S.msg=[['Type push, then enter.',{}]]; return; }
+    if(k==='esc'){ if(st.typed){ st.typed=''; return; } pop(); return; } }
+  if(k==='tab'||k==='right'||k==='l'){ st.focus=Math.min(F.length-1,st.focus+1); return; }
+  if(k==='backtab'||k==='left'||k==='h'){ st.focus=Math.max(0,st.focus-1); return; }
+  if(k==='down'||k==='j'){ if(st.mustScroll && st.toff<st.tmax){ st.toff++; return; } st.off=Math.min(st.max||0,(st.off||0)+1); return; }
+  if(k==='up'||k==='k'){ if((st.off||0)===0 && st.toff>0){ st.toff--; return; } st.off=Math.max(0,(st.off||0)-1); return; }
+  if(k==='c'){ S.msg=[[gl('ok')+' ',R('ok')],['Sent the command line to the clipboard. Some terminals ignore this; select it with the mouse there.',{}]]; return; }
+  if(k==='esc'){ pop(); return; }
+  if(k==='enter'){ if(f==='back'){ pop(); return; }
+    if(f==='run'){ var why=this.runOk(st); if(why){ S.msg=[[why.charAt(0).toUpperCase()+why.slice(1)+'.',{}]]; return; }
+      if(c.handover){ S.stack=[S.stack[0]]; S.msg=handoverMsg(S.cmd, S.handoverResult||{code:0}); return; }
+      startRun(); } } }
+};
+function handoverMsg(cmd, r){ if(r.signal==='SIGINT') return [[gl('stop')+' ',R('strong')],['deepsec '+cmd+' was stopped with ctrl+c. Run setup to continue from the last finished step.',{}]];
+  if(r.signal) return [[gl('err')+' ',R('err')],['deepsec '+cmd+' was ended by '+r.signal+' (signal '+r.num+'). Run setup to continue.',{}]];
+  if(r.code) return [[gl('err')+' ',R('err')],['deepsec '+cmd+' stopped with exit code '+r.code+'. Nothing more was started. Run setup to continue.',{}]];
+  return [[gl('ok')+' ',R('ok')],['deepsec '+cmd+' finished.',{}]]; }
+function cmd2(c){ return c.id+' '+gl('dash')+' '+c.desc; }
+
+/* run view */
+var LOG_SAMPLE = [
+ ['','Processing project web-store'], ['','  Agent: pi (northwind/nw-sage-3)'], ['','  Root: ~/code/shop'], ['','  Concurrency: 4 batches in parallel'], ['',''],
+ ['','Batch 12/40: Processing batch 12/40 (5 files, 3 in flight)'], ['','  > Investigating 5 file(s) with Pi (nw-sage-3)'], ['','  tool: read: src/api/checkout/handler.ts'],
+ ['dim','      Turn 4 (38s, 9 tool calls)'], ['','  tool: grep: db.raw'], ['ok','      Investigation complete (212s, 11 turns, 31 tool calls $0.41)'],
+ ['ok','  Batch 12/40 complete: 5 analyses, 2 findings (3 in flight, 13/40 done)'], ['',''],
+ ['','Batch 15/40: Processing batch 15/40 (5 files, 3 in flight)'], ['err','  Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400 chars: I could not open src/api/search/facets/build-elastic-query-from-filters.ts because the path was outside the root I was given (3 in flight, 13/40 done)'], ['',''],
+ ['','Batch 16/40: Processing batch 16/40 (5 files, 3 in flight)'], ['','  > Investigating 5 file(s) with Pi (nw-sage-3)'], ['','  tool: read: src/auth/session/refresh-token.ts'], ['dim','      Turn 2 (14s, 3 tool calls)'],
+ ['ok','  Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)'], ['','  tool: read: src/lib/http/proxy-forward.ts'], ['dim','      Turn 3 (22s, 6 tool calls)']];
+function startRun(st0){ S.stack=[S.stack[0]]; push('run'); S.run={status:'running', done:14, total:40, inflight:3, failed:1, counts:{CRITICAL:1,HIGH:3,MEDIUM:5,HIGH_BUG:0,BUG:2,LOW:0}, cost:4.82, elapsed:724, log:[['cmd',cmdline(S.cmd)]].concat(LOG_SAMPLE), follow:true, off:0}; }
+function stopDialog(then){ return {type:'dialog', kind:'stop', title:'Stop this run?', lines:[[['deepsec will finish the batches already running, then stop.',{}]],[['Finished batches are kept. Resume later from Past runs.',{}]],[['ctrl+c again forces a stop and can lose the batches in progress.',{}]]], focus:0, buttons:['Keep running', then==='q'?'Stop run and quit':'Stop run'], danger:true, then:then}; }
+function fmtTime(s){ var m=Math.floor(s/60), r=s%60; return (m>=60? Math.floor(m/60)+'h '+(m%60)+'m ' : m+'m ')+(r<10?'0':'')+r+'s'; }
+var END = {
+ running:{g:'running', w:'running', st:'changed', text:'Running. esc or ctrl+c stops it; finished batches are kept.'},
+ quiet:{g:'running', w:'running', st:'changed', text:'Running. No output for 1m 12s. A batch can take several minutes.'},
+ stopping:{g:'stop', w:'stopping'+'…', st:'text', text:'Stopping. Waiting for 3 batches to finish; they still cost money.'},
+ done:{g:'ok', w:'done', st:'ok', text:'Done. 40 of 40 batches, no new findings.'},
+ findings:{g:'warn', w:'done, 11 new findings', st:'warn', text:'Done. 11 new findings. enter opens them.'},
+ stopped:{g:'stop', w:'stopped', st:'text', text:'Stopped by you after 14 of 40 batches. r prepares a resume.'},
+ failed:{g:'err', w:'failed', st:'err', text:'Failed: deepsec exited with code 1. 1 batch failed; its files are retried on the next run. r runs again.'},
+ scandone:{g:'ok', w:'done', st:'ok', text:'Done. 188 candidate spots in 97 files.'},
+ limit:{g:'warn', w:'out of credits', st:'warn', text:'Stopped: northwind credits ran out after 22 of 40 batches. Add credits, then r prepares a resume.'}};
+SCREENS.run = {
+ title:'Run', crumbs:function(){ return [S.cmd,'Run']; },
+ hints:function(g,st){ var R0=S.run; if(R0.status==='running'||R0.status==='quiet') return ['help','stop','scroll','newest','quit']; if(R0.status==='stopping') return ['help','force','scroll','newest'];
+   var h=['help']; if(R0.status==='findings') h.push('findings'); if(R0.status==='stopped'||R0.status==='limit') h.push('resume'); if(R0.status==='failed') h.push('run'); return h.concat(['scroll','newest','back','quit']); },
+ render:function(g,a,st){ var X=S.run, W=wide(g), E=END[X.status];
+  var stl=wrapSegs([[gl(E.g)+' ',R(E.st)],[E.text,R('strong')]], a.w-4); var nb=X.nobatch; var sh=(nb?1:(W?3:4))+stl.length+2;
+  var si=box(g,a.x,a.y,a.w,sh,S.cmd+' '+gl('dot')+' '+S.project,{focus:false,right:gl(E.g)+' '+E.w,rightSegs:[[gl(E.g),R(E.st)],[' '+E.w,{}]]});
+  var L=10, y=si.y;
+  stl.forEach(function(l){ line(g,si.x,y++,l,si.w); });
+  var bw = W? 40 : 20; var fillN=Math.round(bw*X.done/X.total);
+  if(!nb && X.start) line(g,si.x,y++,[[pad('Batches',L),{}],['waiting for the first batch'+gl('ell'),{}]],si.w);
+  else if(!nb) line(g,si.x,y++,[[pad('Batches',L),{}],[gl('fill').repeat(fillN),R('fill')],[gl('empty').repeat(bw-fillN),R('deco')],['  '+X.done+' of '+X.total+' done',R('strong')],[X.status==='running'?' '+gl('dot')+' '+X.inflight+' running':'',{}],[X.failed?' '+gl('dot')+' '+X.failed+' failed':'',{}]],si.w);
+  var fs=[[pad('Findings',L),{}]]; SEV_ORDER.forEach(function(s,i){ var v=SEV[s]; fs.push([v.g[S.ascii?1:0],v.st],[' '+v.w+' ',{}],[String(X.counts[s]),X.counts[s]?R('strong'):R('deco')],[i<5?(W?'    ':'  '):'',{}]); }); if(!nb) line(g,si.x,y++,fs,si.w);
+  var mt=S.model+(S.thinking?' '+gl('dot')+' '+S.thinking:''); var costSeg=[[pad(nb?'Time':'Cost',L),{}]].concat(nb?[[fmtTime(X.elapsed),{}]]:[['$'+X.cost.toFixed(2)+(X.status==='running'?' so far':''),R('strong')],['   Time ',{}],[fmtTime(X.elapsed),{}]]);
+  var cl=segLen(costSeg); if(W && !nb) costSeg=costSeg.concat([['   Model ',{}],[fit(mt,si.w-cl-9,'mid'),{}]]); line(g,si.x,y++,costSeg,si.w);
+  if(!W && !nb) line(g,si.x,y++,[[pad('Model',L),{}],[fit(mt,si.w-L,'mid'),{}]],si.w);
+  var right = X.follow ? 'following newest' : 'paused '+gl('dot')+' G jumps to newest';
+  var li=box(g,a.x,a.y+sh,a.w,a.h-sh,'Log',{focus:true,right:right});
+  var wl=[]; X.log.forEach(function(e){ e=[e[0], (e[1]||'').replace(/^( *)[✔✘✖⚠ℹ] /,'$1')]; var m=/^ */.exec(e[1]||'')[0].length; var ws=wrap((e[1]||'').slice(m)||' ', li.w-2-m).map(function(t){ return ' '.repeat(m)+t; }); ws.forEach(function(t,i){ wl.push({k:e[0], t:t, first:i===0}); }); });
+  var maxOff=Math.max(0,wl.length-li.h); if(X.follow) X.off=maxOff; X.off=Math.min(X.off,maxOff);
+  for(var i=0;i<li.h && X.off+i<wl.length;i++){ var e=wl[X.off+i]; var gut = e.first ? (e.k==='err'?[gl('err'),R('err')]:e.k==='ok'?[gl('ok'),R('ok')]:e.k==='cmd'?[gl('cost'),{}]:[' ',{}]) : [' ',{}];
+    line(g,li.x,li.y+i,[gut,[' '+e.t, e.k==='dim'?R('deco'):e.k==='err'?R('strong'):{}]],li.w); }
+  if(X.off>0) put(g,li.bx+li.bw-14,li.by+li.bh-1,'',{});
+  BORDER_OK=true; if(!X.follow && maxOff-X.off>0) put(g,li.bx+li.bw-4-len(gl('down')+' '+(maxOff-X.off)+' newer'),li.by+li.bh-1,' '+gl('down')+' '+(maxOff-X.off)+' newer ',R('strong')); BORDER_OK=false; },
+ context:function(g,st){ var X=S.run; if(X.status==='running'||X.status==='quiet'||X.status==='stopping') return [['The run keeps going while you scroll. Cost is read from the run records.',{}]];
+  if(X.status==='failed') return [[gl('err')+' ',R('err')],['Last error: Batch 15/40 failed: Agent output did not include any of the 5 target file(s). First 400 chars: I could not open src/api/search/facets/build-elastic-query-from-filters.ts because the path was outside the root I was given.',{}]];
+  return [['Run 20261124131502-a1b2c3d4e5f60718',{}]]; },
+ key:function(k,st){ var X=S.run;
+  if(k==='up'||k==='k'||k==='pgup'||k==='ctrl+u'){ X.follow=false; X.off=Math.max(0,X.off-(k==='up'||k==='k'?1:10)); return; }
+  if(k==='down'||k==='j'||k==='pgdn'||k==='ctrl+d'){ X.off+= (k==='down'||k==='j'?1:10); return; }
+  if(k==='G'||k==='end'){ X.follow=true; return; } if(k==='g'||k==='home'){ X.follow=false; X.off=0; return; }
+  if((X.status==='running'||X.status==='quiet') && (k==='ctrl+c'||k==='esc'||k==='q')){ S.overlay=stopDialog(k); return; }
+  if(X.status==='stopping' && k==='ctrl+c'){ X.status='stopped'; X.log.push(['err','Forced stop: the batches in progress were lost.']); return; }
+  if(X.status==='stopping') return;
+  if(k==='enter' && X.status==='findings'){ S.stack=[S.stack[0]]; push('findings'); return; }
+  if(k==='r' && X.status!=='running' && X.status!=='done' && X.status!=='findings'){ S.forms.process['run-id']= X.status==='failed'?undefined:'20261124131502-a1b2c3d4e5f60718'; if(S.forms.process['run-id']===undefined) delete S.forms.process['run-id']; S.stack=[S.stack[0]]; push('review'); return; }
+  if(k==='esc'){ pop(); return; } }
+};
+
+/* findings */
+function fFilter(){ return S.ff; }
+function fList(){ var F=S.ff; return FINDINGS.filter(function(x){
+  if(F.sev && SEV_ORDER.indexOf(x.sev)>SEV_ORDER.indexOf(F.sev)) return false;
+  if(F.chk==='open' && !CHK[x.chk].open) return false; if(F.chk!=='open' && F.chk!=='all' && x.chk!==F.chk) return false;
+  if(F.text && !smartMatch(x.title+' '+x.path+' '+x.slug, F.text)) return false; return true; }); }
+function chkFilterLabel(v){ return v==='open'?'open (not checked, true positive, uncertain)':v==='all'?'any result':CHK[v].w; }
+function sevFilterLabel(v){ return v? SEV[v].name+(v==='LOW'?'':' and up') : 'any severity'; }
+function detailLines(x,w){ var out=[], L=11;
+  function row(label, segs, txt){ var ls=wrap(txt, w-L); ls.forEach(function(l,i){ out.push([[pad(i?'':label,L),R('text')]].concat(i===0&&segs?segs.concat([[chars(l).slice(segLen(segs)).join(''),{}]]):[[l,{}]])); }); }
+  wrap(x.title,w).forEach(function(l){ out.push([[l,R('strong')]]); }); out.push([]);
+  var s=SEV[x.sev], c=CHK[x.chk];
+  out.push([[pad('Severity',L),R('text')],[s.g[S.ascii?1:0],s.st],[' '+s.name,{}]]);
+  out.push([[pad('Check',L),R('text')],[c.g[S.ascii?1:0],c.st],[' '+c.w,{}]]);
+  if(x.reason) wrap(x.reason,w-L).forEach(function(l){ out.push([[pad('',L),{}],[l,R('text')]]); });
+  row('File',null,x.path+'  lines '+x.lines); row('Type',null,x.slug+', confidence '+x.conf); row('Owners',null,x.owners);
+  row('Found in',null,'run '+x.found); row('Checked in',null,x.checked?'run '+x.checked:'not checked yet');
+  out.push([]); out.push([['What is wrong',R('head')]]); wrap(x.desc,w).forEach(function(l){ out.push([[l,{}]]); });
+  out.push([]); out.push([['How to fix it',R('head')]]); wrap(x.rec,w).forEach(function(l){ out.push([[l,{}]]); });
+  return out; }
+function filterBar(g,x,y,w,n){ var F=S.ff; var hid=FINDINGS.filter(function(f){return !CHK[f.chk].open;}).length; var segs=[[n+' of '+FINDINGS.length+' shown'+(S.loading?' '+gl('dot')+' still reading':''),R('strong')],['   Severity: ',{}],[F.sev?sevFilterLabel(F.sev):'any',{}],['   Check result: ',{}],[F.chk==='open'?'open ('+hid+' resolved hidden)':F.chk==='all'?'any':CHK[F.chk].w,{}]]; if(F.text) segs.push(['   Search: ',{}],['"'+F.text+'"',{}]);
+  var rows=wrapSegs(segs,w).slice(0,2); if(S.unreadable) rows=rows.concat(wrapSegs([[gl('warn')+' ',R('warn')],[S.unreadable+' records could not be read. Findings may be missing. e lists them.',{}]],w)); rows.forEach(function(l,i){ line(g,x,y+i,l,w); }); return rows.length; }
+SCREENS.findings = {
+ title:'Findings', crumbs:function(){ return ['Findings']; },
+ hints:function(g,st){ if(st.emptyProject) return ['help','back','quit']; return ['help','move','open','filters','back','filter','errors','remove','pane','quit'].filter(function(k){ return k!=='pane'||wide(g); }); },
+ render:function(g,a,st){ var L=fList(), W=wide(g); st.cur=Math.min(st.cur,Math.max(0,L.length-1));
+  var lw = W? 70 : a.w; var focusList = (!W || st.focus!=='detail') && !(S.overlay && S.overlay.type==='filters');
+  if(st.emptyProject){ var ei=box(g,a.x,a.y,a.w,a.h,'Findings in '+S.project,{focus:true}); center(g,ei,[[['No findings in '+S.project+' yet.',R('strong')]],[],[['Run scan (free) to find candidate spots,',{}]],[['then process (costs money) to investigate them.',{}]],[],[['esc goes back to Home, where both commands are.',{}]]]); return; }
+  if(S.loading) L=L.slice(0,4);
+  var inner=box(g,a.x,a.y,lw,a.h,'Findings in '+S.project,{focus:focusList, right: S.loading?'Reading 1,840 of 4,212 records'+gl('ell'):null});
+  var fbn=filterBar(g,inner.x,inner.y,inner.w,L.length); inner={x:inner.x,y:inner.y+fbn-1,w:inner.w,h:inner.h-fbn+1,bx:inner.bx,by:inner.by,bw:inner.bw,bh:inner.bh};
+  var chkW = W? 15 : 5, sevW=6, pathW = 0; var titleW=inner.w-2-sevW-chkW-2;
+  var hy=inner.y+1; line(g,inner.x+2,hy,[[pad('Sev',sevW),R('deco')],[' '+pad('Check',chkW),R('deco')],[' '+pad(W?'Title and file':'Title',titleW),R('deco')]],inner.w-2);
+  if(!L.length){ center(g,{x:inner.x,y:inner.y+2,w:inner.w,h:inner.h-2},[[['No findings match these filters.',R('strong')]],[[FINDINGS.length+' findings are hidden by them. x removes every filter.',{}]]]); }
+  var DR = W ? L.reduce(function(a,x){ return a.concat([{x:x,p:1},{x:x,p:2}]); },[]) : L.map(function(x){ return {x:x,p:1}; });
+  var curX=L[st.cur]; var cr = W ? 2*st.cur+1 : st.cur;
+  var sc=drawRows(g,inner,DR,cr,function(r,y){ var x=r.x, on=x===curX; selRow(g,inner.x+1,y,inner.w-1,on&&r.p===1,focusList); if(on&&focusList&&r.p===2) fill(g,inner.x-1,y,inner.w+2,R('sel'));
+    var segs = r.p===1 ? sevCell(x.sev,sevW).concat([[' ',{}]]).concat(chkCell(x.chk,chkW)).concat([[' '+pad(x.title,titleW),R('strong')]]) : [[pad('',sevW+1+chkW),{}],[' '+pad(x.path,titleW,'mid'),R('text')]];
+    line(g,inner.x+2,y,withSel(segs,on&&focusList),inner.w-2); }, inner.y+2, inner.h-2);
+  if(W){ sc.above=Math.ceil(sc.above/2); sc.below=Math.floor(sc.below/2); }
+  scrollMarks(g,inner,sc.above,sc.below);
+  if(!W) return; var x=L[st.cur];
+  var di=box(g,a.x+lw,a.y,a.w-lw,a.h,'Finding',{focus:!focusList}); if(!x) return;
+  var D=detailLines(x,di.w); st.dmax=Math.max(0,D.length-di.h); st.doff=Math.min(st.doff||0,st.dmax);
+  for(var i=0;i<di.h && st.doff+i<D.length;i++) line(g,di.x,di.y+i,D[st.doff+i],di.w);
+  scrollMarks(g,di,st.doff,D.length-di.h-st.doff); },
+ context:function(g,st){ if(st.emptyProject) return null; if(S.loading) return [['Reading 1,840 of 4,212 records'+gl('ell')+' esc cancels.',{}]]; var F=S.ff; if(F.typing){ var L=fList(); return [['/ ',R('key')],[F.text,R('strong')],[' ',R('cursor')],['   '+L.length+' of '+FINDINGS.length+' match   enter keeps · esc clears',R('text')]]; }
+  var x=fList()[st.cur]; if(!x) return null; if(wide(g)) return [[x.path+'  lines '+x.lines,{}]];
+  return [[x.path,{}]]; },
+ key:function(k,st){ var F=S.ff, L=fList();
+  if(F.typing){ if(k==='esc'){ F.text=''; F.typing=false; return; } if(k==='enter'){ F.typing=false; return; } if(k==='backspace'){ F.text=chars(F.text).slice(0,-1).join(''); return; } if(isChar(k)){ F.text+=k; st.cur=0; return; } if(!isNav(k)) return; }
+  if(k==='/'){ F.typing=true; return; }
+  if(k==='tab'||k==='right'||k==='l'||k==='left'||k==='h'||k==='backtab'){ if(wide({w:S.w})){ st.focus= (k==='right'||k==='l'||(k==='tab'&&st.focus!=='detail')) ? 'detail' : 'list'; } return; }
+  if(isNav(k)){ if(st.focus==='detail'){ st.doff=navKey(k,st.doff||0,(st.dmax||0)+1); } else { st.cur=navKey(k,st.cur,L.length); st.doff=0; } return; }
+  if(k==='enter' && L[st.cur]){ if(wide({w:S.w})) st.focus='detail'; else push('finding',{idx:FINDINGS.indexOf(L[st.cur])}); return; }
+  if(k==='f'){ S.overlay={type:'filters', cur:0}; return; }
+  if(k==='x'){ S.ff={sev:'',chk:'all',text:''}; S.msg=[[gl('ok')+' ',R('ok')],['Filters removed: all '+FINDINGS.length+' findings shown.',{}]]; return; }
+  if(k==='e'){ push('errors'); return; }
+  if(k==='esc'){ if(F.text){ F.text=''; return; } if(st.focus==='detail'){ st.focus='list'; return; } pop(); } }
+};
+SCREENS.errdetail = {
+ title:'Error', crumbs:function(){ return ['Findings','Files in error','Error']; },
+ hints:function(){ return ['help','scrollv','back','quit']; },
+ render:function(g,a,st){ var e=ERRFILES[st.idx]; var di=box(g,a.x,a.y,a.w,a.h,'Error in '+e.path.split('/').pop(),{focus:true}); var D=[]; var L=6;
+  [['Path',e.path],['Run',e.run]].forEach(function(r){ wrap(r[1],di.w-L).forEach(function(l,i){ D.push([[pad(i?'':r[0],L),{}],[l,{}]]); }); }); D.push([]);
+  wrap(e.full||e.msg,di.w).forEach(function(l){ D.push([[l,{}]]); });
+  st.max=Math.max(0,D.length-di.h); st.off=Math.min(st.off||0,st.max); for(var i=0;i<di.h && st.off+i<D.length;i++) line(g,di.x,di.y+i,D[st.off+i],di.w); scrollMarks(g,di,st.off,D.length-di.h-st.off); },
+ context:function(g,st){ return [['File '+(st.idx+1)+' of '+ERRFILES.length+'. esc goes back to the list.',{}]]; },
+ key:function(k,st){ if(isNav(k)){ st.off=navKey(k,st.off||0,(st.max||0)+1); return; } if(k==='esc') pop(); }
+};
+SCREENS.finding = {
+ title:'Finding', crumbs:function(){ return ['Findings','Finding']; },
+ hints:function(){ return ['help','scrollv','back','quit']; },
+ render:function(g,a,st){ var x=FINDINGS[st.idx]; var di=box(g,a.x,a.y,a.w,a.h,'Finding',{focus:true}); var D=detailLines(x,di.w); st.max=Math.max(0,D.length-di.h); st.off=Math.min(st.off||0,st.max);
+  for(var i=0;i<di.h && st.off+i<D.length;i++) line(g,di.x,di.y+i,D[st.off+i],di.w); scrollMarks(g,di,st.off,D.length-di.h-st.off); },
+ context:function(g,st){ return [['Finding '+(st.idx+1)+' of '+FINDINGS.length,{}]]; },
+ key:function(k,st){ if(isNav(k)){ st.off=navKey(k,st.off||0,(st.max||0)+1); return; } if(k==='esc') pop(); }
+};
+SCREENS.errors = {
+ title:'Files in error', crumbs:function(){ return ['Findings','Files in error']; },
+ hints:function(){ return ['help','move','open','back','quit']; },
+ render:function(g,a,st){ var inner=box(g,a.x,a.y,a.w,a.h,'Files that ended in error',{focus:true,right:ERRFILES.length+' files'}); var W=wide(g);
+  wrap('These files were not investigated because their batch failed. process retries them on its next run.',inner.w).forEach(function(l,i){ put(g,inner.x,inner.y+i,l,R('text')); });
+  var y0=inner.y+2+(W?0:1); var pw = W? 60 : inner.w-2;
+  line(g,inner.x+2,y0,[[pad('File',pw),R('text')],[W?'  Run':'',R('text')]],inner.w-2);
+  drawRows(g,inner,ERRFILES,st.cur,function(e,y,on){ selRow(g,inner.x+1,y,inner.w-1,on); line(g,inner.x+2,y,withSel([[gl('err')+' ',R('err')],[pad(e.path,pw-2,'mid'),R('strong')],[W?'  '+fit(e.run,inner.w-pw-4,'mid'):'',R('text')]],on),inner.w-2); }, y0+1, inner.h-(y0-inner.y)-1); },
+ context:function(g,st){ var e=ERRFILES[st.cur]; return [[gl('err')+' ',R('err')],[e.full||e.msg,{}]]; },
+ key:function(k,st){ if(isNav(k)){ st.cur=navKey(k,st.cur,ERRFILES.length); return; } if(k==='enter'){ push('errdetail',{idx:st.cur}); return; } if(k==='esc') pop(); }
+};
+SCREENS.runs = {
+ title:'Past runs', crumbs:function(){ return ['Past runs']; },
+ hints:function(g,st){ return ['help','move','resume','filter','back','quit']; },
+ list:function(st){ var t=(st.filter||{}).text||''; if(S.noRuns) return []; return RUNS.filter(function(r){ return smartMatch(r.cmd+' '+r.state+' '+r.id+' '+r.model,t); }); },
+ render:function(g,a,st){ var L=this.list(st), W=wide(g); st.cur=Math.min(st.cur,Math.max(0,L.length-1));
+  var inner=box(g,a.x,a.y,a.w,a.h,'Past runs of '+S.project,{focus:true,right:S.noRuns?'0 runs':(st.filter&&st.filter.text)?L.length+' of '+RUNS.length+' match':RUNS.length+' runs'});
+  if(S.noRuns){ center(g,inner,[[['No runs yet.',R('strong')]],[['Run scan or process from Home.',{}]]]); return; }
+  var cols = W ? [['Started',14],['Command',12],['State',14],['Batches',9,'r'],['Outcome',12,'r'],['Cost',9,'r'],['Model',24],['Run id',0]] : [['Started',14],['Command',12],['State',14],['Outcome',12,'r'],['Cost',9,'r']];
+  var used=cols.reduce(function(n,c){return n+c[1];},0); if(W) cols[cols.length-1][1]=inner.w-2-used;
+  var x=inner.x+2; cols.forEach(function(c){ put(g,x,inner.y,c[2]==='r'?rpad(c[0],c[1]-2)+'  ':pad(c[0],c[1]),R('deco')); x+=c[1]; });
+  if(!L.length){ center(g,{x:inner.x,y:inner.y+1,w:inner.w,h:inner.h-1},[[['No runs match.',R('strong')]],[['esc clears the filter.',{}]]]); return; }
+  drawRows(g,inner,L,st.cur,function(r,y,on){ selRow(g,inner.x+1,y,inner.w-1,on); var s=RUNSTATE[r.state];
+    var vals={Started:[pad(r.when,14),{}],Command:[pad(r.cmd,12),R('strong')],State:null,Batches:[rpad(r.prog,7)+'  ',{}],Outcome:[rpad(r.findings,10)+'  ',{}],Cost:[rpad(r.cost,7)+'  ',{}],Model:[pad(r.model||'—',24,'mid'),{}],'Run id':[pad(r.id,Math.max(1,cols[cols.length-1][1]),'mid'),{}]};
+    var segs=[]; cols.forEach(function(c){ if(c[0]==='State'){ segs.push([gl(s.g)+' ',R(s.st)],[pad(s.w,12),{}]); } else segs.push(vals[c[0]]); });
+    line(g,inner.x+2,y,withSel(segs,on),inner.w-2); }, inner.y+1, inner.h-1); },
+ context:function(g,st){ var L=this.list(st); var f=filterCtx(st,L.length,RUNS.length,'runs'); if(f) return f; var r=L[st.cur]; if(!r) return null;
+  var resumable = r.state==='unfinished' && (r.cmd==='process'||r.cmd==='revalidate');
+  var tail = resumable? 'r resumes' : r.state==='running'? 'still running in another terminal' : r.state==='failed' ? 'r runs it again' : '';
+  return parts(['run '+r.id, r.model? r.model+(r.think?' '+gl('dot')+' '+r.think:''):'', tail], g.w-2); },
+ key:function(k,st){ if(filterKey(st,k)) return; var L=this.list(st); if(isNav(k)){ st.cur=navKey(k,st.cur,L.length); return; }
+  var r=L[st.cur];
+  if((k==='r'||k==='enter') && r){ if(r.state==='running'){ S.msg=[['This run is still going in another terminal. Resume works once it stops.',{}]]; return; }
+    if(!(r.cmd==='process'||r.cmd==='revalidate') || r.state==='done'){ S.msg=[['This run is finished; there is nothing to resume.',{}]]; return; }
+    S.cmd=r.cmd; S.model=r.model; S.thinking=r.think; S.forms[r.cmd]=Object.assign({}, r.settings||{}); if(r.state==='unfinished') S.forms[r.cmd]['run-id']=r.id; push('review'); return; }
+  if(k==='esc') pop(); }
+};
+function errScreen(title, lines, fix, keys, onEnter){ return { title:title, err:true, crumbs:function(){ return ['Start']; }, hints:function(){ return keys.concat(this._scroll?['scrollv']:[]); },
+ render:function(g,a,st){ var inner=box(g,a.x,a.y,a.w,a.h,'',{style:R('border')}); var w=Math.min(72,inner.w); var x=inner.x+Math.floor((inner.w-w)/2);
+  var D=[[[gl('err')+' ',R('err')],[title,R('strong')]],[]]; lines.forEach(function(t){ wrap(t,w).forEach(function(l){ D.push([[l,{}]]); }); D.push([]); });
+  D.push([['How to fix it',R('head')]]); fix.forEach(function(t){ wrap(t,w-2).forEach(function(l,i){ D.push([[(i?'  ':gl('dot')+' ')+l,{}]]); }); });
+  this._scroll = D.length>inner.h; st.max=Math.max(0,D.length-inner.h); st.off=Math.min(st.off||0,st.max); var y=inner.y+Math.max(0,Math.floor((inner.h-D.length)/2));
+  for(var i=0;i<inner.h && st.off+i<D.length;i++) line(g,x,y+i,D[st.off+i],w); scrollMarks(g,inner,st.off,D.length-inner.h-st.off); },
+ context:function(){ return null; }, key:function(k,st){ if(isNav(k)){ st.off=navKey(k,st.off||0,(st.max||0)+1); return; } if(k==='enter'){ if(onEnter) onEnter(); else S.stack=[{id:'home',cur:4}]; } if(k==='r'){ S.msg=[['Checked again: still missing.',{}]]; } } }; }
+SCREENS['err-pi'] = errScreen('No Pi config found', ['deepsec-tui reads providers and models from Pi. There is no Pi config at ~/.pi/agent.'], ['Run pi once; it creates the config.', 'Or start deepsec-tui with --agent-dir <folder> if your Pi config is somewhere else.', 'Commands that need no model (scan, report, export, status, metrics, findings) work without it: enter continues.'], ['help','cont','retry','quit']);
+SCREENS['err-ws'] = errScreen('No deepsec workspace here', ['deepsec-tui looked for deepsec.config.ts in ~/code/shop and in every folder above it, and found none.'], ['Start deepsec-tui inside a folder that has a .deepsec workspace, or one of its parents.', 'Or set one up here with init (uses AI, costs money): enter opens the review of init.'], ['help','cont','quit'], function(){ S.cmd='init'; S.noHeaderProject=false; S.stack=[{id:'home',cur:0}]; push('review'); });
+SCREENS['err-models'] = errScreen('No models in your Pi config', ['Pi found no enabled models in ~/.pi/agent/settings.json.'], ['Check enabledModels in settings.json, then press r.', 'Commands that need no model still work: enter continues.'], ['help','cont','retry','quit']);
+SCREENS['err-deepsec'] = errScreen('deepsec is not installed', ['The command deepsec is not on your PATH, so nothing can run. Nothing was started.'], ['Install it: npm install -g deepsec', 'Then press r to check again, or restart deepsec-tui.'], ['help','retry','quit']);
+
+/* overlays */
+function drawDialog(g,o){ dimAll(g); var w=Math.min(64,g.w-4); var lines=[]; (o.lines||[]).forEach(function(L){ lines.push(L); });
+  if(o.kind==='save'){ lines=[[['Saves the model, the thinking level and '+changedCount(S.cmd,allFields(S.cmd))+' changed settings for '+S.cmd+'.',{}]]]; }
+  lines=[].concat.apply([],lines.map(function(L){ return wrapSegs(L,w-4); })); var h=4+lines.length+(o.input?2:0)+2; var x=Math.floor((g.w-w)/2), y=Math.floor((g.h-h)/2);
+  clear(g,x,y,w,h); var inner=box(g,x,y,w,h,o.title,{focus:true, style:o.danger?R('danger'):R('borderFocus')});
+  var yy=inner.y+1; lines.forEach(function(L){ line(g,inner.x,yy++,L,inner.w); });
+  if(o.input){ yy++; var foc=o.focus===-1||o.focus===undefined||o.inputFocus!==false; line(g,inner.x,yy++,[[o.input.label+'  ',{}],[pad(o.input.buf,24),R('input')],[' ',R('cursor')]],inner.w); }
+  yy=inner.y+inner.h-1; var bx=inner.x; o.buttons.forEach(function(b,i){ bx=line(g,bx,yy,[['[ '+b+' ]', i===o.focus?R('buttonFocus'):R('button')],['   ',{}]],inner.w); }); }
+function drawFilters(g,o){ var w=Math.min(60,g.w-4), h=8; var x=g.w-w-1, y=2; clear(g,x,y,w,h); var inner=box(g,x,y,w,h,'Filters',{focus:true});
+  var F=S.ff; var rows=[['Severity',sevFilterLabel(F.sev)],['Check result',chkFilterLabel(F.chk)],['Search',F.text?'"'+F.text+'"':'none (/ types a search)']];
+  rows.forEach(function(r,i){ var on=i===o.cur; selRow(g,inner.x+1,inner.y+i,inner.w-1,on); line(g,inner.x+2,inner.y+i,withSel([[pad(r[0],14),R('text')],[on&&i<2?gl('lt')+' ':'',R('strong')],[fit(r[1],inner.w-22),R('strong')],[on&&i<2?' '+gl('gt'):'',R('strong')]],on),inner.w-2); });
+  put(g,inner.x,inner.y+4,fit(fList().length+' of '+FINDINGS.length+' findings match.',inner.w),R('text'));
+  put(g,inner.x,inner.y+5,fit(gl('lr')+' change   x removes all   enter or esc closes',inner.w),R('text')); }
+var CHK_FILTERS = ['open','all'].concat(CHK_ORDER);
+function overlayKey(k){ var o=S.overlay;
+  if(o.type==='options'){ var opts=optList(o.f); if(k==='esc'){ S.overlay=null; return; } if(isNav(k)){ o.cur=navKey(k,o.cur,opts.length); return; }
+    if(k==='enter'){ var vals=S.forms[S.cmd]; var v=opts[o.cur].v; if(v==='') delete vals[o.f.id]; else vals[o.f.id]=v; S.overlay=null; } return; }
+  if(o.type==='help'){ if(k==='esc'||k==='?'||k==='F1'){ S.overlay=null; return; } if(isNav(k)) o.off=navKey(k,o.off||0,(o.max||0)+1); return; }
+  if(o.type==='filters'){ var F=S.ff; if(k==='esc'||k==='enter'||k==='f'){ S.overlay=null; return; } if(isNav(k)){ o.cur=navKey(k,o.cur,3); return; }
+    if(k==='x'){ S.ff={sev:'',chk:'all',text:''}; return; }
+    var d = (k==='right'||k==='l'||k==='space')?1:(k==='left'||k==='h')?-1:0; if(!d) { if(k==='/'){ S.overlay=null; F.typing=true; } return; }
+    if(o.cur===0){ var opts=[''].concat(SEV_ORDER.slice().reverse()); var i=opts.indexOf(F.sev); F.sev=opts[(i+d+opts.length)%opts.length]; }
+    if(o.cur===1){ var j=CHK_FILTERS.indexOf(F.chk); F.chk=CHK_FILTERS[(j+d+CHK_FILTERS.length)%CHK_FILTERS.length]; } return; }
+  if(o.type==='dialog'){
+    if(o.input && (isChar(k) && k!=='?' || k==='backspace' || k==='space')){ o.input.buf = k==='backspace'? chars(o.input.buf).slice(0,-1).join('') : o.input.buf+(k==='space'?' ':k); return; }
+    if(k==='esc'){ S.overlay=null; return; }
+    if(k==='ctrl+c' && o.kind==='stop'){ S.overlay=null; S.run.status='stopped'; S.run.log.push(['err','Forced stop: the batches in progress were lost.']); return; }
+    if(k==='left'||k==='h'||k==='backtab'){ o.focus=Math.max(0,o.focus-1); return; } if(k==='right'||k==='l'||k==='tab'){ o.focus=Math.min(o.buttons.length-1,o.focus+1); return; }
+    if(k==='enter'){ S.overlay=null; if(o.focus===0 && !(o.kind==='save')) return; if(o.kind==='save' && o.focus===0 && !o.input) return;
+      if(o.kind==='save'){ if(!o.input.buf.trim()){ S.overlay=o; S.msg=[[gl('err')+' ',R('err')],['Give the preset a name.',{}]]; return; } S.presets.push({cmd:S.cmd,name:o.input.buf.trim(),when:'just now',model:S.model,thinking:S.thinking,vals:Object.assign({},S.forms[S.cmd])}); S.msg=[[gl('ok')+' ',R('ok')],['Saved preset '+o.input.buf.trim()+'.',{}]]; return; }
+      if(o.kind==='delete'){ S.presets=S.presets.filter(function(p){return p.name!==o.target;}); S.msg=[[gl('ok')+' ',R('ok')],['Deleted preset '+o.target+'.',{}]]; topScr().cur=0; return; }
+      if(o.kind==='stop'){ S.run.status='stopping'; S.run.log.push(['','^C']); if(o.then==='q'){ S.quit=true; } return; }
+      if(o.kind==='discard'){ S.quit=true; return; } } } }
+function helpLines(scr, w){ var st=topScr(); var ids=scr.hints(G0||{w:S.w,h:S.h},st); var out=[]; var KW=10;
+  function sec(t){ var l=[[t,R('head')]]; l.sec=t; out.push(l); }
+  function row(id){ var k=keyLabel(id); var d=KEYS[id].d; if(id==='move'&&S.ascii) k='j/k'; wrap(d,w-KW).forEach(function(l,i){ out.push([[pad(i?'':k,KW),R('key')],[l,{}]]); }); }
+  sec('On this screen'); ids.filter(function(i){return ['help','back','quit'].indexOf(i)<0;}).forEach(row); out.push([]);
+  sec('Everywhere'); ['help','back','quit','move'].forEach(function(i){ if(ids.indexOf(i)<0||i!=='move') row(i); }); out.push([]);
+  if(['findings','finding','run'].indexOf(scr.id)>=0||scr===SCREENS.findings||scr===SCREENS.finding||scr===SCREENS.run){
+    sec('Severity'); SEV_ORDER.forEach(function(s){ var v=SEV[s]; out.push([[v.g[S.ascii?1:0],v.st],[' '+pad(v.w,KW-2),R('strong')],[v.name,{}]]); }); out.push([]);
+    sec('Check result'); CHK_ORDER.forEach(function(c){ var v=CHK[c]; out.push([[v.g[S.ascii?1:0],v.st],[' '+pad(v.c,KW-2),R('strong')],[v.w,{}]]); }); out.push([]); }
+  sec('Symbols'); var SYM=[[gl('sel'),{},'the selected row'],[gl('changed'),R('changed'),'changed from the deepsec default, or the current project'],[gl('cost'),R('cost'),'uses AI and costs money'],[gl('err'),R('err'),'an error, or a failed run'],[gl('ok'),R('ok'),'done or fixed'],[gl('warn'),R('warn'),'a warning: read the line'],[gl('up')+' '+gl('down'),{},'more rows above or below; scroll to see them'],[gl('ell'),{},'cut to fit; the context line or the detail shows the full text']];
+  if(scr===SCREENS.form) SYM.push([gl('closed')+' '+gl('open'),{},'a closed or open section'],[gl('lt')+' '+gl('gt'),{},'a choice: '+keyLabel('change')+' changes it']);
+  if(scr===SCREENS.run||scr===SCREENS.runs) SYM.push([gl('running'),R('changed'),'running'],[gl('stop'),{},'stopped'],[gl('unfinished'),R('warn'),'unfinished, can be resumed']);
+  SYM.forEach(function(s){ wrap(s[2],w-KW).forEach(function(l,i){ out.push([[i?'':s[0],s[1]],[i?' '.repeat(KW):' '.repeat(Math.max(1,KW-len(s[0]))),{}],[l,{}]]); }); });
+  return out; }
+var G0=null;
+function drawHelp(g,a,scr,o){ dimAll(g); clear(g,a.x,a.y,a.w,a.h); var inner=box(g,a.x,a.y,a.w,a.h,'Keys: '+scr.title,{focus:true,right:'esc or ? closes'});
+  var colW = wide(g) ? Math.floor((inner.w-3)/2) : inner.w; var L=helpLines(scr,colW);
+  if(wide(g)){ var half=L.findIndex(function(l){ return l.sec==='Everywhere'; }); var A=L.slice(0,half), B=L.slice(half);
+    if(A.length<inner.h && B.length>inner.h){ } var M=Math.max(A.length,B.length); o.max=Math.max(0,M-inner.h); o.off=Math.min(o.off||0,o.max);
+    for(var i=0;i<inner.h;i++){ if(A[o.off+i]) line(g,inner.x,inner.y+i,A[o.off+i],colW); if(B[o.off+i]) line(g,inner.x+colW+3,inner.y+i,B[o.off+i],colW); } scrollMarks(g,inner,o.off,M-inner.h-o.off); return; }
+  o.max=Math.max(0,L.length-inner.h); o.off=Math.min(o.off||0,o.max); for(var j=0;j<inner.h && o.off+j<L.length;j++) line(g,inner.x,inner.y+j,L[o.off+j],inner.w); scrollMarks(g,inner,o.off,L.length-inner.h-o.off); }
+
+/* ---------- draw + key entry ---------- */
+var MIN_W=80, MIN_H=24;
+function runGoing(){ return S.run && ['running','quiet','stopping'].indexOf(S.run.status)>=0; }
+function discardDialog(){ var n=changedCount(S.cmd,allFields(S.cmd)); return {type:'dialog', kind:'discard', title:'Discard '+n+' changed settings?', lines:[[['They are not saved. s on the settings screen saves them as a preset.',{}]]], focus:0, buttons:['Keep editing','Discard and quit'], danger:true}; }
+function draw(){ var g=grid(S.w,S.h); G0=g;
+  if(S.w<MIN_W||S.h<MIN_H){ var tl=[[['Terminal too small',R('strong')]],[]].concat(wrap('deepsec-tui needs '+MIN_W+' '+gl('dot')+' '+MIN_H+' or more.',g.w-2).map(function(l){return [[l,{}]];})).concat(wrap('Now: '+S.w+' columns, '+S.h+' rows.',g.w-2).map(function(l){return [[l,{}]];})).concat([[]]).concat(wrap('Make the window bigger, or press q to quit.',g.w-2).map(function(l){return [[l,{}]];}));
+    if(runGoing()) tl=tl.concat([[]]).concat(wrap('A run is going. It keeps running; make the window bigger to see it.',g.w-2).map(function(l){return [[l,{}]];}));
+    center(g,{x:1,y:0,w:g.w-2,h:g.h},tl); return g; }
+  var st=topScr(); var scr=SCREENS[st.id]; scr.id=st.id;
+  header(g, scr.crumbs(st));
+  var ctx = S.msg || (S.overlay&&S.overlay.type==='help' ? [[keyLabel('scrollv')+' scroll '+gl('dot')+' esc closes',{}]] : scr.context(g,st));
+  var cl = []; if(ctx){ var grp=[[]]; ctx.forEach(function(sg){ if(sg[0]==='\n') grp.push([]); else grp[grp.length-1].push(sg); }); grp.forEach(function(gs){ cl=cl.concat(wrapSegs(gs, g.w-2)); }); } if(cl.length>3){ cl=cl.slice(0,3); var last=cl[2]; while(segLen(last)+len(gl('ell'))>g.w-2) last=last.slice(0,-1); cl[2]=last.concat([[gl('ell'),{}]]); }
+  var n=Math.max(1,cl.length); var a={x:0,y:1,w:g.w,h:g.h-2-n};
+  scr.render(g,a,st);
+  cl.forEach(function(l,i){ line(g,1,g.h-1-n+i,l,g.w-2); });
+  if(S.overlay){ var o=S.overlay; if(o.type==='help'){ drawHelp(g,a,scr,o); hints(g,['scrollv','back']); } else if(o.type==='dialog'){ drawDialog(g,o); hints(g,['buttons','press','back']); } else if(o.type==='filters'){ drawFilters(g,o); hints(g,['move','change','remove','back']); } else if(o.type==='options'){ drawOptions(g,o); hints(g,['move','pick','back']); } }
+  else hints(g, scr.hints(g,st));
+  return g; }
+function handleKey(k){ if(S.w<MIN_W||S.h<MIN_H){ if((k==='q'||k==='ctrl+c') && !runGoing()) S.quit=true; return; }
+  S.msg=null; var st=topScr(), scr=SCREENS[st.id];
+  if(S.overlay){ if(k==='?' && S.overlay.type!=='help') return; overlayKey(k); return; }
+  var typing = st.editing || (st.filter&&st.filter.typing) || (st.id==='findings'&&S.ff.typing) || (st.id==='review'&&scr.focusables&&scr.focusables()[st.focus]==='input');
+  if(typing && k==='ctrl+c') k='esc';
+  if((k==='?'&&!typing)||k==='F1'){ S.overlay={type:'help',off:0}; return; }
+  if(!typing && (k==='q' || (k==='ctrl+c' && st.id!=='run'))){ if(st.id==='run'&&runGoing()){ scr.key(k==='q'?'q':'ctrl+c',st); return; } if((st.id==='form'||st.id==='review') && FIELDS[S.cmd] && changedCount(S.cmd,allFields(S.cmd))>0){ S.overlay=discardDialog(); return; } S.quit=true; return; }
+  scr.key(k,st); }
+function snapshot(g){ return g.rows.map(function(r){ return r.map(function(c){return c.c;}).join('').replace(/\s+$/,''); }).join('\n')+'\n'; }
+
+/* ---------- scenarios ---------- */
+function base(){ S={w:S?S.w:120,h:S?S.h:36,ascii:S?S.ascii:false,project:'web-store',model:'northwind/nw-sage-3',modelThink:ALL5,thinking:'high',cmd:'process',
+  forms:{process:{limit:'50',concurrency:'4',filter:'src/api/'},export:{},enrich:{}}, stack:[{id:'home',cur:4}], overlay:null, msg:null, run:null,
+  presets:[{cmd:'process',name:'quick-diff-main',when:'Nov 20',model:'lumen/lumen-flash-2',thinking:'low',vals:{scope:'diff',diff:'origin/main',concurrency:'2'}},{cmd:'process',name:'nightly-full',when:'Nov 18',model:'northwind/nw-sage-3',thinking:'',vals:{concurrency:'8','batch-size':'8'}}],
+  ff:{sev:'',chk:'open',text:''}}; }
+var SCEN = [
+ ['01-home','Home', function(){}],
+ ['02-projects','Project picker', function(){ push('projects',{cur:0}); }],
+ ['03-models','Model picker', function(){ push('models',{cur:0}); }],
+ ['04-models-filter','Model picker, filter "sage"', function(){ push('models',{cur:2, filter:{text:'sage',typing:true}}); }],
+ ['05-models-empty','Model picker, no match', function(){ push('models',{cur:0, filter:{text:'zzq',typing:false}}); }],
+ ['06-thinking','Thinking level', function(){ push('models'); push('thinking',{cur:3}); }],
+ ['07-form-process','Settings: process', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); }],
+ ['08-form-process-advanced','Settings: process, advanced open, errors', function(){ S.forms.process={scope:'diff',diff:'',limit:'ten',concurrency:'4','max-turns':'80'}; push('models'); push('thinking',{cur:4}); push('form',{cur:4, adv:true}); }],
+ ['09-form-export','Settings: export, error', function(){ S.cmd='export'; S.forms.export={format:'md-dir','min-severity':'MEDIUM'}; push('form',{cur:2}); }],
+ ['10-presets','Presets', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); push('presets',{cur:1}); }],
+ ['11-preset-save','Presets: save dialog', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); push('presets',{cur:0}); S.overlay={type:'dialog', kind:'save', title:'Save as preset', input:{label:'Name', buf:'api-only-quick'}, focus:1, buttons:['Cancel','Save preset']}; }],
+ ['12-review-process','Review: process (paid)', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); push('review'); }],
+ ['13-review-enrich','Review: enrich (git push warning)', function(){ S.cmd='enrich'; S.forms.enrich={'min-severity':'HIGH'}; push('form'); push('review',{typed:'pu'}); }],
+ ['14-review-export','Review: export (free)', function(){ S.cmd='export'; S.forms.export={out:'findings.json','min-severity':'MEDIUM'}; push('form'); push('review'); }],
+ ['15-run-running','Run: running', function(){ startRun(); }],
+ ['16-run-done','Run: done, no findings', function(){ startRun(); Object.assign(S.run,{status:'done',done:40,inflight:0,failed:0,counts:{CRITICAL:0,HIGH:0,MEDIUM:0,HIGH_BUG:0,BUG:0,LOW:0},cost:9.40,elapsed:1450}); S.run.log.push(['',''],['','  Processing complete: 200 analyses, 0 findings'],['',''],['','Processing complete. Run: 20261124131502-a1b2c3d4e5f60718'],['','  Analyses: 200'],['','  Findings: 0']); }],
+ ['17-run-findings','Run: done, findings', function(){ startRun(); Object.assign(S.run,{status:'findings',done:40,inflight:0,failed:0,counts:{CRITICAL:1,HIGH:3,MEDIUM:5,HIGH_BUG:0,BUG:2,LOW:0},cost:11.72,elapsed:1622}); S.run.log.push(['',''],['','  Processing complete: 200 analyses, 11 findings'],['',''],['','Processing complete. Run: 20261124131502-a1b2c3d4e5f60718'],['','  Analyses: 200'],['','  Findings: 11']); }],
+ ['18-run-stopped','Run: stopped by you', function(){ startRun(); S.run.status='stopped'; S.run.inflight=0; S.run.log.push(['','^C'],['','Processing stopped by interrupt (70 analyses kept).']); }],
+ ['19-run-failed','Run: failed', function(){ startRun(); Object.assign(S.run,{status:'failed',done:39,inflight:0,failed:1,cost:9.12,elapsed:1501}); S.run.log.push(['',''],['','  Processing complete: 195 analyses, 11 findings, 1 batch(es) failed'],['err','1 batch(es) errored — exiting 1 (agent failure, not a clean review).'],['','Files in those batches were marked status=error and will be retried on the next run.']); }],
+ ['20-run-limit','Run: out of credits', function(){ startRun(); Object.assign(S.run,{status:'limit',done:22,inflight:0,failed:0,cost:6.05,elapsed:980}); S.run.log.push(['err','  Processing stopped: northwind quota/credits exhausted (110 analyses, 0 batch(es) failed before stop)'],['err','✘ Stopped: northwind credits exhausted']); }],
+ ['21-run-stop-confirm','Run: stop dialog', function(){ startRun(); S.overlay=stopDialog('ctrl+c'); }],
+ ['22-findings','Findings', function(){ push('findings',{cur:0}); }],
+ ['23-findings-filters','Findings: filter panel', function(){ S.ff={sev:'MEDIUM',chk:'open',text:''}; push('findings',{cur:0}); S.overlay={type:'filters',cur:0}; }],
+ ['24-finding-detail','Finding detail (own screen below 120 columns)', function(){ push('findings',{cur:0}); if(S.w>=120) topScr().focus='detail'; else push('finding',{idx:0}); }],
+ ['25-files-in-error','Files in error', function(){ push('findings'); push('errors'); }],
+ ['26-findings-no-match','Findings: no match', function(){ S.ff={sev:'CRITICAL',chk:'fixed',text:''}; push('findings'); }],
+ ['27-findings-none-yet','Findings: none yet', function(){ S.project='admin-ui'; push('findings',{emptyProject:true}); }],
+ ['28-runs','Past runs', function(){ push('runs',{cur:1}); }],
+ ['29-help','Help overlay (on process settings)', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); S.overlay={type:'help',off:0}; }],
+ ['30-error-no-pi','Error: no Pi config', function(){ S.stack=[{id:'err-pi'}]; }],
+ ['31-error-no-workspace','Error: no workspace', function(){ S.stack=[{id:'err-ws'}]; }],
+ ['32-error-no-deepsec','Error: deepsec missing', function(){ S.stack=[{id:'err-deepsec'}]; }],
+ ['37-home-resumable','Home: resumable run', function(){ S.resumable=true; }],
+ ['38-home-handover-ok','Home: init finished (exit 0)', function(){ S.stack=[{id:'home',cur:0}]; S.msg=handoverMsg('init',{code:0}); }],
+ ['39-home-handover-failed','Home: setup stopped with exit code 2', function(){ S.stack=[{id:'home',cur:1}]; S.msg=handoverMsg('setup',{code:2}); }],
+ ['40-home-handover-signal','Home: init ended by a signal', function(){ S.stack=[{id:'home',cur:0}]; S.msg=handoverMsg('init',{signal:'SIGTERM',num:15}); }],
+ ['41-projects-empty','Project picker: no projects', function(){ S.noProjects=true; push('projects',{cur:0}); }],
+ ['42-error-no-models','Error: no models in Pi config', function(){ S.stack=[{id:'err-models'}]; }],
+ ['43-form-error','Settings: r pressed with errors', function(){ S.forms.process={scope:'diff',diff:'',limit:'ten'}; push('models'); push('thinking',{cur:4}); push('form',{cur:3}); SCREENS.form.key('r',topScr()); }],
+ ['44-preset-stale','Settings: preset with stale fields loaded', function(){ S.model='northwind/nw-sage-3'; S.forms.process={scope:'diff',diff:'origin/main',concurrency:'2'}; push('models'); push('thinking',{cur:4}); push('form',{cur:0}); S.msg=[[gl('warn')+' ',R('warn')],['Model lumen/lumen-flash-2 is no longer in your Pi config; kept northwind/nw-sage-3.',{}],['\n'],[gl('warn')+' ',R('warn')],['2 saved settings no longer exist and were skipped: Files per batch, Write PR comment to.',{}]]; }],
+ ['45-review-invalid','Review: resume with invalid settings', function(){ S.stack=[{id:'home',cur:4}]; push('runs',{cur:1}); S.forms.process={limit:'ten',concurrency:'4','run-id':'20261124131502-a1b2c3d4e5f60718'}; push('review'); }],
+ ['46-review-init','Review: init (hand over)', function(){ S.cmd='init'; push('models'); push('thinking',{cur:4}); push('review'); }],
+ ['47-review-enrich-no-remote','Review: enrich, no git remote', function(){ S.cmd='enrich'; S.noRemote=true; S.forms.enrich={'min-severity':'HIGH'}; push('form'); push('review'); }],
+ ['48-run-quiet','Run: no output for a while', function(){ startRun(); S.run.status='quiet'; }],
+ ['49-run-stopping','Run: stopping', function(){ startRun(); S.run.status='stopping'; S.run.log.push(['','^C']); }],
+ ['50-run-start','Run: before the first batch', function(){ startRun(); Object.assign(S.run,{start:true,done:0,inflight:0,failed:0,counts:{CRITICAL:0,HIGH:0,MEDIUM:0,HIGH_BUG:0,BUG:0,LOW:0},cost:0,elapsed:41}); S.run.log=S.run.log.slice(0,6); }],
+ ['51-run-nobatch','Run: scan (no batches)', function(){ S.cmd='scan'; startRun(); Object.assign(S.run,{nobatch:true,status:'scandone',elapsed:83}); S.run.log=[['cmd',cmdline('scan')],['','Scanning project web-store (412 files)'],['','  rules: 64 loaded'],['ok','Scan complete: 188 candidate spots in 97 files']]; }],
+ ['52-findings-loading','Findings: reading records', function(){ S.loading=true; push('findings',{cur:0}); }],
+ ['53-findings-unreadable','Findings: unreadable records', function(){ S.unreadable=3; push('findings',{cur:0}); }],
+ ['54-error-detail','Files in error: full message', function(){ push('findings'); push('errors'); push('errdetail',{idx:0}); }],
+ ['55-runs-empty','Past runs: none', function(){ S.noRuns=true; push('runs',{cur:0}); }],
+ ['56-discard-dialog','Settings: q with changes', function(){ push('models'); push('thinking',{cur:4}); push('form',{cur:6}); S.overlay=discardDialog(); }],
+ ['57-form-option-list','Settings: option list (enter on a choice)', function(){ S.cmd='export'; S.forms.export={'min-severity':'MEDIUM'}; push('form',{cur:0}); var st=topScr(); st.cur=formRows('export',st,S.w>=120).filter(function(r){return r.sel;}).findIndex(function(r){return r.kind==='field'&&r.f.id==='min-severity';}); S.overlay={type:'options', f:findField('export','min-severity'), cur:4}; }],
+ ['58-review-many-settings','Review: process with eight changed settings', function(){ S.forms.process={scope:'diff',diff:'origin/main',limit:'50',concurrency:'4',filter:'src/api/','batch-size':'8','max-turns':'80','only-slugs':'xss,sql-injection,ssrf','comment-out':'pr-comment.md'}; S.model='northwind/nw-sage-3-long-context-preview-2026-09-14'; push('models'); push('thinking',{cur:4}); push('form',{cur:6}); push('review'); }]];
+function scenario(i){ base(); SCEN[i][2](); }
+/*CORE-END*/
+
+
+/*DOM-START*/
+var PAL = {
+ soldark:{name:'Solarized Dark', dark:true, bg:'#002b36', fg:'#839496', c:['#073642','#dc322f','#859900','#b58900','#268bd2','#d33682','#2aa198','#eee8d5','#002b36','#cb4b16','#586e75','#657b83','#839496','#6c71c4','#93a1a1','#fdf6e3']},
+ tango:{name:'Tango Dark (GNOME)', dark:true, bg:'#2e3436', fg:'#d3d7cf', c:['#2e3436','#cc0000','#4e9a06','#c4a000','#3465a4','#75507b','#06989a','#d3d7cf','#555753','#ef2929','#8ae234','#fce94f','#729fcf','#ad7fa8','#34e2e2','#eeeeec']},
+ sollight:{name:'Solarized Light', dark:false, bg:'#fdf6e3', fg:'#657b83', c:['#073642','#dc322f','#859900','#b58900','#268bd2','#d33682','#2aa198','#eee8d5','#002b36','#cb4b16','#586e75','#657b83','#839496','#6c71c4','#93a1a1','#fdf6e3']},
+ xterm:{name:'xterm default on white', dark:false, bg:'#ffffff', fg:'#000000', c:['#000000','#cd0000','#00cd00','#cdcd00','#0000ee','#cd00cd','#00cdcd','#e5e5e5','#7f7f7f','#ff0000','#00ff00','#ffff00','#5c5cff','#ff00ff','#00ffff','#ffffff']}};
+var VIEW = {pal:'soldark', mono:false};
+var NAMES = ['black','red','green','yellow','blue','magenta','cyan','white'];
+function hex2(h){ return [parseInt(h.substr(1,2),16),parseInt(h.substr(3,2),16),parseInt(h.substr(5,2),16)]; }
+function mix(a,b,t){ var A=hex2(a),B=hex2(b); return 'rgb('+A.map(function(v,i){return Math.round(v*(1-t)+B[i]*t);}).join(',')+')'; }
+function colorOf(p,name){ if(!name) return null; var br=name.indexOf('light')===0; var n=br?name.slice(5):name; var i=NAMES.indexOf(n); return p.c[i+(br?8:0)]; }
+function esc(c){ return c==='&'?'&amp;':c==='<'?'&lt;':c==='>'?'&gt;':c; }
+function paint(){ var g=draw(); var p=PAL[VIEW.pal]; var term=document.getElementById('term'); term.style.background=p.bg; term.style.color=p.fg;
+  var html=''; g.rows.forEach(function(r){ var cur=null, buf='';
+    function flush(){ if(buf===''){return;} var s=cur; var fg=(!VIEW.mono&&s.fg)?colorOf(p,s.fg):p.fg, bg=(!VIEW.mono&&s.bg)?colorOf(p,s.bg):null;
+      if(s.rev){ var t=fg; fg=bg||p.bg; bg=t; }
+      if(s.dim) fg=mix(fg.charAt(0)==='#'?fg:p.fg, bg||p.bg, 0.45);
+      var css='color:'+fg+';'+(bg?'background:'+bg+';':'')+(s.bold?'font-weight:bold;':'')+(s.ul?'text-decoration:underline;':'');
+      html+='<span style="'+css+'">'+buf+'</span>'; buf=''; }
+    r.forEach(function(c){ var key=JSON.stringify(c.s); if(cur===null||key!==JSON.stringify(cur)){ flush(); cur=c.s; } buf+=esc(c.c); }); flush(); html+='\n'; });
+  term.innerHTML=html; document.getElementById('state').textContent = S.w+' x '+S.h+' · '+p.name+(VIEW.mono?' · no colour':'')+(S.ascii?' · ASCII':''); }
+function normKey(e){ var k=e.key; if(e.ctrlKey){ if(k==='c') return 'ctrl+c'; if(k==='u') return 'ctrl+u'; if(k==='d') return 'ctrl+d'; return null; }
+  var m={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'enter',Escape:'esc',Backspace:'backspace',PageUp:'pgup',PageDown:'pgdn',Home:'home',End:'end',' ':'space',F1:'F1'};
+  if(k==='Tab') return e.shiftKey?'backtab':'tab'; if(m[k]) return m[k]; if(k.length===1) return k; return null; }
+var ticker=null;
+function tick(){ var st=topScr(); if(st && st.id==='run' && S.run && S.run.status==='running' && !S.overlay){ S.run.elapsed++; if(S.run.elapsed%2===0){ var n=S.run.log.length; var extra=[['','  tool: read: src/api/cart/totals.ts'],['dim','      Turn 5 (51s, 12 tool calls)'],['ok','      Investigation complete (190s, 9 turns, 24 tool calls $0.37)']]; S.run.log.push(extra[n%3]); if(n%3===2){ S.run.cost=Math.round((S.run.cost+0.37)*100)/100; } } paint(); } }
+function init(){ var jump=document.getElementById('jump'); SCEN.forEach(function(s,i){ var o=document.createElement('option'); o.value=i; o.textContent=s[1]; jump.appendChild(o); });
+  scenario(0); var term=document.getElementById('term');
+  term.addEventListener('keydown', function(e){ var k=normKey(e); if(!k) return; e.preventDefault(); document.getElementById('lastkey').textContent=k; handleKey(k);
+    if(S.quit){ S.quit=false; S.msg=[['(prototype) The app would quit here.',{}]]; } paint(); });
+  document.getElementById('size').onchange=function(){ var v=this.value.split('x'); S.w=+v[0]; S.h=+v[1]; paint(); term.focus(); };
+  document.getElementById('pal').onchange=function(){ VIEW.pal=this.value; paint(); term.focus(); };
+  document.getElementById('mode').onchange=function(){ VIEW.mono=this.value==='mono'; paint(); term.focus(); };
+  document.getElementById('glyph').onchange=function(){ S.ascii=this.value==='a'; paint(); term.focus(); };
+  jump.onchange=function(){ scenario(+this.value); paint(); term.focus(); };
+  paint(); term.focus(); ticker=setInterval(tick,1000);
+  window.__proto = {scenario:function(i){ scenario(i); paint(); }, set:function(o){ if(o.w){S.w=o.w;S.h=o.h;} if(o.pal) VIEW.pal=o.pal; if(o.mono!==undefined) VIEW.mono=o.mono; if(o.ascii!==undefined) S.ascii=o.ascii; paint(); }, key:function(k){ handleKey(k); paint(); }, text:function(){ return snapshot(draw()); }, stop:function(){ clearInterval(ticker); }};
+}
+init();
+/*DOM-END*/
+
+</script>
+</body></html>

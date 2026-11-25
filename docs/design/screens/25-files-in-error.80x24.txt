@@ -1,0 +1,24 @@
+ deepsec-tui › Findings › Files in error                      project web-store
+┏━ Files that ended in error ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3 files ━┓
+┃ These files were not investigated because their batch failed. process        ┃
+┃ retries them on its next run.                                                ┃
+┃                                                                              ┃
+┃   File                                                                       ┃
+┃›  ✗ src/api/search/facets/build-elastic-query-from-filters.ts                ┃
+┃   ✗ src/jobs/import.ts                                                       ┃
+┃   ✗ src/lib/pdf/render.ts                                                    ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ✗ Batch 15/40 failed: Agent output did not include any of the 5 target
+ file(s). First 400 chars: I could not open
+ src/api/search/facets/build-elastic-query-from-filters.ts because the path wa…
+ ? help   ↑↓ move   enter open   esc back   q quit

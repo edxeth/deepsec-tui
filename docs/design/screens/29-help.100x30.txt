@@ -1,0 +1,30 @@
+ deepsec-tui › process › Model › Thinking › Settings                              project web-store
+┏━ Keys: Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ esc or ? closes ━┓
+┃ On this screen                                                                                   ┃
+┃ r         Go to the review screen, where the run starts. Nothing runs before you confirm there.  ┃
+┃           On a past run, prepares a resume.                                                      ┃
+┃ ↑↓        Move up and down. j and k work too. g and G (or Home and End) jump to the first and    ┃
+┃           last row; PgUp and PgDn (or ctrl+u and ctrl+d) move a page.                            ┃
+┃ enter     Start typing in a text setting, or open the list of options of a choice setting. On a  ┃
+┃           section row, opens or closes the section. enter saves the typed value, esc cancels it. ┃
+┃ s         Open presets: load saved settings, or save these settings as a preset.                 ┃
+┃ a         Show or hide the advanced settings.                                                    ┃
+┃ d         Set the selected setting back to the deepsec default.                                  ┃
+┃                                                                                                  ┃
+┃ Everywhere                                                                                       ┃
+┃ ?         Show every key for this screen. While typing, press esc first, or F1.                  ┃
+┃ esc       Go back one screen. Closes a dialog, cancels typing or clears the filter first.        ┃
+┃ q         Quit deepsec-tui. Asks first while a run is going or when changed settings would be    ┃
+┃           lost. ctrl+c does the same outside the run view and outside typing.                    ┃
+┃                                                                                                  ┃
+┃ Symbols                                                                                          ┃
+┃ ›         the selected row                                                                       ┃
+┃ ●         changed from the deepsec default, or the current project                               ┃
+┃ $         uses AI and costs money                                                                ┃
+┃ ✗         an error, or a failed run                                                              ┃
+┃ ✓         done or fixed                                                                          ┃
+┃ !         a warning: read the line                                                               ┃
+┃ ↑ ↓       more rows above or below; scroll to see them                                           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↓ 3 more ━┛
+ ↑↓ scroll · esc closes
+ ↑↓ scroll   esc back

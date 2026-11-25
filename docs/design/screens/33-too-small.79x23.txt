@@ -1,0 +1,23 @@
+
+
+
+
+
+
+
+
+                              Terminal too small
+
+                      deepsec-tui needs 80 · 24 or more.
+                           Now: 79 columns, 23 rows.
+
+                  Make the window bigger, or press q to quit.
+
+
+
+
+
+
+
+
+

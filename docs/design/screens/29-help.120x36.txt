@@ -1,0 +1,36 @@
+ deepsec-tui › process › Model › Thinking › Settings                         ~/code/shop/.deepsec  ·  project web-store
+┏━ Keys: Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ esc or ? closes ━┓
+┃ On this screen                                             Everywhere                                                ┃
+┃ r         Go to the review screen, where the run starts.   ?         Show every key for this screen. While typing,   ┃
+┃           Nothing runs before you confirm there. On a                press esc first, or F1.                         ┃
+┃           past run, prepares a resume.                     esc       Go back one screen. Closes a dialog, cancels    ┃
+┃ ↑↓        Move up and down. j and k work too. g and G                typing or clears the filter first.              ┃
+┃           (or Home and End) jump to the first and last     q         Quit deepsec-tui. Asks first while a run is     ┃
+┃           row; PgUp and PgDn (or ctrl+u and ctrl+d) move             going or when changed settings would be lost.   ┃
+┃           a page.                                                    ctrl+c does the same outside the run view and   ┃
+┃ enter     Start typing in a text setting, or open the                outside typing.                                 ┃
+┃           list of options of a choice setting. On a                                                                  ┃
+┃           section row, opens or closes the section.        Symbols                                                   ┃
+┃           enter saves the typed value, esc cancels it.     ›         the selected row                                ┃
+┃ s         Open presets: load saved settings, or save       ●         changed from the deepsec default, or the        ┃
+┃           these settings as a preset.                                current project                                 ┃
+┃ a         Show or hide the advanced settings.              $         uses AI and costs money                         ┃
+┃ d         Set the selected setting back to the deepsec     ✗         an error, or a failed run                       ┃
+┃           default.                                         ✓         done or fixed                                   ┃
+┃                                                            !         a warning: read the line                        ┃
+┃                                                            ↑ ↓       more rows above or below; scroll to see them    ┃
+┃                                                            …         cut to fit; the context line or the detail      ┃
+┃                                                                      shows the full text                             ┃
+┃                                                            ▸ ▾       a closed or open section                        ┃
+┃                                                            ‹ ›       a choice: ←→ changes it                         ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┃                                                                                                                      ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ↑↓ scroll · esc closes
+ ↑↓ scroll   esc back

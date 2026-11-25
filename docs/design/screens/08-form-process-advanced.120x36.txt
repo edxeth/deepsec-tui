@@ -1,0 +1,36 @@
+ deepsec-tui › process › Model › Thinking › Settings                         ~/code/shop/.deepsec  ·  project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Command line ─────────────────────────┐
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high              ┃│ deepsec process --project-id web-store │
+┃                                                                            ┃│   --agent pi --model                   │
+┃ ● Files to investigate                                                     ┃│   northwind/nw-sage-3 --thinking-level │
+┃     ( ) All files waiting for investigation  (default)                     ┃│   high --diff '' --limit ten           │
+┃     (•) Files changed since a git ref                                      ┃│   --concurrency 4 --max-turns 80       │
+┃       Git ref                    empty                                     ┃│                                        │
+┃   ✗ Git ref: Enter a git ref, such as origin/main or HEAD~3.               ┃│ 4 changed settings:                    │
+┃     ( ) Staged changes (git index)                                         ┃│ ● Files to investigate                 │
+┃›    ( ) Uncommitted and untracked files                                    ┃│ ● Most files to investigate            │
+┃     ( ) Only these files                                                   ┃│ ● Batches in parallel                  │
+┃     ( ) Files listed in a text file                                        ┃│ ● Most agent turns per batch           │
+┃ ● Most files to investigate      ten                                       ┃│                                        │
+┃   ✗ Most files to investigate: Enter a whole number of 1 or more, such as  ┃│                                        │
+┃     50.                                                                    ┃│                                        │
+┃ ● Batches in parallel            4                                         ┃│                                        │
+┃   Only paths starting with       all paths  (default)                      ┃│                                        │
+┃                                                                            ┃│                                        │
+┃ ● ▾ Advanced   14 more settings, 1 changed                                 ┃│                                        │
+┃   Files per batch                5  (default)                              ┃│                                        │
+┃ ● Most agent turns per batch     80                                        ┃│                                        │
+┃   Redo finished files            off  (default)                            ┃│                                        │
+┃   Only these vulnerability types all types  (default)                      ┃│                                        │
+┃   Skip these vulnerability types none  (default)                           ┃│                                        │
+┃   File list (JSON)               none  (default)                           ┃│                                        │
+┃   Include test and build files   [ ] off  (default)                        ┃│                                        │
+┃   Write PR comment to            none  (default)                           ┃│                                        │
+┃   Project folder override        from project.json  (default)              ┃│                                        │
+┃ ─────────────────────────────────────────────────────────────    ↓ 7 more  ┃│                                        │
+┃ ✗ 2 fields need fixing: Files to investigate, Most files to investigate    ┃│                                        │
+┃ Which files the AI reads. With a changed-files choice the command exits w… ┃│                                        │
+┃ Flag --diff-working    Default All files waiting for investigation         ┃│                                        │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ ←→ or space changes it · enter lists the options
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default   q quit

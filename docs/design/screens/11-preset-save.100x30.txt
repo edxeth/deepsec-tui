@@ -1,0 +1,30 @@
+ deepsec-tui › process › Settings › Presets                                       project web-store
+┏━ Presets for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2 saved ━┓
+┃›  + Save the current settings as a preset                                                        ┃
+┃   Last used settings                                                                Nov 24 13:15 ┃
+┃   quick-diff-main                                                                         Nov 20 ┃
+┃   nightly-full                                                                            Nov 18 ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+┌─ What it sets ───────────────────────────────────────────────────────────────────────────────────┐
+│ Saves the model, the thinking level and every changed setting under a name. Presets live in      │
+│ ~/.config/deepse┏━ Save as preset ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                 │
+│                 ┃                                                              ┃                 │
+│ Model           ┃ Saves the model, the thinking level and 3 changed settings   ┃                 │
+│ Thinking level  ┃ for process.                                                 ┃                 │
+│ Most files to in┃                                                              ┃                 │
+│ Batches in paral┃ Name  api-only-quick                                         ┃                 │
+│ Only paths start┃                                                              ┃                 │
+│ Everything else:┃                                                              ┃                 │
+│                 ┃ [ Cancel ]   [ Save preset ]                                 ┃                 │
+│                 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ ←→ buttons   enter press   esc back

@@ -1,0 +1,30 @@
+ deepsec-tui › process › Model › Thinking › Settings                              project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high                                    ┃
+┃                                                                                                  ┃
+┃   Files to investigate           All waiting files  (default)                                    ┃
+┃ ● Most files to investigate      50                                                              ┃
+┃ ● Batches in parallel            4                                                               ┃
+┃ ● Only paths starting with       src/api/                                                        ┃
+┃                                                                                                  ┃
+┃   ▸ Advanced   14 more settings, 0 changed                                                       ┃
+┃                                                                                                  ┃
+┃›  [ Review and r┏━ Discard 3 changed settings? ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                 ┃
+┃                 ┃                                                              ┃                 ┃
+┃                 ┃ They are not saved. s on the settings screen saves them as a ┃                 ┃
+┃                 ┃ preset.                                                      ┃                 ┃
+┃                 ┃                                                              ┃                 ┃
+┃                 ┃                                                              ┃                 ┃
+┃                 ┃ [ Keep editing ]   [ Discard and quit ]                      ┃                 ┃
+┃                 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                 ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃ ──────────────────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Shows the full command and what it costs. Nothing runs before you confirm there.                 ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+ ←→ buttons   enter press   esc back

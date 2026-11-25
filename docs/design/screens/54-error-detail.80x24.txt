@@ -1,0 +1,24 @@
+ deepsec-tui › Findings › Files in error › Error              project web-store
+┏━ Error in build-elastic-query-from-filters.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Path  src/api/search/facets/build-elastic-query-from-filters.ts              ┃
+┃ Run   20261124131502-a1b2c3d4e5f60718                                        ┃
+┃                                                                              ┃
+┃ Batch 15/40 failed: Agent output did not include any of the 5 target         ┃
+┃ file(s). First 400 chars: I could not open                                   ┃
+┃ src/api/search/facets/build-elastic-query-from-filters.ts because the path   ┃
+┃ was outside the root I was given. I checked src/api/search and               ┃
+┃ src/api/search/facets, listed both folders, and the file name matched none   ┃
+┃ of the entries. Please confirm the project root or pass the file again with  ┃
+┃ a path relative to it, and I will investigate it in the next batch.          ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ File 1 of 3. esc goes back to the list.
+ ? help   ↑↓ scroll   esc back   q quit

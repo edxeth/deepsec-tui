@@ -1,0 +1,36 @@
+ deepsec-tui › process › Model › Thinking › Settings                         ~/code/shop/.deepsec  ·  project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Command line ─────────────────────────┐
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high              ┃│ deepsec process --project-id web-store │
+┃                                                                            ┃│   --agent pi --model                   │
+┃ ● Files to investigate                                                     ┃│   northwind/nw-sage-3 --thinking-level │
+┃›    ( ) All files waiting for investigation  (default)                     ┃│   high --diff origin/main              │
+┃     (•) Files changed since a git ref                                      ┃│   --concurrency 2                      │
+┃       Git ref                    origin/main                               ┃│                                        │
+┃     ( ) Staged changes (git index)                                         ┃│ 2 changed settings:                    │
+┃     ( ) Uncommitted and untracked files                                    ┃│ ● Files to investigate                 │
+┃     ( ) Only these files                                                   ┃│ ● Batches in parallel                  │
+┃     ( ) Files listed in a text file                                        ┃│                                        │
+┃   Most files to investigate      all files  (default)                      ┃│                                        │
+┃ ● Batches in parallel            2                                         ┃│                                        │
+┃   Only paths starting with       all paths  (default)                      ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   ▸ Advanced   14 more settings, 0 changed                                 ┃│                                        │
+┃                                                                            ┃│                                        │
+┃   [ Review and run ]                                                       ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃                                                                            ┃│                                        │
+┃ ────────────────────────────────────────────────────────────────────────── ┃│                                        │
+┃ Which files the AI reads. With a changed-files choice the command exits    ┃│                                        │
+┃ with code 1 when it finds something, so scripts can stop on it.            ┃│                                        │
+┃ Flag no flag    Default All files waiting for investigation                ┃│                                        │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ ! Model lumen/lumen-flash-2 is no longer in your Pi config; kept northwind/nw-sage-3.
+ ! 2 saved settings no longer exist and were skipped: Files per batch, Write PR comment to.
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default   q quit

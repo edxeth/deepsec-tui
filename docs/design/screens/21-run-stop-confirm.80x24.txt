@@ -1,0 +1,24 @@
+ deepsec-tui › process › Run                                  project web-store
+┌─ process · web-store ──────────────────────────────────────────── ▶ running ─┐
+│ ▶ Running. esc or ctrl+c stops it; finished batches are kept.                │
+│ Batches   ███████░░░░░░░░░░░░░  14 of 40 done · 3 running · 1 failed         │
+│ Findings  ◆ CRIT 1  ▲ HIGH 3  ■ MED 5  ● HBUG 0  ○ BUG 2  ▼ LOW 0            │
+│ Cost      $4.82 so far   Time 12m 04s                                        │
+│ Model     northwind/nw-sage-3 · high                                         │
+└───────┏━ Stop this run? ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓───────┘
+┏━ Log ━┃                                                              ┃ewest ━┓
+┃ ✗   Ba┃ deepsec will finish the batches already running, then stop.  ┃et     ┃
+┃     fi┃ Finished batches are kept. Resume later from Past runs.      ┃       ┃
+┃     sr┃ ctrl+c again forces a stop and can lose the batches in       ┃the    ┃
+┃     pa┃ progress.                                                    ┃       ┃
+┃       ┃                                                              ┃       ┃
+┃   Batc┃                                                              ┃       ┃
+┃     > ┃ [ Keep running ]   [ Stop run ]                              ┃       ┃
+┃     to┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛       ┃
+┃         Turn 2 (14s, 3 tool calls)                                           ┃
+┃ ✓   Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)   ┃
+┃     tool: read: src/lib/http/proxy-forward.ts                                ┃
+┃         Turn 3 (22s, 6 tool calls)                                           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ The run keeps going while you scroll. Cost is read from the run records.
+ ←→ buttons   enter press   esc back

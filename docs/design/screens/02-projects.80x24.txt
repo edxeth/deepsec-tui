@@ -1,0 +1,24 @@
+ deepsec-tui › Projects                                       project web-store
+┏━ Projects in ~/code/shop/.deepsec ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4 projects ━┓
+┃   Project                    Files  Findings Last run                        ┃
+┃›● web-store                    412        23  process, Nov 24 13:15, unfini… ┃
+┃   payments-api                 187         6  revalidate, Nov 21 09:40, done ┃
+┃   admin-ui                      96         0  scan, Nov 19 17:02, done       ┃
+┃   legacy-bi…ciliation-jobs    1204         0  never run                      ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ web-store  ·  ~/code/shop  ·  last run process, Nov 24 13:15, unfinished
+ ? help   ↑↓ move   enter pick   esc back   / filter   q quit

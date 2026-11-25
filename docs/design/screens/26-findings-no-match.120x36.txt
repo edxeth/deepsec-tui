@@ -1,0 +1,36 @@
+ deepsec-tui › Findings                                                      ~/code/shop/.deepsec  ·  project web-store
+┏━ Findings in web-store ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌─ Finding ──────────────────────────────────────┐
+┃ 0 of 12 shown   Severity: Critical and up   Check result: fixed    ┃│                                                │
+┃   Sev    Check           Title and file                            ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                  No findings match these filters.                  ┃│                                                │
+┃      12 findings are hidden by them. x removes every filter.       ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────────────┘
+
+ ? help   ↑↓ move   enter open   f filters   esc back   / filter   e files in error   x remove   tab other pane

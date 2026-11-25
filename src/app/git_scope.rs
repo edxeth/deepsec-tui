@@ -1,0 +1,540 @@
+//! What git does when enrich ends (deepsec 2.3.16 cli.mjs
+//! commitAndPushData): in the workspace data folder deepsec runs `git add
+//! -A`, `git commit`, `git pull --rebase origin <branch>` and `git push
+//! origin HEAD:<branch>`. The Review reads these facts and shows them
+//! (DESIGN.md §7, §8.6; review F2, F3, F14); the launch reads them again and
+//! refuses when anything differs from what the user confirmed (F3).
+//!
+//! What cannot be guaranteed after the launch: deepsec pushes only when
+//! enrich has finished, minutes later, from its own process. Between the
+//! launch check and that push anyone who can write the data repository or
+//! the user's git config (or the workspace `.env` files, or the
+//! environment of deepsec) can change the remote, the settings or the hooks,
+//! and deepsec-tui cannot hold the repository or check again. The check
+//! closes the gap between the Review and the launch only.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use crate::ui::clean::clean_line;
+use crate::ui::widgets::tilde;
+
+/// The facts the user confirms by typing push, as read from git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitFacts {
+    /// The work tree top (canonical); it is the data folder itself.
+    pub top: PathBuf,
+    /// `git remote get-url --push --all origin`, raw lines (URL rewrites
+    /// such as pushInsteadOf applied by git). Shown without credentials.
+    pub push_urls: Vec<String>,
+    /// Settings that are set but do not change this push, one plain line
+    /// each, for the git block (F14).
+    pub notes: Vec<String>,
+}
+
+/// The result of reading the data repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitRead {
+    Facts(GitFacts),
+    /// No repository, or no remote named origin.
+    Missing,
+    /// enrich must not run here: why, naming the fix (cleaned), and the
+    /// short reason after the disabled button.
+    Refused {
+        why: String,
+        button: String,
+    },
+}
+
+/// What a launch checks: the facts and the branch as the Review showed
+/// them when the user pressed Enrich and push.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmed {
+    pub facts: GitFacts,
+    pub branch: String,
+}
+
+/// A URL without the user and password part (`https://user:token@host`).
+pub fn strip_credentials(url: &str) -> String {
+    if let Some(i) = url.find("://") {
+        let (scheme, rest) = url.split_at(i + 3);
+        let host_end = rest.find('/').unwrap_or(rest.len());
+        if let Some(at) = rest[..host_end].rfind('@') {
+            return format!("{scheme}{}", &rest[at + 1..]);
+        }
+    }
+    url.to_string()
+}
+
+/// The branch deepsec pushes: `DEEPSEC_DATA_BRANCH ?? "main"`, read from the
+/// process environment when cli.mjs loads (before it reads .env files), and
+/// refused by deepsec unless it matches `^[A-Za-z0-9._/-]+$` (cli.mjs
+/// data-commit). An empty value is not replaced by main (`??`), so it is
+/// refused too. Err holds the cleaned message.
+pub fn data_branch(raw: Option<&OsStr>, ascii: bool) -> Result<String, String> {
+    let Some(raw) = raw else {
+        return Ok("main".into());
+    };
+    match raw.to_str() {
+        Some(b)
+            if !b.is_empty()
+                && b.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c)) =>
+        {
+            Ok(b.to_string())
+        }
+        _ => Err(format!(
+            "DEEPSEC_DATA_BRANCH is set to \"{}\", which deepsec refuses (only letters, digits and . _ / - are allowed). Set it to a branch name or unset it (main), then start deepsec-tui again.",
+            clean_line(&raw.to_string_lossy(), ascii)
+        )),
+    }
+}
+
+/// The variable names a dotenv file sets, without reading their values:
+/// `[export ]NAME=` or `NAME:` lines, as dotenv parses them.
+pub fn env_file_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        let l = line.trim_start();
+        let l = l.strip_prefix("export ").map_or(l, str::trim_start);
+        let end = l
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+            .unwrap_or(l.len());
+        if end > 0 && matches!(l[end..].trim_start().chars().next(), Some('=' | ':')) {
+            keys.push(l[..end].to_string());
+        }
+    }
+    keys
+}
+
+/// Names that deepsec's dotenv start (`.env.local`, then `.env`, in the
+/// folder it runs in; cli.mjs src/cli.ts) adds to its environment because
+/// they are not set already: (file name, variable name).
+pub fn env_file_additions(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for file in [".env.local", ".env"] {
+        if let Ok(text) = std::fs::read_to_string(dir.join(file)) {
+            for k in env_file_keys(&text) {
+                if std::env::var_os(&k).is_none() {
+                    out.push((file.to_string(), k));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
+    std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+}
+
+/// One git config value as git itself reads it (every scope): Ok(None)
+/// when unset (exit 1), Err when git cannot read it (a bad value).
+fn config(dir: &Path, args: &[&str]) -> Result<Vec<String>, ()> {
+    let mut all = vec!["config"];
+    all.extend_from_slice(args);
+    match git(dir, &all) {
+        Some(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()),
+        Some(o) if o.status.code() == Some(1) => Ok(Vec::new()),
+        _ => Err(()),
+    }
+}
+
+/// Git hooks that may run when deepsec commits, rebases and pushes: every
+/// executable file in git's hooks folder (core.hooksPath when set) except
+/// the `.sample` files git installs. Sorted names.
+fn active_hooks(data: &Path) -> (PathBuf, Vec<String>) {
+    let dir = git(data, &["rev-parse", "--git-path", "hooks"])
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let p = String::from_utf8_lossy(&o.stdout)
+                .trim_end_matches(['\n', '\r'])
+                .to_string();
+            data.join(p)
+        })
+        .unwrap_or_else(|| data.join(".git/hooks"));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| crate::app::ctx::is_executable(&e.path()))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.ends_with(".sample"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    (dir, names)
+}
+
+/// The git settings of the data repository that widen or change deepsec's
+/// `git push origin HEAD:<branch>` (review F14). Err: refuse enrich, with
+/// (why, button). Ok: the lines to show for settings that are set but do
+/// not change this push.
+///
+/// Per setting:
+/// - push.followTags true: the push also sends every annotated tag that is
+///   reachable and missing on the remote, with its message. Refused: the
+///   tags are not known here. Fix: `git config push.followTags false`.
+/// - remote.origin.mirror true: git pushes every ref, or refuses the push
+///   after the commit (`--mirror can't be combined with refspecs`).
+///   Refused. Fix: `git config --unset remote.origin.mirror`.
+/// - push.recurseSubmodules on-demand or only, or submodule.recurse true
+///   without push.recurseSubmodules: the push also pushes submodules, to
+///   their own remotes. Refused. Fix: `git config push.recurseSubmodules
+///   no`.
+/// - hooks (core.hooksPath or .git/hooks): any program can run on commit,
+///   rebase and push. Refused. Fix: remove them or their execute bit.
+/// - remote.origin.push refspecs and remote.pushDefault: shown. git does not
+///   use them here, because deepsec names the remote (origin) and the
+///   refspec (HEAD:<branch>) on the command line.
+pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, String)> {
+    let shown = clean_line(&tilde(data), ascii);
+    let unreadable = |key: &str| {
+        (
+            format!(
+                "git cannot read the setting {key} in {shown}, so deepsec-tui cannot tell what the push would send. Fix it (git config {key}), then open this review again."
+            ),
+            format!("fix the git setting {key} first"),
+        )
+    };
+    let get = |args: &[&str], key: &str| config(data, args).map_err(|()| unreadable(key));
+    let is_true = |v: &[String]| v.last().is_some_and(|v| v == "true");
+    if is_true(&get(
+        &["--bool", "--get", "push.followTags"],
+        "push.followTags",
+    )?) {
+        return Err((
+            format!(
+                "push.followTags is on for {shown}, so git push would also publish every annotated tag reachable from the commit, with its message. Turn it off there (git config push.followTags false), then open this review again."
+            ),
+            "turn off push.followTags first".into(),
+        ));
+    }
+    if is_true(&get(
+        &["--bool", "--get", "remote.origin.mirror"],
+        "remote.origin.mirror",
+    )?) {
+        return Err((
+            format!(
+                "remote.origin.mirror is on for {shown}, so git push would mirror every ref, or fail after the commit. Turn it off there (git config --unset remote.origin.mirror), then open this review again."
+            ),
+            "turn off remote.origin.mirror first".into(),
+        ));
+    }
+    let recurse = get(
+        &["--get", "push.recurseSubmodules"],
+        "push.recurseSubmodules",
+    )?;
+    let sub_recurse = is_true(&get(
+        &["--bool", "--get", "submodule.recurse"],
+        "submodule.recurse",
+    )?);
+    let pushes_submodules = match recurse.last().map(String::as_str) {
+        Some("on-demand" | "only") => true,
+        Some(_) => false,
+        None => sub_recurse,
+    };
+    if pushes_submodules {
+        return Err((
+            format!(
+                "git push in {shown} would also push submodules to their own remotes (push.recurseSubmodules or submodule.recurse). Turn it off there (git config push.recurseSubmodules no), then open this review again."
+            ),
+            "turn off pushing submodules first".into(),
+        ));
+    }
+    let (hooks_dir, hooks) = active_hooks(data);
+    if !hooks.is_empty() {
+        let names: Vec<String> = hooks
+            .iter()
+            .map(|h| clean_line(h, ascii).into_string())
+            .collect();
+        return Err((
+            format!(
+                "Git hooks in {} can run any program when deepsec commits and pushes: {}. Remove them or their execute bit (or unset core.hooksPath), then open this review again.",
+                clean_line(&tilde(&hooks_dir), ascii),
+                names.join(", ")
+            ),
+            "remove the git hooks first".into(),
+        ));
+    }
+    let mut ignored: Vec<String> = Vec::new();
+    for (args, key) in [
+        (
+            &["--get-all", "remote.origin.push"][..],
+            "remote.origin.push",
+        ),
+        (&["--get", "remote.pushDefault"][..], "remote.pushDefault"),
+    ] {
+        if !get(args, key)?.is_empty() {
+            ignored.push(key.to_string());
+        }
+    }
+    let mut notes = Vec::new();
+    if !ignored.is_empty() {
+        notes.push(format!(
+            "{} {} set; git ignores {} here, because deepsec names origin and HEAD:<branch>.",
+            ignored.join(" and "),
+            if ignored.len() == 1 { "is" } else { "are" },
+            if ignored.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    Ok(notes)
+}
+
+/// Read what git will do when deepsec runs `git add -A`, `commit`,
+/// `pull` and `push origin` in data: refused unless data is the top of
+/// its own work tree (else `git add -A` stages the whole outer work tree,
+/// review F2), the workspace .env files leave git's environment alone, and
+/// no setting widens the push (F14); then the push URLs of origin (F3).
+pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
+    let shown = clean_line(&tilde(data), ascii);
+    if let Some((file, key)) = env_file_additions(ws_dir)
+        .into_iter()
+        .find(|(_, k)| k.starts_with("GIT_"))
+    {
+        return GitRead::Refused {
+            why: format!(
+                "The workspace file {file} sets {}, and deepsec loads it before it runs git, so git could commit and push something other than {shown}. Remove it from {file}.",
+                clean_line(&key, ascii)
+            ),
+            button: format!("remove {} from {} first", clean_line(&key, ascii), file),
+        };
+    }
+    let top = match git(data, &["rev-parse", "--show-toplevel"]) {
+        Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim_end_matches(['\n', '\r'])
+            .to_string(),
+        _ => return GitRead::Missing,
+    };
+    let top_real = std::fs::canonicalize(&top);
+    let same = match (&top_real, std::fs::canonicalize(data)) {
+        (Ok(a), Ok(b)) => *a == b,
+        _ => false,
+    };
+    let top_real = match top_real {
+        Ok(t) if same => t,
+        _ => {
+            return GitRead::Refused {
+                why: format!(
+                    "{shown} is inside the git work tree {}, not the top of its own repository. deepsec's git add -A would also commit and push files outside the data folder. Make the data folder its own repository (git init there), then open this review again.",
+                    clean_line(&tilde(Path::new(&top)), ascii)
+                ),
+                button: "make the data folder its own git repository first".into(),
+            };
+        }
+    };
+    let push_urls: Vec<String> =
+        match git(data, &["remote", "get-url", "--push", "--all", "origin"]) {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => return GitRead::Missing,
+        };
+    if push_urls.is_empty() {
+        return GitRead::Refused {
+            why: format!(
+                "git did not say where origin pushes in {shown}. Check git remote -v there."
+            ),
+            button: "fix the git remote first".into(),
+        };
+    }
+    match push_settings(data, ascii) {
+        Ok(notes) => GitRead::Facts(GitFacts {
+            top: top_real,
+            push_urls,
+            notes,
+        }),
+        Err((why, button)) => GitRead::Refused { why, button },
+    }
+}
+
+/// The launch check (review F3): read the facts and the branch again and
+/// compare them with what the user confirmed. Err: why nothing starts.
+pub fn recheck(
+    confirmed: &Confirmed,
+    data: &Path,
+    ws_dir: &Path,
+    ascii: bool,
+) -> Result<(), String> {
+    let again = "Nothing was started; open the review again and check what it shows.";
+    let now = read(data, ws_dir, ascii);
+    let facts = match now {
+        GitRead::Facts(f) => f,
+        GitRead::Missing => {
+            return Err(format!(
+                "The git remote of {} is gone since the review. {again}",
+                clean_line(&tilde(data), ascii)
+            ));
+        }
+        GitRead::Refused { why, .. } => return Err(format!("Since the review: {why}")),
+    };
+    let mut changed = Vec::new();
+    if facts.top != confirmed.facts.top {
+        changed.push("the git repository");
+    }
+    if facts.push_urls != confirmed.facts.push_urls {
+        changed.push("where origin pushes");
+    }
+    if facts.notes != confirmed.facts.notes {
+        changed.push("the git push settings");
+    }
+    match data_branch(std::env::var_os("DEEPSEC_DATA_BRANCH").as_deref(), ascii) {
+        Ok(b) if b == confirmed.branch => {}
+        _ => changed.push("the branch"),
+    }
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The git facts you confirmed for enrich changed since the review ({}). {again}",
+            changed.join(", ")
+        ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A data folder that is its own repository with an origin remote.
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data = std::fs::canonicalize(tmp.path()).unwrap().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        git_ok(&data, &["init", "-q"]);
+        git_ok(
+            &data,
+            &["remote", "add", "origin", "https://example.invalid/d.git"],
+        );
+        (tmp, data)
+    }
+
+    fn refused(data: &Path) -> String {
+        match read(data, data, true) {
+            GitRead::Refused { why, .. } => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn exe(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Settings that widen the push or run programs refuse
+    // enrich with the fix named; push refspecs and remote.pushDefault, which
+    // git ignores for deepsec's explicit `git push origin HEAD:<branch>`,
+    // are shown (review F14).
+    #[test]
+    fn push_widening_settings_refuse_or_show() {
+        let (_t, data) = repo();
+        let GitRead::Facts(f) = read(&data, &data, true) else {
+            panic!("a plain repository is fine")
+        };
+        assert!(f.notes.is_empty(), "{:?}", f.notes);
+
+        git_ok(&data, &["config", "push.followTags", "true"]);
+        assert!(refused(&data).contains("git config push.followTags false"));
+        git_ok(&data, &["config", "push.followTags", "false"]);
+
+        git_ok(&data, &["config", "remote.origin.mirror", "true"]);
+        assert!(refused(&data).contains("remote.origin.mirror"));
+        git_ok(&data, &["config", "--unset", "remote.origin.mirror"]);
+
+        git_ok(&data, &["config", "push.recurseSubmodules", "on-demand"]);
+        assert!(refused(&data).contains("push.recurseSubmodules no"));
+        git_ok(&data, &["config", "--unset", "push.recurseSubmodules"]);
+        git_ok(&data, &["config", "submodule.recurse", "true"]);
+        assert!(refused(&data).contains("submodules"));
+        git_ok(&data, &["config", "push.recurseSubmodules", "no"]);
+        assert!(matches!(read(&data, &data, true), GitRead::Facts(_)));
+
+        // Hooks: a sample is fine; an executable hook refuses, also through
+        // core.hooksPath.
+        exe(&data.join(".git/hooks/pre-push.sample"));
+        assert!(matches!(read(&data, &data, true), GitRead::Facts(_)));
+        exe(&data.join(".git/hooks/pre-push"));
+        assert!(refused(&data).contains("pre-push"));
+        std::fs::remove_file(data.join(".git/hooks/pre-push")).unwrap();
+        let hooks = data.parent().unwrap().join("myhooks");
+        exe(&hooks.join("post-commit"));
+        git_ok(
+            &data,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        assert!(refused(&data).contains("post-commit"));
+        git_ok(&data, &["config", "--unset", "core.hooksPath"]);
+
+        git_ok(
+            &data,
+            &[
+                "config",
+                "--add",
+                "remote.origin.push",
+                "refs/heads/*:refs/heads/*",
+            ],
+        );
+        git_ok(&data, &["config", "remote.pushDefault", "elsewhere"]);
+        let GitRead::Facts(f) = read(&data, &data, true) else {
+            panic!("refspecs are shown, not refused")
+        };
+        assert_eq!(f.notes.len(), 1, "{:?}", f.notes);
+        assert!(f.notes[0].contains("remote.origin.push and remote.pushDefault"));
+    }
+
+    // The launch check refuses a push URL, a setting or a
+    // repository that changed since the review (review F3).
+    #[test]
+    fn recheck_refuses_changed_facts() {
+        let (_t, data) = repo();
+        let GitRead::Facts(facts) = read(&data, &data, true) else {
+            panic!()
+        };
+        let branch = data_branch(std::env::var_os("DEEPSEC_DATA_BRANCH").as_deref(), true).unwrap();
+        let c = Confirmed { facts, branch };
+        assert_eq!(recheck(&c, &data, &data, true), Ok(()));
+        git_ok(
+            &data,
+            &[
+                "config",
+                "remote.origin.pushurl",
+                "https://other.example.invalid/d.git",
+            ],
+        );
+        let e = recheck(&c, &data, &data, true).unwrap_err();
+        assert!(e.contains("where origin pushes"), "{e}");
+        git_ok(&data, &["config", "--unset", "remote.origin.pushurl"]);
+        git_ok(&data, &["config", "push.followTags", "true"]);
+        let e = recheck(&c, &data, &data, true).unwrap_err();
+        assert!(e.contains("push.followTags"), "{e}");
+        git_ok(&data, &["config", "--unset", "push.followTags"]);
+        git_ok(&data, &["remote", "remove", "origin"]);
+        let e = recheck(&c, &data, &data, true).unwrap_err();
+        assert!(e.contains("gone since the review"), "{e}");
+    }
+}

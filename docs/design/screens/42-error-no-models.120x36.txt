@@ -1,0 +1,36 @@
+ deepsec-tui › Start
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                       ✗ No models in your Pi config                                                                  │
+│                                                                                                                      │
+│                       Pi found no enabled models in ~/.pi/agent/settings.json.                                       │
+│                                                                                                                      │
+│                       How to fix it                                                                                  │
+│                       · Check enabledModels in settings.json, then press r.                                          │
+│                       · Commands that need no model still work: enter continues.                                     │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ ? help   enter continue   r check again   q quit

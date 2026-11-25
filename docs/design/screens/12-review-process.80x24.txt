@@ -1,0 +1,24 @@
+ deepsec-tui › process › Review                               project web-store
+┏━ Review: process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                 ┃
+┃ deepsec process --project-id web-store --agent pi --model                    ┃
+┃   northwind/nw-sage-3 --thinking-level high --limit 50 --concurrency 4       ┃
+┃   --filter src/api/                                                          ┃
+┃                                                                              ┃
+┃ $ This run uses AI and costs money on your northwind account.                ┃
+┃   deepsec has no spending cap for process. Most files to investigate (50)    ┃
+┃   limits the work.                                                           ┃
+┃   Your last process run here cost $11.06 (52 of 52 batches).                 ┃
+┃ ── Details ───────────────────────────────────────────────────────────────── ┃
+┃ Command     process — Investigate candidates with AI                         ┃
+┃ Project     web-store  (~/code/shop)                                         ┃
+┃ Model       northwind/nw-sage-3                                              ┃
+┃ Thinking    high                                                             ┃
+┃ Settings    Most files to investigate       50                               ┃
+┃             Batches in parallel             4                                ┃
+┃             Only paths starting with        src/api/                         ┃
+┃                                                                              ┃
+┃ [ Back to settings ]   [ Run process · costs money ]                         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↓ 1 more ━┛
+ enter goes back to the settings. Nothing has run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit

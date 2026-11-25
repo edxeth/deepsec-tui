@@ -1,0 +1,24 @@
+ deepsec-tui › process › Model › Thinking › Settings          project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high                ┃
+┃                                                                     ↑ 1 more ┃
+┃       Git ref                    empty                                       ┃
+┃   ✗ Git ref: Enter a git ref, such as origin/main or HEAD~3.                 ┃
+┃ ● Most files to investigate      ten                                         ┃
+┃   ✗ Most files to investigate: Enter a whole number of 1 or more, such as    ┃
+┃     50.                                                                      ┃
+┃ ● Batches in parallel            4                                           ┃
+┃›  Only paths starting with       all paths  (default)                        ┃
+┃                                                                              ┃
+┃ ● ▾ Advanced   14 more settings, 1 changed                                   ┃
+┃   Files per batch                5  (default)                                ┃
+┃ ● Most agent turns per batch     80                                          ┃
+┃   Redo finished files            off  (default)                              ┃
+┃   Only these vulnerability types all types  (default)                        ┃
+┃ ───────────────────────────────────────────────────────────────   ↓ 12 more  ┃
+┃ ✗ 2 fields need fixing: Files to investigate, Most files to investigate      ┃
+┃ A path prefix such as src/api/. Files outside it are skipped.                ┃
+┃ Flag --filter    Default all paths                                           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter, then type
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets

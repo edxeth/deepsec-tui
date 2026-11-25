@@ -1,0 +1,36 @@
+ deepsec-tui › process › Settings › Presets                                  ~/code/shop/.deepsec  ·  project web-store
+┏━ Presets for process ━━━━━━━━━━━━━━━━━━━━━━━━━━ 2 saved ━┓┌─ What it sets ───────────────────────────────────────────┐
+┃›  + Save the current settings as a preset                ┃│ Saves the model, the thinking level and every changed    │
+┃   Last used settings                        Nov 24 13:15 ┃│ setting under a name. Presets live in                    │
+┃   quick-diff-main                                 Nov 20 ┃│ ~/.config/deepsec-tui/presets.json, never in the         │
+┃   nightly-full                                    Nov 18 ┃│ workspace.                                               │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│ Model                           northwind/nw-sage-3      │
+┃                                                          ┃│ Thinking level                  high                     │
+┃                                                          ┃│ Most files to investigate       50                       │
+┃                                                          ┃│ Batches in parallel             4                        │
+┃                                                          ┃│ Only paths starting with        src/api/                 │
+┃                                                          ┃│ Everything else: deepsec default.                        │
+┃                           ┏━ Save as preset ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                           │
+┃                           ┃                                                              ┃                           │
+┃                           ┃ Saves the model, the thinking level and 3 changed settings   ┃                           │
+┃                           ┃ for process.                                                 ┃                           │
+┃                           ┃                                                              ┃                           │
+┃                           ┃ Name  api-only-quick                                         ┃                           │
+┃                           ┃                                                              ┃                           │
+┃                           ┃                                                              ┃                           │
+┃                           ┃ [ Cancel ]   [ Save preset ]                                 ┃                           │
+┃                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                           │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┃                                                          ┃│                                                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────────────────┘
+
+ ←→ buttons   enter press   esc back

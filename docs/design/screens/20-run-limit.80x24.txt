@@ -1,0 +1,24 @@
+ deepsec-tui › process › Run                                  project web-store
+┌─ process · web-store ───────────────────────────────────── ! out of credits ─┐
+│ ! Stopped: northwind credits ran out after 22 of 40 batches. Add credits,    │
+│ then r prepares a resume.                                                    │
+│ Batches   ███████████░░░░░░░░░  22 of 40 done                                │
+│ Findings  ◆ CRIT 1  ▲ HIGH 3  ■ MED 5  ● HBUG 0  ○ BUG 2  ▼ LOW 0            │
+│ Cost      $6.05   Time 16m 20s                                               │
+│ Model     northwind/nw-sage-3 · high                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃                                                                              ┃
+┃   Batch 16/40: Processing batch 16/40 (5 files, 3 in flight)                 ┃
+┃     > Investigating 5 file(s) with Pi (nw-sage-3)                            ┃
+┃     tool: read: src/auth/session/refresh-token.ts                            ┃
+┃         Turn 2 (14s, 3 tool calls)                                           ┃
+┃ ✓   Batch 13/40 complete: 5 analyses, 1 findings (3 in flight, 14/40 done)   ┃
+┃     tool: read: src/lib/http/proxy-forward.ts                                ┃
+┃         Turn 3 (22s, 6 tool calls)                                           ┃
+┃ ✗   Processing stopped: northwind quota/credits exhausted (110 analyses, 0   ┃
+┃     batch(es) failed before stop)                                            ┃
+┃ ✗ Stopped: northwind credits exhausted                                       ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Run 20261124131502-a1b2c3d4e5f60718
+ ? help   r resume   ↑↓ scroll log   G newest   esc back   q quit

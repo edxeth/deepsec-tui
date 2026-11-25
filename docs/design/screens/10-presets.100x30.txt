@@ -1,0 +1,30 @@
+ deepsec-tui › process › Settings › Presets                                       project web-store
+┏━ Presets for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2 saved ━┓
+┃   + Save the current settings as a preset                                                        ┃
+┃›  Last used settings                                                                Nov 24 13:15 ┃
+┃   quick-diff-main                                                                         Nov 20 ┃
+┃   nightly-full                                                                            Nov 18 ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+┌─ What it sets ───────────────────────────────────────────────────────────────────────────────────┐
+│ Model                           northwind/nw-sage-3                                              │
+│ Thinking level                  high                                                             │
+│ Most files to investigate       50                                                               │
+│ Batches in parallel             4                                                                │
+│ Only paths starting with        src/api/                                                         │
+│ Everything else: deepsec default.                                                                │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Your settings from the last process run. Saved for you after every launch.
+ ? help   ↑↓ move   enter open   x remove   esc back   q quit

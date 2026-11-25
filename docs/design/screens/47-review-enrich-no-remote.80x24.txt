@@ -1,0 +1,24 @@
+ deepsec-tui › enrich › Review                                project web-store
+┏━ Review: enrich ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                 ┃
+┃ deepsec enrich --project-id web-store --min-severity HIGH                    ┃
+┃                                                                              ┃
+┃ ! enrich commits and pushes with git when it ends                            ┃
+┃   Remote    ✗ No git remote in ~/code/shop/.deepsec/data. enrich would fail  ┃
+┃   at the push.                                                               ┃
+┃ ── Details ───────────────────────────────────────────────────────────────── ┃
+┃ Command     enrich — Add git history and owners, then push                   ┃
+┃ Project     web-store  (~/code/shop)                                         ┃
+┃ Settings    Lowest severity                 High and up                      ┃
+┃             Everything else uses the deepsec default.                        ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃ [ Back to settings ]   [ Enrich and push ]  add a git remote first           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter goes back to the settings. Nothing has run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit

@@ -1,0 +1,24 @@
+ deepsec-tui › process › Settings › Presets                   project web-store
+┏━ Presets for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2 saved ━┓
+┃›  + Save the current settings as a preset                                    ┃
+┃   Last used settings                                            Nov 24 13:15 ┃
+┃   quick-diff-main                                                     Nov 20 ┃
+┃   nightly-full                                                        Nov 18 ┃
+┃                                                                              ┃
+┗━━━━━━━┏━ Save as preset ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓━━━━━━━┛
+┌─ What ┃                                                              ┃───────┐
+│ Saves ┃ Saves the model, the thinking level and 3 changed settings   ┃name.  │
+│ Preset┃ for process.                                                 ┃pace.  │
+│       ┃                                                              ┃       │
+│ Model ┃ Name  api-only-quick                                         ┃       │
+│ Thinki┃                                                              ┃       │
+│ Most f┃                                                              ┃       │
+│ Batche┃ [ Cancel ]   [ Save preset ]                                 ┃       │
+│ Only p┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛       │
+│ Everything else: deepsec default.                                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+ ←→ buttons   enter press   esc back

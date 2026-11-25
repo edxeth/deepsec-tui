@@ -1,0 +1,24 @@
+ deepsec-tui › process › Model                                project web-store
+┏━ Models from your Pi config ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3 of 10 match ━┓
+┃ northwind                                                                    ┃
+┃   nw-sage-3                                                      thinking    ┃
+┃   nw-sage-3-mini                                                 thinking    ┃
+┃›  nw-sage-3-long-context-preview-2026-09-14                      thinking    ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ / sage    3 of 10 models match   enter keeps · esc clears
+ ? help   ↑↓ move   enter choose   / filter   esc back   q quit

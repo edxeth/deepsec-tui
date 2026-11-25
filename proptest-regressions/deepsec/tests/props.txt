@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2bd4afec1bacdc26c93cc6f87b422d3584080d4fc484e26e4b7917ea9385eeb3 # shrinks to request = Ok((Process, None, None, {"ai-header": "0=\n0="}))

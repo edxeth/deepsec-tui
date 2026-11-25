@@ -1,0 +1,30 @@
+ deepsec-tui › process › Run                                                      project web-store
+┌─ process · web-store ──────────────────────────────────────────────────────────────── ▶ running ─┐
+│ ▶ Running. esc or ctrl+c stops it; finished batches are kept.                                    │
+│ Batches   waiting for the first batch…                                                           │
+│ Findings  ◆ CRIT 0  ▲ HIGH 0  ■ MED 0  ● HBUG 0  ○ BUG 0  ▼ LOW 0                                │
+│ Cost      $0.00 so far   Time 0m 41s                                                             │
+│ Model     northwind/nw-sage-3 · high                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┏━ Log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ following newest ━┓
+┃ $ deepsec process --project-id web-store --agent pi --model northwind/nw-sage-3 --thinking-level ┃
+┃   high --limit 50 --concurrency 4 --filter src/api/                                              ┃
+┃   Processing project web-store                                                                   ┃
+┃     Agent: pi (northwind/nw-sage-3)                                                              ┃
+┃     Root: ~/code/shop                                                                            ┃
+┃     Concurrency: 4 batches in parallel                                                           ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ The run keeps going while you scroll. Cost is read from the run records.
+ ? help   esc stop run…   ↑↓ scroll log   G newest   q quit

@@ -1,0 +1,30 @@
+ deepsec-tui › process › Model › Thinking › Settings                              project web-store
+┏━ Settings for process ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Project web-store   Model northwind/nw-sage-3   Thinking high                                    ┃
+┃                                                                                                  ┃
+┃›● Files to investigate           ‹ Changed since a ref ›                                         ┃
+┃       Git ref                    origin/main                                                     ┃
+┃   Most files to investigate      all files  (default)                                            ┃
+┃ ● Batches in parallel            2                                                               ┃
+┃   Only paths starting with       all paths  (default)                                            ┃
+┃                                                                                                  ┃
+┃   ▸ Advanced   14 more settings, 0 changed                                                       ┃
+┃                                                                                                  ┃
+┃   [ Review and run ]                                                                             ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃ ──────────────────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Which files the AI reads. With a changed-files choice the command exits with code 1 when it fin… ┃
+┃ Flag --diff, --diff-staged, --diff-working, --files, --files-from    Default All files waiting   ┃
+┃ for investigation                                                                                ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ ! Model lumen/lumen-flash-2 is no longer in your Pi config; kept northwind/nw-sage-3.
+ ! 2 saved settings no longer exist and were skipped: Files per batch, Write PR comment to.
+ ? help   r review and run   ↑↓ move   enter edit   esc back   s presets   a advanced   d default

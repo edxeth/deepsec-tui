@@ -1,6 +1,6 @@
 # deepsec-tui
 
-deepsec-tui is a terminal wizard for [deepsec](https://github.com/vercel-labs/deepsec). It picks models and run settings from the config of the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent).
+deepsec-tui is a terminal app for [deepsec](https://github.com/vercel-labs/deepsec), a tool that audits code for security problems. You pick a deepsec command, a model and the run settings in a few screens. deepsec-tui shows you the exact command line, runs it, and lets you read the results. It takes its models from the config of the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent).
 
 ## Why I built this
 
@@ -8,35 +8,128 @@ I use deepsec to audit my repositories. deepsec uses the Pi agent as one of its 
 
 The flags are hard to remember, and they have real costs. One provider rejects more than two parallel sessions. One model stops with a timeout at the highest thinking level. A wrong setting wastes money or stops a run.
 
-So I built deepsec-tui. It shows the models I actually have, the settings that matter, and the deepsec default for each field. Then it runs the command for me.
+So I built deepsec-tui. It shows the models I actually have, the settings that matter, and the deepsec default for each field. It shows me the full command before anything runs. Then it runs the command, shows the progress, and lets me browse the findings.
 
 ## What it does
 
-dstune is a wizard with three steps. First, you pick a model. deepsec-tui groups the models by provider and filters them with your `enabledModels` patterns. Second, you pick a thinking level. deepsec-tui shows only the levels that the model supports. Third, you set the run settings, for example concurrency and batch size.
+deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`. The others are free.
 
-deepsec-tui shows the deepsec default for each field. It also shows only the fields that your command accepts. When you start the run, deepsec-tui prints the full deepsec command. Then it runs the command and shows the output.
+The app opens on the Home screen. This is a text rendering with sample data:
 
-## What it reads
+```
+ deepsec-tui › Home                                           project web-store
+┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ project web-store ━┓
+┃ Set up                                                                       ┃
+┃   init         Create a workspace, run the first audit         $ costs money ┃
+┃   setup        Continue an interrupted init                    $ costs money ┃
+┃   init-project Add another project to this workspace           free          ┃
+┃ Find                                                                         ┃
+┃   scan         Find candidate spots with pattern rules         free          ┃
+┃›  process      Investigate candidates with AI                  $ costs money ┃
+┃ Check                                                                        ┃
+┃   revalidate   Re-check findings for false positives           $ costs money ┃
+┃   triage       Sort findings into P0, P1 and P2                $ costs money ┃
+┃ Share                                                                        ┃
+┃   enrich       Add git history and owners, then push           free          ┃
+┃ Read results                                                                 ┃
+┃   findings     Browse findings in this project                               ┃
+┃   past runs    See past runs, resume unfinished ones                         ┃
+┃   report       Write a markdown and JSON report                free          ┃
+┃   export       Save findings as JSON or markdown files         free          ┃
+┃   status       Show file and finding counts                    free          ┃
+┃   metrics      Totals and cost across all projects             free          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ $ Uses AI and costs money on your provider account.
+ ? help   ↑↓ move   enter open   p project   q quit
+```
 
-deepsec-tui reads the Pi config files: `models.json`, `models-store.json`, and `settings.json`. It applies the same model-selection rules as Pi. deepsec-tui never writes to these files.
+From Home you go through these steps:
+
+1. **Project.** `p` picks another project in the current deepsec workspace. A workspace is the `.deepsec` folder where deepsec keeps its config and results.
+2. **Model.** Commands that use the Pi agent ask for a model. The list groups models by provider and follows your `enabledModels` patterns from the Pi settings.
+3. **Thinking level.** This sets how much the model reasons before it answers. You get deepsec's five levels (`minimal`, `low`, `medium`, `high`, `xhigh`) where the model supports them, plus "deepsec default", which sends no flag. There is no "off", because deepsec does not accept it.
+4. **Settings.** A form shows the fields the command accepts, each with its deepsec default. Rarely used fields sit in an advanced section (`a`). Presets (`s`) save and load named sets of settings.
+5. **Review.** You see the exact command line and what the run will do. Nothing runs before you confirm here. `c` copies the command line. The copied line uses bash/zsh `$'...'` quoting when an argument holds a control or invisible character (or a non-ASCII character in ASCII mode), so paste such a line into bash or zsh, not dash or an older `sh`; the review says so when it applies.
+6. **Run.** `init` and `setup` hand the whole terminal to deepsec's own dashboard, and you return to deepsec-tui when they end. The other commands run inside a live view with a log, batch progress, finding counts and cost so far.
+
+Two more screens read results: a findings browser with filters, and a list of past runs, where you can resume an unfinished `process` or `revalidate` run. Run times on Home, in the project picker and in past runs are in local time.
+
+`triage` always runs on a Claude model, so it has no Pi model step. You type the Claude model name in its settings form instead.
+
+The model list comes from the copy of Pi that deepsec ships with, not from the Pi you run yourself. So the list can differ from what your own Pi shows. When deepsec-tui cannot find that copy, it uses the first `pi` on your `PATH`.
+
+The model you pick does not always decide who bills the run. deepsec 2.3.16 prefers a copy of the model on the Vercel AI Gateway when its model list has one, and the gateway then bills the run, unless the provider override (`--ai-provider`) names the model's own provider. So in the interactive app, for `process` and `revalidate`, deepsec-tui sets that override to the model's provider. This automatic pin is interactive only. The settings form and the review mark it "set by deepsec-tui", it is part of the command line, and it is never saved in a preset. It is not set when you picked a Vercel AI Gateway model, set a base URL or a provider yourself, or when the workspace config may set the route: deepsec-tui sets the pin only when it can show that the config's exported object has no top-level `ai` key, and treats anything else, an unreadable config included, as a route. You can clear it under Advanced to let deepsec choose. The review always says who bills the run, or that deepsec decides it and why. `init` and `setup` choose their own route, so deepsec-tui does not set the override there. Script mode never sets it: the flags it prints hold `--ai-provider` only when you set it.
 
 ## Install
 
-You need Rust 1.85 or newer and an existing Pi config.
+You need:
+
+- Rust 1.88 or newer (the code uses let chains in edition 2024, and ratatui 0.30 needs 1.88 too);
+- deepsec 2.3.16 or newer in a folder on your `PATH`. deepsec-tui is written against 2.3.16 and does not check the version, so a newer deepsec may change flags;
+- a Pi config, for the commands that use a model.
+
+Then run:
 
     cargo install --path .
 
 ## Usage
 
-Run deepsec-tui without arguments to open the command menu. The menu lists the deepsec commands with a short description for each. Select a command, and the wizard for that command starts.
+### Interactive
 
-deepsec-tui has a second mode for scripts. In this mode, deepsec-tui prints flags instead of running deepsec. The `--for` option limits the fields to one command, and `--format` selects the output form.
+Run `deepsec-tui` with no options in your code folder, in one of its subfolders, or inside its `.deepsec` workspace. deepsec-tui looks in the current folder and then in each folder above it. In each folder it takes deepsec's config file (`deepsec.config.ts`, `.mjs`, `.js` or `.cjs`), else a `.deepsec` folder that holds a config file or a `data` folder. The nearest one wins, so from a subfolder such as `src/` it finds the repository's workspace. Every command except `init` needs a workspace. The screen must be at least 80 columns by 24 rows.
 
-Press `?` inside deepsec-tui to see the keys for the current step.
+deepsec-tui looks up `deepsec` once, at start, in the absolute folders of your `PATH`. It skips relative and empty entries such as `.`, because they point into whatever folder deepsec runs in. Every run starts that exact program, and the review shows its path.
+
+Useful options: `--agent-dir <path>` points to another Pi config folder, `--ascii` draws with plain ASCII characters, and `--no-color` draws without colour. `deepsec-tui --help` lists every option.
+
+### Script mode
+
+Script mode prints and never runs deepsec. `--list` prints the Pi models deepsec can use as text, and `--json` prints the same list as JSON. `--for <command>` walks you through the steps for one command, then prints your choice instead of running it. `--format` picks the output: `human` (the default), `slug`, `deepsec` or `json`. `--format slug`, `deepsec` and `json` print the exact ids; an id with a control character is refused (error on stderr, exit 2). `--format human` is cleaned for the terminal. The automatic `--ai-provider` pin is interactive only; `--for` output is unchanged by it.
+
+List the models you can use:
+
+    deepsec-tui --list
+
+Pick settings for `process`, then run deepsec yourself. The printed flags are shell-quoted, so pass them through `eval`:
+
+    flags=$(deepsec-tui --for process --format deepsec)
+    eval "deepsec process $flags"
+
+## Keys
+
+- `?` shows every key for the current screen. While you type in a field, press `esc` first, or `F1`.
+- `↑` `↓` (or `j` `k`) move, `enter` opens or chooses, `esc` goes back one screen.
+- `/` filters a list as you type.
+- `r` goes to the review screen. On a past run it prepares a resume.
+- `q` quits. It asks first while a run is going, or when you would lose changed settings.
+
+## What it reads and writes
+
+- **Pi config.** It reads `models.json`, `models-store.json` and `settings.json` from the Pi config folder. That folder is `--agent-dir`, else `$PI_CODING_AGENT_DIR`, else the older `$PI_AGENT_DIR`, else `~/.pi/agent`. It never writes these files. deepsec gets the same folder.
+- **deepsec workspace.** It reads projects, findings and past runs from the `.deepsec` workspace. Reading stays inside the data folder: each record is opened one folder at a time from the data folder without following links, only regular files are read (no FIFOs or devices), and a record over 64 MiB is skipped. The findings browser lists such a record as one that could not be read. It never writes in the workspace itself; only the deepsec commands you run change it.
+- **Run locks.** A resumed `process` or `revalidate` run takes a lock file in the `locks` folder next to the presets file while its deepsec runs.
+- **Presets.** It writes `presets.json` and a lock file, `.presets.lock`, in `$XDG_CONFIG_HOME/deepsec-tui/`, else `~/.config/deepsec-tui/`. The last used settings are saved in the background at each launch; when that fails (for example while another deepsec-tui holds the lock for more than a second), you get a warning and the run starts anyway. The file holds your last-used settings and named presets: the model, the thinking level and the values you set in the settings form. The presets file never holds the values of extra request headers (`--ai-header`), the run to resume (`--run-id`) or the project (`--project-id`); a base URL cannot carry a user name or password, and the API key setting is the name of an environment variable, not the key. The provider override that deepsec-tui sets itself is not saved either.
+- **Display.** It draws on stderr, so stdout belongs to deepsec. If you redirect stdout (`deepsec-tui > out.txt`), the file receives deepsec's output for every command: the live view shows the output and also copies it to the file unchanged, and `init` and `setup`, which get the terminal, write their dashboard there. When that copy fails or does not finish, the live view says so, and quitting with `q` exits with code 74 instead of 0. A reader that closes the pipe early stops the copy; deepsec's own exit code is kept then. Script mode prints its result on stdout. It drops colour when `NO_COLOR` is set and not empty, when `TERM` is `dumb`, or with `--no-color`. It uses ASCII when you pass `--ascii`, set `DEEPSEC_TUI_ASCII=1`, `TERM` is `linux` or `dumb`, or your locale is not UTF-8 or is Chinese, Japanese or Korean.
+
+## Safety
+
+- **Paid runs.** The review screen marks a paid run and starts with the focus on the "back" button, so a stray `enter` does not start it. You see the exact command line first.
+- **enrich.** When it finishes, `enrich` commits everything in the workspace data folder with git and pushes it to the remote. deepsec-tui refuses to run it unless the data folder is the top of its own git repository, so that no files outside it are committed. The review shows every address that `git push origin` really sends to, without user names or passwords, and the branch. You must type `push` before Run works. Without a git remote, or when the workspace `.env` files set a `GIT_` variable, enrich does not start. It also refuses git settings that would push more than the data branch or run programs: `push.followTags`, `remote.origin.mirror`, pushing submodules (`push.recurseSubmodules`, `submodule.recurse`), any executable git hook, and a setting git cannot read; the review names the git command that turns each one off. `remote.origin.push` and `remote.pushDefault` are shown, because git ignores them for the push deepsec makes. When you press Run, deepsec-tui reads all of this again and refuses the launch if anything changed since the review. What happens after the launch cannot be checked: deepsec pushes when enrich has finished, minutes later, and the repository, its git settings, its hooks or the `.env` files can change in that time.
+- **Resuming a run.** A second copy of deepsec-tui cannot resume the same run on this machine while the first one runs it; it says the run is already running. The lock covers copies of deepsec-tui run by the same user, not a resume started with deepsec itself.
+- **Stopping a run.** In the live view, `esc` or `ctrl+c` asks before it stops. deepsec then finishes the batches already running and stops; the finished batches are kept, and you can resume later from past runs. A second `ctrl+c` forces a stop: SIGTERM, then SIGKILL after 5 seconds. A forced stop can lose the batches in progress. deepsec runs in its own process group, and a stop reaches the whole group. `init` and `setup` run in their own process group as well, in the foreground of the terminal, so `ctrl+c` goes to deepsec; when deepsec-tui gets SIGTERM or SIGHUP during them, it stops the whole group, with SIGKILL after 5 seconds for what is left.
+
+## Known limits
+
+- **Model names with accented letters.** When an `enabledModels` pattern matches several models and the choice between them falls to accents or to letters outside Latin, deepsec-tui can pick another model than Pi in rare ties. It then prints a warning on stderr when it starts.
+- **Killed with SIGKILL.** When deepsec-tui itself is killed with SIGKILL, it cannot stop deepsec's process group. On Linux deepsec still gets SIGTERM, but helper processes that deepsec started can stay.
+- **macOS.** Nothing was tested on macOS.
+- **Windows.** Not supported.
 
 ## Compatibility
 
-deepsec-tui runs on Linux and macOS. The terminal handling uses crossterm and ratatui, with no platform-specific code.
+- **Linux:** tested.
+- **macOS:** not tested. The code uses only POSIX calls, so it may work. Without `/proc`, a run recorded as running counts as still going while its process id exists.
+- **Windows:** not supported.
 
 ## License
 

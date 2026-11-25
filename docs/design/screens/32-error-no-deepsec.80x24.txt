@@ -1,0 +1,24 @@
+ deepsec-tui › Start
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   ✗ deepsec is not installed                                                 │
+│                                                                              │
+│   The command deepsec is not on your PATH, so nothing can run. Nothing was   │
+│   started.                                                                   │
+│                                                                              │
+│   How to fix it                                                              │
+│   · Install it: npm install -g deepsec                                       │
+│   · Then press r to check again, or restart deepsec-tui.                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+ ? help   r check again   q quit

@@ -1,0 +1,30 @@
+ deepsec-tui › process › Model                                                    project web-store
+┏━ Models from your Pi config ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 10 models ━┓
+┃ northwind                                                                                        ┃
+┃›  nw-sage-3                                                                          thinking    ┃
+┃   nw-sage-3-mini                                                                     thinking    ┃
+┃   nw-sage-3-long-context-preview-2026-09-14                                          thinking    ┃
+┃ lumen                                                                                            ┃
+┃   lumen-pro-2                                                                        thinking    ┃
+┃   lumen-flash-2                                                                      thinking    ┃
+┃   lumen-flash-2-lite                                                                 no thinking ┃
+┃ orbitai                                                                                          ┃
+┃   orbit-large-1                                                                      thinking    ┃
+┃   orbit-coder-34b                                                                    no thinking ┃
+┃ homelab   added by you in models.json                                                            ┃
+┃   mesa-local-q4                                                                      no thinking ┃
+┃   mesa-local-70b                                                                     thinking    ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ northwind/nw-sage-3
+ ? help   ↑↓ move   enter choose   / filter   esc back   q quit

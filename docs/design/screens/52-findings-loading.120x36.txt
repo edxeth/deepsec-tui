@@ -1,0 +1,36 @@
+ deepsec-tui › Findings                                                      ~/code/shop/.deepsec  ·  project web-store
+┏━ Findings in web-store ━━━━━━━━━━ Reading 1,840 of 4,212 records… ━┓┌─ Finding ──────────────────────────────────────┐
+┃ 4 of 12 shown · still reading   Severity: any   Check result: open ┃│ Order search builds SQL from request           │
+┃ (4 resolved hidden)                                                ┃│ parameters                                     │
+┃   Sev    Check           Title and file                            ┃│                                                │
+┃›  ◆ CRIT ✗ true positive Order search builds SQL from request par… ┃│ Severity   ◆ Critical                          │
+┃                          src/api/checkout/handler.ts               ┃│ Check      ✗ true positive                     │
+┃   ▲ HIGH ✗ true positive Refresh tokens never expire after passwo… ┃│            The parameter reaches db.raw()      │
+┃                          src/auth/session/refresh-token.ts         ┃│            unchanged; no middleware escapes    │
+┃   ▲ HIGH · not checked   Avatar upload accepts SVG with scripts    ┃│            it.                                 │
+┃                          src/api/uploads/avatar.ts                 ┃│ File       src/api/checkout/handler.ts  lines  │
+┃   ■ MED  ? uncertain     Proxy forwards the Host header from the … ┃│            41–58                               │
+┃                          src/lib/http/proxy-forward.ts             ┃│ Type       sql-injection, confidence high      │
+┃                                                                    ┃│ Owners     team-payments · Priya Nair (last    │
+┃                                                                    ┃│            committer)                          │
+┃                                                                    ┃│ Found in   run 20261124131502-a1b2c3d4e5f60718 │
+┃                                                                    ┃│ Checked in run 20261124160233-9f8e7d6c5b4a3921 │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│ What is wrong                                  │
+┃                                                                    ┃│ The q and sort parameters of GET               │
+┃                                                                    ┃│ /api/orders/search are joined into a raw SQL   │
+┃                                                                    ┃│ string. An attacker can read or change any     │
+┃                                                                    ┃│ table the service account can reach.           │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│ How to fix it                                  │
+┃                                                                    ┃│ Use the query builder with bound parameters,   │
+┃                                                                    ┃│ and allow-list the sort column.                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┃                                                                    ┃│                                                │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────────────┘
+ Reading 1,840 of 4,212 records… esc cancels.
+ ? help   ↑↓ move   enter open   f filters   esc back   / filter   e files in error   x remove   tab other pane

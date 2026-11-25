@@ -1,0 +1,30 @@
+ deepsec-tui › init › Review                                                      project web-store
+┏━ Review: init ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Command line                                                                                     ┃
+┃ deepsec init --agent pi --model northwind/nw-sage-3 --thinking-level high                        ┃
+┃                                                                                                  ┃
+┃ $ This run uses AI and costs money on your northwind account.                                    ┃
+┃   deepsec has no spending cap for init. It takes over the screen until it ends; ctrl+c inside it ┃
+┃   stops the run, and setup continues it.                                                         ┃
+┃ ── Details ───────────────────────────────────────────────────────────────────────────────────── ┃
+┃ Command     init — Create a workspace, run the first audit                                       ┃
+┃ Project     web-store  (~/code/shop)                                                             ┃
+┃ Model       northwind/nw-sage-3                                                                  ┃
+┃ Thinking    high                                                                                 ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃                                                                                                  ┃
+┃ [ Back ]   [ Hand over to deepsec init ]                                                         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ enter goes back. Nothing has run.
+ ? help   ←→ buttons   enter press   esc back   c copy   ↑↓ scroll   q quit
