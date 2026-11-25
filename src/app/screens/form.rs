@@ -595,7 +595,8 @@ impl FormScreen {
     }
 
     fn open_group_options(&mut self, g: &'static Group) {
-        let options = std::iter::once(&g.default)
+        let default = g.default_for(&self.draft.values);
+        let options = std::iter::once(&default)
             .chain(g.options)
             .enumerate()
             .map(|(k, o)| (Some(k.to_string()), o.label.to_string()))
@@ -766,8 +767,9 @@ impl FormScreen {
                     if !self.wide {
                         // Below 120 columns: one choice row with the short
                         // label.
+                        let default = g.default_for(&self.draft.values);
                         let o = if chosen == 0 {
-                            &g.default
+                            &default
                         } else {
                             &g.options[chosen - 1]
                         };
@@ -799,11 +801,8 @@ impl FormScreen {
                 }
                 Row::Radio(g, k) => {
                     let on = self.chosen(g) == k;
-                    let o = if k == 0 {
-                        &g.default
-                    } else {
-                        &g.options[k - 1]
-                    };
+                    let default = g.default_for(&self.draft.values);
+                    let o = if k == 0 { &default } else { &g.options[k - 1] };
                     let radio = if on { t.g.radio_on } else { t.g.radio_off };
                     let text = format!("  {radio} {}", o.label);
                     let style = if on && k > 0 { t.strong() } else { t.text() };
@@ -956,7 +955,10 @@ impl FormScreen {
                     .filter_map(|o| option_flag(o, self.field(o.field)))
                     .collect();
                 rows.push(("Flags".into(), flags.join(", ")));
-                rows.push(("Default".into(), g.default.label.to_string()));
+                rows.push((
+                    "Default".into(),
+                    g.default_for(&self.draft.values).label.to_string(),
+                ));
                 g.label
             }
             Row::Field(f) | Row::Sub(f) => {
@@ -1469,7 +1471,9 @@ impl Screen for FormScreen {
     }
 
     fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
-        self.setting_help(ctx).into_iter().collect()
+        let mut out: Vec<_> = self.setting_help(ctx).into_iter().collect();
+        out.extend(super::review::glossary_help(self.draft.command));
+        out
     }
 }
 
@@ -1573,7 +1577,7 @@ impl FormScreen {
                 self.draft.sync_provider_pin(self.config_route);
                 match self.draft.values.get(AI_PROVIDER) {
                     Some(p) => Action::ok(format!(
-                        "Every setting is back to its default: the deepsec default, and Provider for the overrides {} ({PINNED}).",
+                        "Every setting is back to its default: the deepsec default, and Provider for the key and URL {} ({PINNED}).",
                         shown(p, &ctx.theme)
                     )),
                     None => Action::ok("Every setting is back to the deepsec default."),

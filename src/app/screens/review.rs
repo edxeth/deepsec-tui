@@ -233,7 +233,7 @@ pub fn pi_route(provider: &str, values: &deepsec::Values, facts: &RouteFacts) ->
         && !set("ai-base-url")
     {
         return Route::Unknown(format!(
-            "The workspace config {file} decides the route: it sets an AI route (ai), or deepsec-tui cannot show that it does not, and deepsec applies that route to this run."
+            "The workspace config {file} has an ai setting, or may have one that deepsec-tui cannot read, and deepsec sends this run where that setting says, so deepsec-tui cannot tell who bills it. Look at the ai setting in {file} to see which account pays."
         ));
     }
     if provider == GATEWAY || override_provider.as_deref() == Some(provider) {
@@ -378,7 +378,7 @@ pub fn payer(draft: &Draft, route: Option<&Route>, ascii: bool) -> Payer {
     }
 }
 
-/// When Provider for the overrides names a provider other than
+/// When Provider for the key and URL names a provider other than
 /// the model's (typed or from a preset), the line that says which provider
 /// receives the run: deepsec registers the overrides (base URL, key,
 /// headers) for that provider only (configureProviderOverrides, cli.mjs
@@ -398,7 +398,7 @@ pub fn other_provider_line(draft: &Draft, route: Option<&Route>, ascii: bool) ->
         Route::Unknown(_) => return None,
     };
     Some(format!(
-        "Provider for the overrides (--ai-provider) is {o}, not {p}: the run goes to {to}, not to {o}, and the override settings apply to {o} only."
+        "Provider for the key and URL (--ai-provider) is {o}, not {p}: the run goes to {to}, not to {o}, and the base URL, key and header settings apply to {o} only."
     ))
 }
 
@@ -1218,6 +1218,10 @@ impl Screen for ReviewScreen {
         "Review".into()
     }
 
+    fn help_extra(&self, _ctx: &Ctx) -> Vec<crate::ui::help::Section> {
+        glossary_help(self.draft.command).into_iter().collect()
+    }
+
     /// Back from a run started here: a comment it wrote under the
     /// generated name gets a fresh name for the next run (fresh_comment).
     fn on_resume(&mut self, ctx: &Ctx) -> Action {
@@ -1701,6 +1705,19 @@ impl ReviewScreen {
     }
 }
 
+/// The glossary words the settings and the Review of a command can show
+/// (DESIGN.md §6 Glossary): a check's files left out and the pass of
+/// process, the coverage step of init and setup.
+pub(crate) fn glossary_help(cmd: crate::deepsec::CommandId) -> Option<crate::ui::help::Section> {
+    use crate::deepsec::CommandId;
+    use crate::glossary::{COVERAGE, LEFT_OUT, PASS};
+    match cmd {
+        CommandId::Process => Some(crate::glossary::section(&[&LEFT_OUT, &PASS])),
+        CommandId::Init | CommandId::Setup => Some(crate::glossary::section(&[&COVERAGE])),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2070,7 +2087,7 @@ mod tests {
         );
     }
 
-    // A Provider for the overrides other than the model's own
+    // A Provider for the key and URL other than the model's own
     // (typed or from a preset) is stated plainly: the run goes to the
     // model's provider, or to Vercel AI Gateway's copy, not to that provider.
     #[test]
@@ -2321,7 +2338,7 @@ mod tests {
             assert_eq!(d.values.get("ai-provider"), None, "{config}");
             let all = review(ctx, d).replace('\n', " ");
             assert!(all.contains("decided by deepsec"), "{all}");
-            assert!(all.contains("decides the route"), "{all}");
+            assert!(all.contains("ai setting"), "{all}");
             assert!(all.contains("deepsec.config.ts"), "{all}");
         }
     }

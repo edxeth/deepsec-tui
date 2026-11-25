@@ -387,6 +387,41 @@ fn cancel_for(req: &Request, root: &Path, grant: &crate::trust::TrustEntry) -> g
 /// [crate::gitfacts::TRACKED_CAP] files.
 type Tracked = Option<Arc<Vec<PathBuf>>>;
 
+/// The git of a PATH and an environment, located and its version asked
+/// once per session (final check item 2): a git new enough is kept, and so
+/// is the answer that it is too old, so an older git is asked for its
+/// version once and runs no other command. Not kept: git not found (no
+/// command ran) and a version that could not be read (asked again at the
+/// next reading).
+fn located(
+    path_env: Option<&std::ffi::OsStr>,
+    env: Option<&Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+) -> Result<gitfacts::Reader, String> {
+    type Key = (
+        Option<std::ffi::OsString>,
+        Option<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+    );
+    static SEEN: std::sync::Mutex<BTreeMap<Key, Result<gitfacts::Reader, String>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let key = (path_env.map(std::ffi::OsStr::to_os_string), env.cloned());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = seen.get(&key) {
+        return r.clone();
+    }
+    let opts = gitfacts::Options::default();
+    let found = match env {
+        Some(env) => gitfacts::Reader::with_env(path_env, env.clone(), opts),
+        None => gitfacts::Reader::new(path_env, opts),
+    };
+    let kept = match found {
+        Ok(r) => Ok(r),
+        Err(e @ gitfacts::LocateError::TooOld { .. }) => Err(e.to_string()),
+        Err(e) => return Err(e.to_string()),
+    };
+    seen.insert(key, kept.clone());
+    kept
+}
+
 /// Reads git and checks the files of every set against the records; also
 /// the tracked files ([Tracked]).
 /// Err: the reading was stopped by its cancel signal ([cancel_for]).
@@ -397,11 +432,7 @@ fn read_git(
     root: &Path,
     versions: Option<&BTreeMap<String, Result<workspace::RecordVersion, String>>>,
 ) -> Result<(Fact<GitSummary>, FileSets, Tracked), Stopped> {
-    let opts = gitfacts::Options::default();
-    let reader = match &req.git_env {
-        Some(env) => gitfacts::Reader::with_env(req.path_env.as_deref(), env.clone(), opts),
-        None => gitfacts::Reader::new(req.path_env.as_deref(), opts),
-    };
+    let reader = located(req.path_env.as_deref(), req.git_env.as_ref());
     use crate::deepsec::FileSet as Set;
     const ALL: [Set; 4] = [Set::Uncommitted, Set::Staged, Set::Unpushed, Set::Branch];
     let none_listed = |why: String| {
@@ -411,7 +442,7 @@ fn read_git(
     };
     let reader = match reader {
         Ok(r) => r,
-        Err(e) => return none_listed(e.to_string()),
+        Err(e) => return none_listed(e),
     };
     // The grant as saved, looked up now: the reader compares what git
     // reports with it, not with a fresh look at the folder.

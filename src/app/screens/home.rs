@@ -110,7 +110,7 @@ const ROWS: &[Row] = &[
         entry: Entry::Command(CommandId::Setup),
         label: "setup",
         desc: "Continue an interrupted init",
-        summary: "Resumes a stopped init at its first unfinished step, in deepsec's own screen.",
+        summary: "Picks up an init that stopped and goes on from the step where it stopped, in deepsec's own screen.",
     },
     Row {
         group: "Set up",
@@ -868,6 +868,7 @@ impl Screen for HomeScreen {
     fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
         let mut out = vec![self.selected_help()];
         out.extend(self.workspace_help(ctx));
+        out.push(crate::glossary::section(crate::glossary::ADVICE));
         out
     }
 }

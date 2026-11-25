@@ -7,6 +7,7 @@ pub mod cli;
 pub mod config;
 pub mod deepsec;
 pub mod gitfacts;
+pub mod glossary;
 pub mod presets;
 pub mod privfile;
 pub mod run;

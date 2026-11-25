@@ -888,67 +888,71 @@ fn a_refused_free_run_puts_the_focus_back_on_the_safe_button() {
     next_enter_starts_nothing(&mut app, &fx);
 }
 
-/// Enter held down as a terminal sends it without the kitty protocol: a
-/// press, then after a repeat delay of 500 ms one press every 30 ms, with
-/// the event loop's work between them (App::tick_held every 10 ms, the
-/// background results). Panics when an event would start or print
+/// The terminal's events at their own times (tests inject the time, they
+/// do not sleep): each event at t0 + ms, with the background results
+/// delivered after each one. Panics when an event would start or print
 /// anything.
-fn hold_enter(app: &mut App, repeats: u64) {
-    use std::time::{Duration, Instant};
-    let t0 = Instant::now();
-    let ms = |m: u64| t0 + Duration::from_millis(m);
-    let enter = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::Enter,
-        crossterm::event::KeyModifiers::NONE,
-    ));
-    let ok = |o: Outcome, what: &str| {
-        assert!(matches!(o, Outcome::Continue), "{what}: {o:?}");
-    };
-    let mut times = vec![0];
-    times.extend((0..repeats).map(|i| 500 + i * 30));
-    let end = times.last().unwrap() + 1000;
-    times.push(end);
-    let mut clock = 0;
-    for (i, at) in times.iter().enumerate() {
-        while clock + 10 <= *at {
-            clock += 10;
-            ok(app.tick_held(ms(clock)), "a waiting enter");
-            ok(app.wait_jobs(), "a background result");
-        }
-        clock = *at;
-        if *at != end {
-            ok(
-                app.handle_event_at(enter.clone(), ms(*at)),
-                &format!("enter {i}"),
-            );
-            ok(app.wait_jobs(), "a background result");
-        }
+fn events_at(app: &mut App, t0: std::time::Instant, events: &[(u64, crossterm::event::Event)]) {
+    for (i, (at, ev)) in events.iter().enumerate() {
+        let o = app.handle_event_at(ev.clone(), t0 + std::time::Duration::from_millis(*at));
+        assert!(matches!(o, Outcome::Continue), "event {i}: {o:?}");
+        let o = app.wait_jobs();
+        assert!(matches!(o, Outcome::Continue), "a background result: {o:?}");
     }
 }
 
-/// After a held enter: nothing started, git hints as they were, and at
-/// most the one screen the first press opens.
-fn held_did_one_step(app: &mut App, fx: &Fx, depth: usize, trusted: bool, what: &str) {
+fn enter_event() -> crossterm::event::Event {
+    crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ))
+}
+
+/// A moment after the view on screen now has been there for longer than
+/// the pause, so that the next enter acts.
+fn settled(app: &mut App) -> std::time::Instant {
+    app.wait_jobs();
+    std::time::Instant::now() + super::enter_pause::PAUSE + std::time::Duration::from_millis(100)
+}
+
+/// Enter held down as a terminal sends it without the kitty protocol: a
+/// press, then after the repeat delay `delay` ms one press every 30 ms.
+/// Returns the screens after the first press acted.
+fn hold_enter(app: &mut App, delay: u64, repeats: u64) -> Vec<String> {
+    let t0 = settled(app);
+    events_at(app, t0, &[(0, enter_event())]);
+    let first = app.titles();
+    let stream: Vec<_> = (0..repeats)
+        .map(|i| (delay + i * 30, enter_event()))
+        .collect();
+    events_at(app, t0, &stream);
+    first
+}
+
+/// After a held enter: nothing started, git hints as they were, and the
+/// screens are the ones the first press led to (a held enter stops at the
+/// first view it opens).
+fn held_did_one_step(app: &mut App, fx: &Fx, first: &[String], trusted: bool, what: &str) {
     assert!(
         !fx.root.join("bin/log").exists(),
         "{what}: deepsec was started: {:?}",
         app.titles()
     );
-    assert!(
-        app.depth() <= depth + 1,
-        "{what}: walked on to {:?}",
-        app.titles()
-    );
+    assert_eq!(app.titles(), first, "{what}: walked on");
     let now = crate::trust::TrustStore::new(&fx.root.join("config"))
         .is_trusted(&fx.repo)
         .unwrap();
     assert_eq!(now, trusted, "{what}: git hints changed");
 }
 
-// Final gate item 3: from Home, from each recipe on the recipes screen,
-// from the hints list and from the trust dialog, enter held down (200
-// repeats) starts no command, paid or not, never turns git hints on, and
-// stops at the first screen it opens.
+/// Realistic first-repeat delays (ms).
+const DELAYS: [u64; 3] = [250, 400, 500];
+
+// Final gate item 3, with the rule of DESIGN.md §5 "Enter after a new
+// view": from Home, from each recipe on the recipes screen, from the hints
+// list and from the trust dialog, enter held down (first repeat after 250
+// to 500 ms, then one every 30 ms) starts no command, paid or not, never
+// turns git hints on, and stops at the first screen it opens.
 #[test]
 fn held_enter_starts_nothing_anywhere() {
     let Some((fx, ctx)) = fixture_or_skip("held_enter_starts_nothing_anywhere") else {
@@ -956,8 +960,13 @@ fn held_enter_starts_nothing_anywhere() {
     };
     change(&fx);
     let mut app = home(ctx);
-    hold_enter(&mut app, 200);
-    held_did_one_step(&mut app, &fx, 1, true, "Home");
+    for delay in DELAYS {
+        let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+        app = home(ctx);
+        let first = hold_enter(&mut app, delay, 100);
+        assert_eq!(first.len(), 2, "the first press acts: {first:?}");
+        held_did_one_step(&mut app, &fx, &first, true, &format!("Home {delay}"));
+    }
 
     let listed = crate::deepsec::recipes()
         .iter()
@@ -965,40 +974,95 @@ fn held_enter_starts_nothing_anywhere() {
         .count();
     assert!(listed > 3);
     for i in 0..listed {
-        let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
-        app = home(ctx);
-        app.push(Box::new(super::screens::recipes::RecipesScreen::new(
-            &app.ctx,
-        )));
-        app.wait_jobs();
-        key(&mut app, crossterm::event::KeyCode::Char('g'));
-        for _ in 0..i {
-            key(&mut app, crossterm::event::KeyCode::Down);
+        for delay in DELAYS {
+            let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+            app = home(ctx);
+            app.push(Box::new(super::screens::recipes::RecipesScreen::new(
+                &app.ctx,
+            )));
+            app.wait_jobs();
+            key(&mut app, crossterm::event::KeyCode::Char('g'));
+            for _ in 0..i {
+                key(&mut app, crossterm::event::KeyCode::Down);
+            }
+            let first = hold_enter(&mut app, delay, 100);
+            held_did_one_step(&mut app, &fx, &first, true, &format!("recipe {i} {delay}"));
         }
-        let depth = app.depth();
-        hold_enter(&mut app, 200);
-        held_did_one_step(&mut app, &fx, depth, true, &format!("recipe {i}"));
     }
 
-    let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
-    app = home(ctx);
-    press(&mut app, 'm');
-    app.wait_jobs();
-    assert_eq!(app.titles().last().unwrap(), "Hints");
-    hold_enter(&mut app, 200);
-    held_did_one_step(&mut app, &fx, 2, true, "hints list");
+    for delay in DELAYS {
+        let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+        app = home(ctx);
+        press(&mut app, 'm');
+        app.wait_jobs();
+        assert_eq!(app.titles().last().unwrap(), "Hints");
+        let first = hold_enter(&mut app, delay, 100);
+        held_did_one_step(&mut app, &fx, &first, true, &format!("hints list {delay}"));
+    }
 
     super::guidance::set_trust(&fx.root.join("config"), &fx.repo, false).unwrap();
-    let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
-    app = home(ctx);
-    press(&mut app, 't');
-    app.wait_jobs();
-    let depth = app.depth();
-    assert_eq!(depth, 2, "{:?}", app.titles());
-    hold_enter(&mut app, 200);
-    // The dialog closes, and the held key stops on the screen under it.
+    for delay in DELAYS {
+        let ctx = std::mem::replace(&mut app.ctx, crate::app::ctx::Ctx::for_tests());
+        app = home(ctx);
+        press(&mut app, 't');
+        app.wait_jobs();
+        assert_eq!(app.depth(), 2, "{:?}", app.titles());
+        let first = hold_enter(&mut app, delay, 100);
+        // The dialog closes, and the held key stops on the screen under it.
+        assert_eq!(first.len(), 1, "{first:?}");
+        held_did_one_step(
+            &mut app,
+            &fx,
+            &first,
+            false,
+            &format!("trust dialog {delay}"),
+        );
+    }
+}
+
+// DESIGN.md §5 "Enter after a new view": two deliberate presses 100 ms
+// apart on the same view both act (the Advanced row of a settings form
+// opens, then closes: neither opens a view).
+#[test]
+fn two_quick_enters_on_one_view_both_act() {
+    let (_fx, ctx) = fixture();
+    let mut app = home(ctx);
+    let form = super::screens::form::FormScreen::new(Draft::new(CommandId::Process), &app.ctx);
+    app.push(Box::new(form));
+    key(&mut app, crossterm::event::KeyCode::End);
+    key(&mut app, crossterm::event::KeyCode::Up);
+    let closed = render(&mut app, 120, 36);
+    let t0 = settled(&mut app);
+    events_at(&mut app, t0, &[(0, enter_event())]);
+    let open = render(&mut app, 120, 36);
+    assert_ne!(open, closed, "the first enter opened the advanced settings");
+    events_at(&mut app, t0, &[(100, enter_event())]);
+    assert_eq!(
+        render(&mut app, 120, 36),
+        closed,
+        "the second enter closed them"
+    );
+}
+
+// DESIGN.md §5 "Enter after a new view": a single enter acts during the
+// call that hands it over (no later tick), and right after a new view
+// only enter waits: other keys act at once.
+#[test]
+fn a_single_enter_is_never_delayed() {
+    let (_fx, ctx) = fixture();
+    let mut app = home(ctx);
+    let t0 = settled(&mut app);
+    events_at(&mut app, t0, &[(0, enter_event())]);
+    assert_eq!(app.depth(), 2, "{:?}", app.titles());
+    // The new view: enter is ignored, esc acts at once.
+    events_at(&mut app, t0, &[(50, enter_event())]);
+    assert_eq!(app.depth(), 2, "{:?}", app.titles());
+    let esc = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    events_at(&mut app, t0, &[(100, esc)]);
     assert_eq!(app.depth(), 1, "{:?}", app.titles());
-    held_did_one_step(&mut app, &fx, depth, false, "trust dialog");
 }
 
 // D3 (final gate): a refusal longer than the 3 rows of the context line at
@@ -1042,4 +1106,36 @@ fn a_long_refusal_pages_at_80_columns() {
     );
     std::fs::remove_file(out.join("README.txt")).unwrap();
     next_enter_starts_nothing(&mut app, &fx);
+}
+
+// DESIGN.md §6 Glossary: the hints list explains the word its selected row
+// shows on the context line, and its help lists the words of the advice in
+// the glossary's sentences.
+#[test]
+fn the_hints_list_explains_its_words() {
+    let Some((fx, ctx)) = fixture_or_skip("the_hints_list_explains_its_words") else {
+        return;
+    };
+    change(&fx);
+    let mut app = home(ctx);
+    press(&mut app, 'm');
+    app.wait_jobs();
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        let line = context_line(&mut app);
+        if let Some(term) =
+            crate::glossary::first_in(&line.replace(&crate::glossary::REVIEWED.line(), ""))
+        {
+            seen.push(term.words);
+            assert!(line.contains(&term.line()), "{line}");
+        }
+        key(&mut app, crossterm::event::KeyCode::Down);
+    }
+    assert!(!seen.is_empty(), "no row showed a glossary word");
+    press(&mut app, '?');
+    let help = render(&mut app, 100, 200).join(" ").replace('┃', " ");
+    let help: String = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in crate::glossary::ADVICE {
+        assert!(help.contains(&term.line()), "{} not in help", term.words);
+    }
 }

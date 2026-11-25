@@ -1935,7 +1935,7 @@ mod tests {
             );
             // It is a change of the user's: its row carries the changed marker.
             assert!(
-                text.contains("● Provider for the overrides"),
+                text.contains("● Provider for the key and URL"),
                 "{provider}: {text}"
             );
         }

@@ -692,13 +692,22 @@ fn the_hints_list_and_the_recipes_screen_read_the_facts_again() {
     let (_tmp, ws, mut app) = refresh_app("error");
     app.push(Box::new(RecipesScreen::new(&app.ctx)));
     app.wait_jobs();
-    let s = screen_text(&mut app, 120, 30);
-    assert!(s.contains("1 file"), "{s}");
+    // The row of that recipe (the cursor, and so the context line, starts
+    // on the recipe that fits the facts).
+    let failed_row = |app: &mut App| {
+        let s = screen_text(app, 120, 30);
+        s.lines()
+            .find(|l| l.contains("Investigate files that failed"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let row = failed_row(&mut app);
+    assert!(row.contains("1 file"), "{row}");
     write_record(&ws, "analyzed");
     app.handle_event(crossterm::event::Event::FocusGained);
     app.wait_jobs();
-    let s = screen_text(&mut app, 120, 30);
-    assert!(!s.contains("1 file"), "recipes screen: {s}");
+    let row = failed_row(&mut app);
+    assert!(!row.contains("1 file"), "recipes screen: {row}");
 }
 
 // Home asks the one root function for the folder of its

@@ -297,9 +297,15 @@ const IDLE: &str = "#!/bin/sh\nexit 0\n";
 /// runs for 30 s unless a signal ends it.
 const SLOW: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\ntrap 'echo TERM >> \"$DEEPSEC_LOG\"; exit 143' TERM\ntrap 'echo HUP >> \"$DEEPSEC_LOG\"; exit 129' HUP\necho CHILD-STARTED\ni=0\nwhile [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\nexit 0\n";
 
+/// Keys as a person types them. Enter waits until the view the key before
+/// it opened has been there longer than the pause after a new view (600
+/// ms, DESIGN.md §5 "Enter after a new view"); every other key 250 ms.
 fn send(pty: &Pty, keys: &[&str]) {
     let mut m = pty.master();
     for k in keys {
+        if *k == "\r" {
+            std::thread::sleep(Duration::from_millis(700));
+        }
         m.write_all(k.as_bytes()).unwrap();
         std::thread::sleep(Duration::from_millis(250));
     }

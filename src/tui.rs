@@ -504,13 +504,7 @@ fn event_loop(mut app: App) -> io::Result<Exit> {
         }
         // Wait here rather than in crossterm (see Input::alive); crossterm
         // then only takes what is already there, resize events included.
-        // A waiting enter (App::tick_held) shortens the wait.
-        let wait = app
-            .held_wait(Instant::now())
-            .map_or(Duration::from_millis(50), |d| {
-                d.min(Duration::from_millis(50))
-            });
-        if !input.alive(wait)? {
+        if !input.alive(Duration::from_millis(50))? {
             continue;
         }
         // A terminal that went away between the check and crossterm's read
@@ -529,10 +523,7 @@ fn event_loop(mut app: App) -> io::Result<Exit> {
         };
         let mut outcome = match event {
             Some(ev) => app.handle_event(ev),
-            None => match app.tick_held(Instant::now()) {
-                Outcome::Continue => app.poll_jobs(),
-                other => other,
-            },
+            None => app.poll_jobs(),
         };
         if matches!(outcome, Outcome::Continue) && last_tick.elapsed() >= Duration::from_millis(250)
         {

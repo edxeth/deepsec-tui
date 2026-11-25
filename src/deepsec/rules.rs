@@ -104,6 +104,21 @@ impl Group {
     pub fn chosen<'a>(&'a self, values: &'a Values) -> impl Iterator<Item = &'a GroupOption> {
         self.options.iter().filter(|o| o.chosen(values))
     }
+
+    /// The default option as these values make it read: process's files
+    /// without a choice are the waiting files, but with Redo finished files
+    /// (`--reinvestigate`, a pass) every file is read again (final check
+    /// item 3: a pass never reads "All waiting files").
+    pub fn default_for(&self, values: &Values) -> GroupOption {
+        if self.id == "group:files" && values.contains_key("reinvestigate") {
+            return GroupOption {
+                label: "All files again (Redo finished files is on)",
+                short: "All files again",
+                ..self.default
+            };
+        }
+        self.default
+    }
 }
 
 /// What is known about the model step while checking rules. `None` means

@@ -16,6 +16,8 @@ pub struct DiskFacts {
     pub failed: Result<SetList, String>,
     /// The pass a new-pass recipe runs ([workspace::Passes::next]).
     pub pass: Result<Pass, String>,
+    /// Files that wait for their first AI review (status pending).
+    pub waiting: Result<usize, String>,
     /// The newest stopped run, when it is a check of chosen files: its
     /// source label (`None` inside when deepsec recorded none). The outer
     /// `None`: no such run.
@@ -44,6 +46,7 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
             .as_ref()
             .map(|s| s.passes.next())
             .map_err(Clone::clone),
+        waiting: summary.as_ref().map(|s| s.pending).map_err(Clone::clone),
         stopped_check: stopped_check(ws, project, summary.as_ref().ok()),
         stopped_pass: stopped_pass(ws, project, summary.as_ref().ok()),
         stopped_model: stopped_model(ws, project, summary.as_ref().ok()),

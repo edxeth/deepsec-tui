@@ -5,9 +5,9 @@
 pub mod config_route;
 pub mod ctx;
 pub mod draft;
+pub mod enter_pause;
 pub mod git_scope;
 pub mod guidance;
-pub mod held;
 pub mod input;
 pub mod keys;
 pub mod launch;
@@ -87,8 +87,8 @@ pub struct App {
     /// The run lock of a hand-over, held until after_handoff (the child
     /// has exited).
     handoff_hold: Option<launch::RunLock>,
-    /// A held enter acts once (held::HeldEnter).
-    held: held::HeldEnter,
+    /// Enter waits for a new view (enter_pause::EnterPause).
+    pause: enter_pause::EnterPause,
 }
 
 impl App {
@@ -108,9 +108,10 @@ impl App {
             projects_known: false,
             holds: Vec::new(),
             handoff_hold: None,
-            held: held::HeldEnter::default(),
+            pause: enter_pause::EnterPause::default(),
         };
         app.push(root);
+        app.see_view(std::time::Instant::now());
         app
     }
 
@@ -152,35 +153,35 @@ impl App {
         }
     }
 
-    /// An event from the terminal, now. An enter waits a moment
-    /// (held::GAP), so that a held enter acts once: see [App::tick_held].
+    /// An event from the terminal, now. An enter right after a new view
+    /// is ignored (enter_pause, DESIGN.md §5).
     pub fn handle_event(&mut self, ev: Event) -> Outcome {
         self.handle_event_at(ev, std::time::Instant::now())
     }
 
     /// [App::handle_event] for an event that came at `now`.
     pub fn handle_event_at(&mut self, ev: Event, now: std::time::Instant) -> Outcome {
-        for ev in self.held.push(ev, now) {
-            match self.dispatch(ev) {
-                Outcome::Continue => {}
-                other => return other,
-            }
+        // A view that background work put up counts from now at the latest.
+        self.see_view(now);
+        let ignored = matches!(&ev, Event::Key(k) if k.code == KeyCode::Enter
+            && k.kind != KeyEventKind::Release
+            && !self.pause.enter_acts(now));
+        if ignored {
+            return Outcome::Continue;
         }
-        Outcome::Continue
+        let o = self.dispatch(ev);
+        self.see_view(now);
+        o
     }
 
-    /// The event loop calls this when no event came: a waiting enter whose
-    /// time is up acts now.
-    pub fn tick_held(&mut self, now: std::time::Instant) -> Outcome {
-        match self.held.due(now) {
-            Some(ev) => self.dispatch(ev),
-            None => Outcome::Continue,
-        }
-    }
-
-    /// How long the event loop may wait before [App::tick_held] is due.
-    pub fn held_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        self.held.wait(now)
+    /// What the user looks at now: the screen on top and whether a dialog,
+    /// an option list or a panel is open on it (Screen::dialog_open).
+    fn see_view(&mut self, now: std::time::Instant) {
+        let view = (
+            self.top_id(),
+            self.stack.last().is_some_and(|e| e.screen.dialog_open()),
+        );
+        self.pause.see(view, now);
     }
 
     fn dispatch(&mut self, ev: Event) -> Outcome {
@@ -332,6 +333,7 @@ impl App {
                 return o;
             }
         }
+        self.see_view(std::time::Instant::now());
         Outcome::Continue
     }
 
@@ -413,7 +415,9 @@ impl App {
         self.adopt_program();
         let id = self.top_id();
         let a = self.with_top(|s, ctx| s.on_tick(ctx));
-        self.apply(id, a)
+        let o = self.apply(id, a);
+        self.see_view(std::time::Instant::now());
+        o
     }
 
     /// Apply an action that the screen with this id returned.
@@ -742,7 +746,9 @@ impl App {
         self.note = Some(handover_note(&self.ctx.theme, plan, &exit));
         let id = self.top_id();
         let resumed = self.with_top(|s, ctx| s.on_resume(ctx));
-        self.apply(id, resumed)
+        let o = self.apply(id, resumed);
+        self.see_view(std::time::Instant::now());
+        o
     }
 
     pub fn draw(&mut self, f: &mut Frame) {

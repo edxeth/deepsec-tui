@@ -244,7 +244,7 @@ const AI_CONCURRENCY: FieldSpec = flag(
 );
 const PI_AI_PROVIDER: FieldSpec = flag(
     "ai-provider",
-    "Provider for the overrides",
+    "Provider for the key and URL",
     "deepsec-tui sets it to the model's provider: the run uses that account, not Vercel AI Gateway. The next three settings change this provider.",
     Kind::Text(TextRule::Word),
     "the model provider",
@@ -890,7 +890,7 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
     BATCH_SIZE,
     flag(
         "root",
-        "Project folder override",
+        "Code folder to read",
         "Reads the code from another checkout. Rarely needed.",
         Kind::Path,
         "from project.json",

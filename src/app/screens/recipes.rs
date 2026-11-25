@@ -87,6 +87,8 @@ pub struct RecipesScreen {
     watch: guidance::watch::Watch,
     guidance: Option<Guidance>,
     disk: Option<DiskFacts>,
+    /// A key was pressed: the cursor stays where the user put it.
+    touched: bool,
 }
 
 impl RecipesScreen {
@@ -101,7 +103,60 @@ impl RecipesScreen {
             watch: guidance::watch::Watch::default(),
             guidance: None,
             disk: None,
+            touched: false,
         }
+    }
+
+    /// Final check item 3: until the first key the cursor follows the
+    /// facts as they arrive: on the recipe the next step names, else on
+    /// the first recipe that can run now (`runs_now`).
+    fn place_cursor(&mut self, ctx: &Ctx) {
+        if self.touched || !self.filter.is_empty() {
+            return;
+        }
+        let named = self
+            .guidance
+            .as_ref()
+            .and_then(|g| g.advice.next.as_ref())
+            .and_then(|s| match s.answer {
+                crate::advice::Answer::Recipe(id) => Some(id),
+                _ => None,
+            });
+        let at = named
+            .and_then(|id| self.rows.iter().position(|r| r.id == id))
+            .or_else(|| self.rows.iter().position(|r| self.runs_now(r, ctx)));
+        if let Some(i) = at {
+            self.cursor = i;
+        }
+    }
+
+    /// Whether a recipe has something to do now, by the facts read so far.
+    fn runs_now(&self, r: &Recipe, ctx: &Ctx) -> bool {
+        use deepsec::recipe_ids as ids;
+        match r.id {
+            ids::FIRST_AUDIT => ctx.workspace.is_none(),
+            // Only when the next step names it (a setup that stopped).
+            ids::CONTINUE_SETUP => false,
+            ids::PROCESS_WAITING => {
+                check_base(r, ctx).is_ok() && self.waiting().is_some_and(|n| n > 0)
+            }
+            _ if r.inputs.contains(&Input::Wave) => {
+                check_base(r, ctx).is_ok()
+                    && matches!(self.disk.as_ref().map(|d| &d.pass), Some(Ok(_)))
+            }
+            _ => match self.fact(r, ctx) {
+                Fact::Blocked(_) => false,
+                Fact::Ready(_) => true,
+                Fact::None => r.file_list.is_none(),
+            },
+        }
+    }
+
+    /// Files that wait for their first AI review, when read.
+    fn waiting(&self) -> Option<usize> {
+        self.disk
+            .as_ref()
+            .and_then(|d| d.waiting.as_ref().ok().copied())
     }
 
     /// Read the facts again: the guidance and the workspace facts.
@@ -299,15 +354,30 @@ impl RecipesScreen {
 fn pass_words(p: &facts::Pass) -> String {
     if p.continues {
         format!(
-            "Continues pass {}: {} of {} files left.",
-            p.wave, p.left, p.records
+            "Continues pass {}: {} of {} left.",
+            p.wave,
+            p.left,
+            files(p.records)
         )
     } else {
         format!(
-            "Starts pass {}: every file is read again ({} files).",
-            p.wave, p.records
+            "Starts pass {}: every file is read again ({}).",
+            p.wave,
+            files(p.records)
         )
     }
+}
+
+/// What the new-pass recipe says while files wait for their first review.
+fn waiting_first(n: usize) -> String {
+    let (files, wait) = if n == 1 {
+        ("1 file".to_string(), "waits")
+    } else {
+        (format!("{n} files"), "wait")
+    };
+    format!(
+        " {files} {wait} for their first AI review: investigate those first with the recipe Investigate waiting files; a pass reads files that were reviewed already."
+    )
 }
 
 fn files(n: usize) -> String {
@@ -361,6 +431,7 @@ impl Screen for RecipesScreen {
             Ok(u) => {
                 if self.gather.takes(&u) {
                     self.guidance = Some(u.guidance);
+                    self.place_cursor(ctx);
                 }
                 return Action::None;
             }
@@ -381,6 +452,7 @@ impl Screen for RecipesScreen {
                     && self.gather.takes(&u)
                 {
                     self.guidance = Some(u.guidance);
+                    self.place_cursor(ctx);
                 }
                 return Action::None;
             }
@@ -390,11 +462,13 @@ impl Screen for RecipesScreen {
             && d.0 == self.gather.generation()
         {
             self.disk = Some(d.1);
+            self.place_cursor(ctx);
         }
         Action::None
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
+        self.touched = true;
         // A key after an idle spell catches the refresh up first.
         let caught = self.look(ctx, guidance::watch::Cause::Key);
         let a = match key {
@@ -513,6 +587,14 @@ impl Screen for RecipesScreen {
                 if r.inputs.contains(&Input::Wave)
                     && let Some(Ok(p)) = self.disk.as_ref().map(|d| &d.pass)
                 {
+                    // A pass reads reviewed files again: files that never had
+                    // a review come first (final check item 3).
+                    if let Some(n) = self.waiting().filter(|n| *n > 0) {
+                        parts.push(vec![
+                            Piece::new(clean_line(t.g.warn, a), t.warn()),
+                            Piece::raw(clean_line(&waiting_first(n), a)),
+                        ]);
+                    }
                     parts.push(vec![Piece::raw(clean_line(&pass_words(p), a))]);
                 }
             }
@@ -523,6 +605,20 @@ impl Screen for RecipesScreen {
                 Piece::raw(" Uses AI and costs money."),
             ]);
         }
+        // DESIGN.md §6 Glossary: a word the row shows, when there is room.
+        let fact = match self.fact(r, ctx) {
+            Fact::Ready(s) => s,
+            Fact::Blocked(b) => b.short,
+            Fact::None => String::new(),
+        };
+        if let Some(term) = crate::glossary::first_in(&format!("{} {} {fact}", r.name, r.when)) {
+            parts.push(vec![Piece::raw(clean_line(&term.line(), a))]);
+        }
         context_clean(parts, t, ctx.size.0)
+    }
+
+    fn help_extra(&self, _ctx: &Ctx) -> Vec<crate::ui::help::Section> {
+        use crate::glossary::{LEFT_OUT, PASS};
+        vec![crate::glossary::section(&[&LEFT_OUT, &PASS])]
     }
 }

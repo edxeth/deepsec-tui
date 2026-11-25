@@ -328,6 +328,11 @@ impl ProjectsScreen {
             };
             parts.push(vec![cl(&text)]);
         }
+        // DESIGN.md §6 Glossary: the state word of the last run, when there
+        // is room.
+        if let Some(term) = r.last_run().and_then(crate::glossary::first_in) {
+            parts.push(vec![cl(&term.line())]);
+        }
         parts
     }
 }
@@ -734,7 +739,10 @@ impl Screen for ProjectsScreen {
                     "Named in the config file, never scanned.".to_string(),
                 ),
             ],
-        )]
+        ), {
+            use crate::glossary::{ENDED_EARLY, KILLED, NOT_KNOWN};
+            crate::glossary::section(&[&ENDED_EARLY, &KILLED, &NOT_KNOWN])
+        }]
     }
 }
 

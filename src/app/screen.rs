@@ -289,6 +289,14 @@ pub trait Screen {
         true
     }
 
+    /// Whether a dialog, an option list or a panel is open on this screen:
+    /// its opening and closing is a new view, after which enter waits a
+    /// moment (enter_pause, DESIGN.md §5). The screens that have one say
+    /// so through help_available.
+    fn dialog_open(&self) -> bool {
+        !self.help_available()
+    }
+
     /// Whether a run is going on this screen. The too-small screen then
     /// says the run keeps running, and q and ctrl+c do nothing there
     /// (DESIGN.md §4): stopping needs the stop dialog, which needs room.

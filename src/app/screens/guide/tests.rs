@@ -214,3 +214,23 @@ fn the_guide_names_only_real_recipes() {
         );
     }
 }
+
+// DESIGN.md §6 Glossary: one source of truth. The guide's words part gives
+// each glossary term a bullet "- **<words>:** " that starts with exactly the
+// glossary's sentence.
+#[test]
+fn the_guide_explains_each_word_as_the_glossary_does() {
+    for term in crate::glossary::ALL {
+        let head = format!("- **{}:** ", term.words);
+        let line = SOURCE
+            .lines()
+            .find(|l| l.starts_with(&head))
+            .unwrap_or_else(|| panic!("docs/GUIDE.md has no bullet {head:?}"));
+        assert!(
+            line[head.len()..].starts_with(term.sentence),
+            "docs/GUIDE.md explains {:?} otherwise than the glossary:\n{line}\nglossary: {}",
+            term.words,
+            term.sentence
+        );
+    }
+}

@@ -460,9 +460,26 @@ impl Screen for HintsScreen {
     /// The selected line in full (the list cuts it).
     fn context(&self, ctx: &Ctx) -> Line<'static> {
         match self.items(ctx).get(self.cursor) {
-            Some(it) => Line::raw(clean_line(&it.words, ctx.theme.ascii).into_string()),
+            Some(it) => {
+                let t = &ctx.theme;
+                let mut parts = vec![vec![crate::ui::widgets::Piece::raw(clean_line(
+                    &it.words, t.ascii,
+                ))]];
+                // DESIGN.md §6 Glossary: the word the row shows, when room.
+                if let Some(term) = crate::glossary::first_in(&it.words) {
+                    parts.push(vec![crate::ui::widgets::Piece::raw(clean_line(
+                        &term.line(),
+                        t.ascii,
+                    ))]);
+                }
+                crate::ui::widgets::context_clean(parts, t, ctx.size.0)
+            }
             None => Line::default(),
         }
+    }
+
+    fn help_extra(&self, _ctx: &Ctx) -> Vec<crate::ui::help::Section> {
+        vec![crate::glossary::section(crate::glossary::ADVICE)]
     }
 }
 

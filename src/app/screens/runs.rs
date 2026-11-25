@@ -260,7 +260,7 @@ const PROCESS_KEEPS: [&str; 5] = [
 
 /// What the note says when a stopped process run is run again and no file
 /// of it finished, so its entries cannot tell whether it was a new pass.
-pub(crate) const PASS_NOT_KNOWN: &str = "No file of the stopped AI review finished, so deepsec-tui cannot tell whether it was a new pass (--reinvestigate): deepsec does not record that in its run record. This runs it as a plain review. If it was a pass, go back and open 'Look at everything again with a new pass' instead: files reviewed outside the pass are paid for again when the pass reaches them.";
+pub(crate) const PASS_NOT_KNOWN: &str = "No file of the stopped AI review finished, so deepsec-tui cannot tell whether it was a new pass (--reinvestigate): deepsec does not record that in its run record. This runs it as a plain review. If it was a pass, go back and open 'Look at everything again with a new pass' instead: files reviewed outside the pass are read again, at a new cost, when the pass reaches them.";
 
 /// Makes a re-run draft of a full process run (rerun-process) the run that
 /// stopped: with its settings when they are known, else with the pass its
@@ -294,7 +294,18 @@ pub(crate) fn rerun_process(
 }
 
 /// What a recorded cost of 0 means.
-const ZERO_MEANS: &str = "deepsec records 0 when the model reports no price, so the run may still have cost money, and --max-cost-usd cannot stop such a model";
+/// Said after the glossary's sentence for a recorded cost of 0.
+const MAX_COST_NOTE: &str = "--max-cost-usd cannot stop such a model.";
+
+/// The glossary term of a run state word that needs one.
+fn state_term(s: &State) -> Option<&'static crate::glossary::Term> {
+    match s {
+        State::EndedEarly => Some(&crate::glossary::ENDED_EARLY),
+        State::Killed => Some(&crate::glossary::KILLED),
+        State::ElsewhereOld => Some(&crate::glossary::NOT_KNOWN),
+        _ => None,
+    }
+}
 
 /// What the note says when a change check is run again.
 const LIST_NOT_KEPT: &str =
@@ -1176,10 +1187,18 @@ impl Screen for RunsScreen {
             parts.push(format!("{} files", count(Some(n), "?")));
         }
         if r.cost == Some(0.0) {
-            parts.push(format!("{}: {ZERO_MEANS}", crate::ui::money::NONE_REPORTED));
+            parts.push(format!(
+                "{}: {} {MAX_COST_NOTE}",
+                crate::ui::money::NONE_REPORTED,
+                crate::glossary::UNREPORTED.sentence
+            ));
         }
         if let (Some(a), Some(b)) = (r.started, r.ended) {
             parts.push(format!("took {}", duration_text(b - a)));
+        }
+        // DESIGN.md §6 Glossary: the state word, when there is room.
+        if let Some(term) = state_term(&r.state) {
+            parts.push(term.line());
         }
         // Parts that do not fit are dropped whole from the end (DESIGN.md §6).
         let parts = parts
@@ -1199,19 +1218,12 @@ impl Screen for RunsScreen {
                         g.ok.to_string(),
                         "done: the run finished, also one that finished after a stop request.".to_string(),
                     ),
+                    (g.err.to_string(), crate::glossary::ENDED_EARLY.line()),
+                    (g.unfinished.to_string(), crate::glossary::KILLED.line()),
+                    (g.unfinished.to_string(), crate::glossary::NOT_KNOWN.line()),
                     (
-                        g.err.to_string(),
-                        "ended early: deepsec marked the run as ended with an error, which it does when the run is stopped and when it fails. Finished batches are kept; r runs the rest as a new run."
-                            .to_string(),
-                    ),
-                    (
-                        g.unfinished.to_string(),
-                        "killed: the record still says running and its process is gone (SIGKILL or a crash). Finished batches are kept; r runs the rest as a new run."
-                            .to_string(),
-                    ),
-                    (
-                        g.unfinished.to_string(),
-                        "not known: recorded as running on another machine whose locks are an hour old; deepsec-tui cannot see that machine, and deepsec lets a new run take its files back."
+                        String::new(),
+                        "r runs a run that ended early, was killed or is not known again as a new run; deepsec lets it take the files of a run that is not known back."
                             .to_string(),
                     ),
                     (
@@ -1227,8 +1239,8 @@ impl Screen for RunsScreen {
                     "The total deepsec recorded for the run. unknown: deepsec recorded none."
                         .to_string(),
                 ), (
-                    crate::ui::money::NONE_REPORTED_SHORT.to_string(),
-                    format!("deepsec recorded a cost of 0: {ZERO_MEANS}"),
+                    String::new(),
+                    format!("{} {MAX_COST_NOTE}", crate::glossary::UNREPORTED.line()),
                 ), (
                     "+".to_string(),
                     "The run ended before deepsec wrote its totals: files, new findings and cost are what its file records hold so far. A batch lost at the stop is not in them; deepsec records no cost for it."
@@ -1236,6 +1248,7 @@ impl Screen for RunsScreen {
                 )],
             ),
         ];
+        out.push(crate::glossary::section(&[&crate::glossary::PASS]));
         if !self.unreadable.is_empty() {
             out.push((
                 "Records that could not be read".to_string(),
@@ -1640,6 +1653,33 @@ mod tests {
         assert!(screen.contains("killed"), "{screen}");
         key(&mut app, KeyCode::Char('r'));
         assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+    }
+
+    // DESIGN.md §6 Glossary: the selected row's state word is explained
+    // on the context line when there is room, and help lists the words
+    // Past runs can show, each in the glossary's words.
+    #[test]
+    fn a_killed_row_explains_its_word() {
+        let (fx, ctx) = fixture();
+        let v = record(
+            PROC_ID,
+            "revalidate",
+            "running",
+            "2026-11-24T13:15:02.000Z",
+            Some(dead_pid()),
+        );
+        write(&fx, &v);
+        let mut app = open(ctx);
+        let line = context(&mut app, 200, 50);
+        assert!(line.contains(&crate::glossary::KILLED.line()), "{line}");
+        key(&mut app, KeyCode::Char('?'));
+        // One column (below 120), tall enough for the whole help.
+        let help = render(&mut app, 100, 200).join(" ").replace('┃', " ");
+        let help: String = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        use crate::glossary::{ENDED_EARLY, KILLED, NOT_KNOWN, PASS, UNREPORTED};
+        for term in [&ENDED_EARLY, &KILLED, &NOT_KNOWN, &UNREPORTED, &PASS] {
+            assert!(help.contains(&term.line()), "{} not in help", term.words);
+        }
     }
 
     // A running record whose pid is alive and is a deepsec process (this test binary, deepsec_tui-*) is not run again.

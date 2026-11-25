@@ -375,7 +375,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::NEW_PASS,
         name: "Look at everything again with a new pass",
-        when: "Every file was investigated once. Reads files again, 50 per run; continues the newest pass while files are left in it, else starts a new one.",
+        when: "Reads every file again, also the ones reviewed already, 50 per run; continues the newest pass while files are left in it, else starts a new one.",
         command: CommandId::Process,
         values: &[("limit", "50")],
         file_list: None,

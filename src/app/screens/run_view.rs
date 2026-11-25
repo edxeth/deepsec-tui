@@ -891,6 +891,10 @@ impl Screen for RunViewScreen {
                     ),
                 ],
             ),
+            {
+                use crate::glossary::{LEFT_OUT, UNREPORTED};
+                crate::glossary::section(&[&UNREPORTED, &LEFT_OUT])
+            },
         ]
     }
 }

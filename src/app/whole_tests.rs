@@ -1582,7 +1582,22 @@ fn save_home_renderings() {
             }
         }
     }));
+    // Help overlays scrolled to their words (DESIGN.md §6 Glossary).
+    all.push(("help-hints-words", |a| {
+        trusted(a);
+        ch(a, 'm');
+        ch(a, '?');
+        key(a, KeyCode::End);
+    }));
+    all.push(("help-past-runs-words", |a| {
+        home_to(a, 9);
+        key(a, KeyCode::Enter);
+        ch(a, '?');
+        key(a, KeyCode::PageDown);
+    }));
     for (file, state) in [
+        ("help-hints-words", "help-hints-words"),
+        ("help-past-runs-words", "help-past-runs-words"),
         ("review-paid-check", "review-check-git-full"),
         ("recipes-untrusted", "recipes-stub-empty"),
         ("recipes-full", "recipes-git-full"),

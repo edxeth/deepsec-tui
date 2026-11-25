@@ -1491,3 +1491,53 @@ fn the_headline_breakdown_adds_up() {
     );
     assert_eq!(breakdown_sum(words), 5, "{words}");
 }
+
+/// How many times the marker git was asked for its version.
+fn version_probes(fx: &Fx) -> usize {
+    std::fs::read_to_string(fx.base.join("git-log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.ends_with("version"))
+        .count()
+}
+
+// Final check item 2: the git version is asked once per session, also when
+// git is older than the minimum; an older git then runs no other command,
+// and each reading says why git hints cannot work.
+#[test]
+fn the_git_version_is_asked_once_per_session() {
+    let Some(fx) = Fx::new_or_skip("the_git_version_is_asked_once_per_session", "") else {
+        return;
+    };
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    fx.trust();
+    for g in 1..=3 {
+        assert_eq!(last(&fx.request(g)).git, GitHints::Read);
+    }
+    // A new enough git: "version" and "--no-lazy-fetch version", once.
+    assert_eq!(version_probes(&fx), 2);
+
+    let Some(old) = Fx::new_or_skip("the_git_version_is_asked_once_per_session", "") else {
+        return;
+    };
+    crate::testprog::write_program(
+        &old.bin.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\necho 'git version 2.30.0'\n",
+            old.base.join("git-log").display()
+        ),
+    );
+    old.trust();
+    for g in 1..=3 {
+        let got = format!("{:?}", last(&old.request(g)));
+        assert!(got.contains("git 2.45 or newer"), "{got}");
+    }
+    let log = std::fs::read_to_string(old.base.join("git-log")).unwrap();
+    assert_eq!(
+        log.lines().count(),
+        1,
+        "the old git ran more than once: {log}"
+    );
+    assert!(log.ends_with(" version\n"), "{log}");
+}

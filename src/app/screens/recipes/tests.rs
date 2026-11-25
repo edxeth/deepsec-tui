@@ -1006,3 +1006,77 @@ fn a_rerun_from_home_keeps_the_stopped_runs_level() {
         assert_eq!(d.thinking_unrecorded, want.is_none());
     }
 }
+
+/// The recipe on the row the cursor is on, as drawn.
+fn cursor_row(app: &mut App) -> String {
+    let s = text(app, 120, 36);
+    s.lines()
+        .find(|l| l.contains('›'))
+        .unwrap_or_default()
+        .to_string()
+}
+
+// Final check item 3 (D7): the recipes screen opens on the recipe the next
+// step names (failed files here), and, when the next step names none, on
+// the first recipe that can run now; never on the first audit when a
+// workspace exists.
+#[test]
+fn the_cursor_starts_on_the_recipe_that_fits() {
+    let Some((_fx, ctx, _g, _disk)) = full_or_skip("the_cursor_starts_on_the_recipe_that_fits")
+    else {
+        return;
+    };
+    let mut app = App::new(ctx, Box::new(RecipesScreen::new(&Ctx::for_tests())));
+    app.wait_jobs();
+    let row = cursor_row(&mut app);
+    assert!(row.contains("Investigate files that failed"), "{row}");
+
+    // Every file reviewed, no git hints: no recipe is named; the new pass
+    // is the first that can run.
+    let fx = Fx::new();
+    fx.record("app", "a.ts", "analyzed", None);
+    let ctx = fx.ctx("app");
+    let mut app = App::new(ctx, Box::new(RecipesScreen::new(&Ctx::for_tests())));
+    app.wait_jobs();
+    let row = cursor_row(&mut app);
+    assert!(
+        row.contains("Look at everything again with a new pass"),
+        "{row}"
+    );
+}
+
+// Final check item 3 (D7): while files wait for their first review, the
+// new-pass recipe says to investigate those first and never claims that
+// every file was investigated once; its form does not offer "All waiting
+// files" for a pass.
+#[test]
+fn a_new_pass_while_files_wait_says_to_review_them_first() {
+    let fx = Fx::new();
+    fx.record("app", "a.ts", "analyzed", None);
+    fx.record("app", "b.ts", "pending", None);
+    fx.record("app", "c.ts", "pending", None);
+    let ctx = fx.ctx("app");
+    let disk = fx.disk(&ctx);
+    let mut s = screen_with(&ctx, None, Some(disk.clone()));
+    s.cursor = s.rows.iter().position(|r| r.id == ids::NEW_PASS).unwrap();
+    s.touched = true;
+    let mut app = App::new(fx.ctx("app"), Box::new(s));
+    app.wait_jobs();
+    let all = text(&mut app, 120, 36);
+    assert!(!all.contains("investigated once"), "{all}");
+    let line = app.context_text().join(" ");
+    assert!(
+        line.contains("2 files wait for their first AI review: investigate those first"),
+        "{line}"
+    );
+    let d = prepare(ids::NEW_PASS, None, Some(&disk), &ctx).unwrap();
+    for size in [(80, 24), (120, 36)] {
+        let mut ctx = fx.ctx("app");
+        ctx.size = size;
+        let mut app = App::new(ctx, Box::new(FormScreen::new(d.clone(), &fx.ctx("app"))));
+        let s = text(&mut app, size.0, size.1);
+        assert!(!s.contains("waiting files"), "{s}");
+        assert!(!s.contains("files waiting"), "{s}");
+        assert!(s.contains("All files again"), "{s}");
+    }
+}
