@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f61634b7face1898f422fe48d50bdfc65d459ce921b81091c786f8c264bd5c7f # shrinks to f = Facts { deepsec_found: true, workspace: Some(WorkspaceFacts { project: Some(ProjectFacts { setup: Complete, runs: Known(RunFacts { running: 0, running_elsewhere: None, interrupted_elsewhere: None, has_full_scan: false, interrupted: Some(Direct { run_id: "r", source: None, files_left: 0, list_now: None }) }), files: Known(FileCounts { waiting: 0, in_progress: 0, analyzed: 1, error: 0, unknown: 0 }), unchecked_serious: Known(0) }) }), git_trusted: false, git: None }

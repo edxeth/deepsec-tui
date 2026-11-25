@@ -539,6 +539,26 @@ impl App {
         if draft.recipe.is_none() {
             self.record_last_used(&draft);
         }
+        // Names the last check before the write left out (not plain files
+        // in the code folder now): added to the Review's "left out" count,
+        // and said once the run started.
+        let late = plan.list.as_ref().map_or(0, |l| l.left_out);
+        let shown = draft.recipe_files.as_ref().map_or(0, |f| f.split().1.len());
+        let o = self.start_plan(plan, lock);
+        if late > 0 && matches!(o, Outcome::Continue) && self.note.is_none() {
+            let files = |n: usize| format!("{n} {}", if n == 1 { "file" } else { "files" });
+            self.note = Some(Note {
+                kind: NoteKind::Warn,
+                text: format!(
+                    "Left out of the list: {} ({shown} as the review showed, {late} no longer a plain file inside the code folder).",
+                    files(shown + late)
+                ),
+            });
+        }
+        o
+    }
+
+    fn start_plan(&mut self, plan: LaunchPlan, lock: Option<launch::RunLock>) -> Outcome {
         match screens::run_view::launch(plan, &self.ctx) {
             launch::Launch::Handoff(plan) => {
                 self.handoff_hold = lock;

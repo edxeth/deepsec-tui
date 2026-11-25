@@ -24,6 +24,8 @@
 
 use std::any::Any;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
@@ -195,8 +197,9 @@ struct Loaded {
     project: Option<String>,
 }
 
-/// The result of Home's own trust job (the dialog's yes).
-struct TrustSet(Result<(), String>);
+/// The result of Home's own trust job: hints turned on (the dialog's yes)
+/// or off (t while they are on).
+struct TrustSet(bool, Result<(), String>);
 
 pub struct HomeScreen {
     cursor: usize,
@@ -206,6 +209,9 @@ pub struct HomeScreen {
     /// The generation of the newest guidance request; older updates are
     /// dropped.
     generation: u64,
+    /// The same number, shared with every request ([Request::with_latest]):
+    /// a gathering that a newer request superseded stops early.
+    latest: Arc<AtomicU64>,
     guidance: Option<Guidance>,
 }
 
@@ -227,8 +233,25 @@ impl HomeScreen {
             load_error: None,
             page: 10,
             generation: 0,
+            latest: Arc::default(),
             guidance: None,
         }
+    }
+
+    /// A new guidance request for project and its code folder (the
+    /// current project of ctx when None); every older one is superseded.
+    pub(crate) fn request(
+        &mut self,
+        ctx: &Ctx,
+        project: Option<(String, Option<PathBuf>)>,
+    ) -> Request {
+        self.generation += 1;
+        self.latest.store(self.generation, Ordering::SeqCst);
+        let req = match project {
+            None => Request::new(ctx, self.generation),
+            Some((id, root)) => Request::for_project(ctx, self.generation, Some(id), root),
+        };
+        req.with_latest(self.latest.clone())
     }
 
     /// The entry under the cursor.
@@ -243,8 +266,7 @@ impl HomeScreen {
 
     /// A new guidance request for the current project of ctx.
     fn refresh(&mut self, ctx: &Ctx) -> Action {
-        self.generation += 1;
-        guidance::job(Request::new(ctx, self.generation))
+        guidance::job(self.request(ctx, None))
     }
 
     /// Takes a guidance update unless a newer request was made since.
@@ -447,14 +469,12 @@ impl HomeScreen {
         (height.saturating_sub(MIN_LIST_ROWS + 2) as usize).clamp(1, topblock::MAX_LINES)
     }
 
-    /// Whether git hints are off for a code folder (Home offers them).
+    /// Whether t can turn git hints on or off: a code folder whose hints
+    /// are off (Home offers them) or on (t turns them off).
     fn hints_offered(&self) -> bool {
-        self.guidance.as_ref().is_some_and(|g| {
-            matches!(
-                g.git,
-                GitHints::Off | GitHints::Changed | GitHints::Failed(_)
-            ) && g.root.is_some()
-        })
+        self.guidance
+            .as_ref()
+            .is_some_and(|g| g.git != GitHints::NoFolder && g.root.is_some())
     }
 
     /// Help about the selected row (DESIGN.md §8.1): its cost, where it
@@ -549,8 +569,7 @@ impl Screen for HomeScreen {
     }
 
     fn on_enter(&mut self, ctx: &Ctx) -> Action {
-        self.generation += 1;
-        let req = Request::new(ctx, self.generation);
+        let req = self.request(ctx, None);
         let Some(ws) = ctx.workspace.clone() else {
             return guidance::job(req);
         };
@@ -599,7 +618,7 @@ impl Screen for HomeScreen {
             Err(m) => m,
         };
         let msg = match msg.downcast::<TrustSet>() {
-            Ok(t) => return super::hints::trust_result_note(true, &t.0, ctx.theme.ascii),
+            Ok(t) => return super::hints::trust_result_note(t.0, &t.1, ctx.theme.ascii),
             Err(m) => m,
         };
         if let Ok(l) = msg.downcast::<Loaded>() {
@@ -628,14 +647,12 @@ impl Screen for HomeScreen {
     fn on_return(&mut self, value: Box<dyn Any>, ctx: &Ctx) -> Action {
         let value = match value.downcast::<TrustChoice>() {
             Ok(c) => {
-                self.generation += 1;
-                let req = Request::new(ctx, self.generation);
+                let req = self.request(ctx, None);
                 let dir = guidance::trust_dir(ctx);
-                let root = c.root;
                 return Action::spawn(move |r| {
-                    let set = dir.and_then(|d| guidance::set_trust(&d, &root, true));
+                    let set = dir.and_then(|d| super::hints::save_trust(&d, &c));
                     let ok = set.is_ok();
-                    if !r.send(TrustSet(set)) || !ok {
+                    if !r.send(TrustSet(true, set)) || !ok {
                         return;
                     }
                     guidance::gather(&req, |u| r.send(u));
@@ -648,13 +665,7 @@ impl Screen for HomeScreen {
         };
         let id = p.0;
         self.guidance = None;
-        self.generation += 1;
-        let req = Request::for_project(
-            ctx,
-            self.generation,
-            Some(id.clone()),
-            root_of(&ctx.projects, &id),
-        );
+        let req = self.request(ctx, Some((id.clone(), root_of(&ctx.projects, &id))));
         Action::Batch(vec![
             Action::SetProject(id.clone()),
             Action::ok(format!(
@@ -685,10 +696,32 @@ impl Screen for HomeScreen {
                 Some(g) => Action::Push(Box::new(HintsScreen::new(g.clone(), ctx))),
                 None => Action::None,
             },
-            KeyId::GitHints => match self.guidance.as_ref().and_then(TrustDialog::for_guidance) {
-                Some(d) => Action::Push(Box::new(d)),
-                None => Action::None,
-            },
+            KeyId::GitHints => {
+                let on = self
+                    .guidance
+                    .as_ref()
+                    .is_some_and(|g| matches!(g.git, GitHints::Read | GitHints::Loading));
+                match self.guidance.as_ref().and_then(|g| g.root.clone()) {
+                    // On: t turns them off (as the key's help says), then
+                    // Home reads its hints again.
+                    Some(root) if on => {
+                        let req = self.request(ctx, None);
+                        let dir = guidance::trust_dir(ctx);
+                        Action::spawn(move |r| {
+                            let set = dir.and_then(|d| guidance::set_trust(&d, &root, false));
+                            let ok = set.is_ok();
+                            if !r.send(TrustSet(false, set)) || !ok {
+                                return;
+                            }
+                            guidance::gather(&req, |u| r.send(u));
+                        })
+                    }
+                    _ => match self.guidance.as_ref().and_then(TrustDialog::for_guidance) {
+                        Some(d) => Action::Push(Box::new(d)),
+                        None => Action::None,
+                    },
+                }
+            }
             KeyId::Project => match &ctx.workspace {
                 Some(_) => Action::Push(Box::new(ProjectsScreen::new(ctx))),
                 None => Action::err("There is no workspace here, so there is no project to pick."),

@@ -262,17 +262,6 @@ impl FormScreen {
                 .is_some_and(|r| r.file_set.is_some())
     }
 
-    /// The files the recipe passes (names deepsec can read from a list) and
-    /// the names it leaves out.
-    fn recipe_count(&self) -> (usize, usize) {
-        let all = self.draft.recipe_files.as_deref().unwrap_or_default();
-        let fit = all
-            .iter()
-            .filter(|n| deepsec::list_line_unfit(n).is_none())
-            .count();
-        (fit, all.len() - fit)
-    }
-
     /// Drop the recipe link: the draft is a plain one from now on.
     fn unlink_recipe(&mut self) {
         self.draft.recipe = None;
@@ -750,11 +739,13 @@ impl FormScreen {
             match row {
                 Row::Group(g) if self.recipe_owns(g) => {
                     let marker = Some(Span::styled(t.g.changed, t.changed()));
-                    let (n, out_n) = self.recipe_count();
-                    let mut text = format!("{n} (computed by the recipe)");
-                    if out_n > 0 {
-                        text = format!("{n} (computed by the recipe; {out_n} names left out)");
-                    }
+                    let count = self
+                        .draft
+                        .recipe_files
+                        .as_ref()
+                        .map(|f| f.words())
+                        .unwrap_or_else(|| "0 files".into());
+                    let text = format!("{count} (computed by the recipe)");
                     let spans = vec![
                         Span::raw(pad("Files to read", LABEL_W, t)),
                         Span::styled(fit(&text, value_w, Fit::End, t), t.strong()),

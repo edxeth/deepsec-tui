@@ -55,6 +55,7 @@ const CONTENTS_CELLS: u16 = 32;
 /// Section ids that code or documents may name; a test keeps them in the
 /// guide.
 pub const STABLE_IDS: &[&str] = &[
+    SETUP_SECTION,
     "how-the-tool-guides-you",
     "the-steps-in-order",
     "routines",
@@ -64,6 +65,10 @@ pub const STABLE_IDS: &[&str] = &[
     "common-mistakes",
     "cheat-sheet",
 ];
+
+/// The section on setup, which the advice opens after a pause at the
+/// coverage check (`advice::SCREEN_GUIDE_SETUP`).
+pub const SETUP_SECTION: &str = "setup-continue-an-init-that-stopped";
 
 /// The ids of the guide's sections, in order (see the module docs).
 pub fn section_ids() -> Vec<String> {

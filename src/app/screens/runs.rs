@@ -26,7 +26,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 use super::models::smart_match;
-use crate::advice::{Rerun, rerun_of};
+use crate::advice::{Life, Rerun, rerun_of};
 use crate::app::ctx::Ctx;
 use crate::app::draft::RecipeRef;
 use crate::app::draft::{Draft, ModelChoice};
@@ -55,6 +55,10 @@ enum State {
     Unfinished,
     /// Recorded as running on another host (cleaned host name).
     Elsewhere(String),
+    /// Recorded as running on another host, but quiet there as long as
+    /// deepsec waits before it takes its files back
+    /// (guidance::life_of): unfinished (cleaned host name).
+    Quiet(String),
     /// A phase deepsec-tui does not know, or none (cleaned text).
     Unknown(String),
 }
@@ -186,7 +190,7 @@ impl RunsScreen {
             _ => {}
         }
         // The process may have started or ended since the list was read.
-        if row.state != State::Failed {
+        if !matches!(row.state, State::Failed | State::Quiet(_)) {
             match run_life(row.pid, row.hostname.as_deref()) {
                 RunLife::Alive => {
                     return Action::warn(
@@ -271,9 +275,10 @@ impl Rerunner {
                 ])
             }
             Offer::Check(Rerun::Diff(r)) => {
-                let mut d = Draft::new(CommandId::Process);
-                d.values.insert("diff".into(), r.clone());
-                d.values.insert("project-id".into(), project);
+                let d = match super::recipes::rerun_check_draft(Some(r.clone()), &project, ctx) {
+                    Ok(d) => d,
+                    Err(e) => return Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
+                };
                 Action::Batch(vec![
                     open_draft(d, prev, ctx, true),
                     Action::note(format!(
@@ -283,8 +288,10 @@ impl Rerunner {
                 ])
             }
             Offer::Check(Rerun::Lost) => {
-                let mut d = Draft::new(CommandId::Process);
-                d.values.insert("project-id".into(), project);
+                let d = match super::recipes::rerun_check_draft(None, &project, ctx) {
+                    Ok(d) => d,
+                    Err(e) => return Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
+                };
                 Action::Batch(vec![
                     open_draft(d, prev, ctx, false),
                     Action::warn(
@@ -339,7 +346,7 @@ fn offer(r: &RunRow) -> Offer {
     match &r.state {
         State::Running | State::Elsewhere(_) => return Offer::Live,
         State::Done => return Offer::Nothing,
-        State::Failed | State::Unfinished => {}
+        State::Failed | State::Unfinished | State::Quiet(_) => {}
         State::Unknown(_) => return Offer::Other,
     }
     stopped_offer(
@@ -526,7 +533,7 @@ fn state_word(s: &State) -> &str {
         State::Done => "done",
         State::Failed => "failed",
         State::Running | State::Elsewhere(_) => "running",
-        State::Unfinished => "unfinished",
+        State::Unfinished | State::Quiet(_) => "unfinished",
         State::Unknown(p) => p,
     }
 }
@@ -536,7 +543,7 @@ fn state_look(s: &State, t: &Theme) -> (&'static str, Style) {
         State::Done => (t.g.ok, t.ok()),
         State::Failed => (t.g.err, t.err()),
         State::Running | State::Elsewhere(_) => (t.g.running, t.fill()),
-        State::Unfinished => (t.g.unfinished, t.warn()),
+        State::Unfinished | State::Quiet(_) => (t.g.unfinished, t.warn()),
         State::Unknown(_) => ("?", t.text()),
     }
 }
@@ -600,15 +607,23 @@ fn thinking_of(data_root: &Path, path: &Path) -> Option<String> {
         .map(String::from)
 }
 
-fn to_row(r: RunRecord, data_root: &Path, ascii: bool) -> RunRow {
+fn to_row(
+    r: RunRecord,
+    data_root: &Path,
+    files: Option<&workspace::FileSummary>,
+    ascii: bool,
+) -> RunRow {
     let c = |s: &str| clean_line(s, ascii).into_string();
+    let host = || c(r.hostname.as_deref().unwrap_or_default());
     let state = match &r.phase {
         Some(RunPhase::Done) => State::Done,
         Some(RunPhase::Error) => State::Failed,
-        Some(RunPhase::Running) => match run_life(r.pid, r.hostname.as_deref()) {
-            RunLife::Alive => State::Running,
-            RunLife::Dead => State::Unfinished,
-            RunLife::Elsewhere(h) => State::Elsewhere(c(&h)),
+        // The same rule as the advice on Home.
+        Some(RunPhase::Running) => match guidance::life_of(&r, files, guidance::now_secs()) {
+            Life::Alive => State::Running,
+            Life::Dead => State::Unfinished,
+            Life::Elsewhere => State::Elsewhere(host()),
+            Life::Quiet => State::Quiet(host()),
         },
         Some(RunPhase::Other(p)) => State::Unknown(c(p)),
         None => State::Unknown("unknown".into()),
@@ -663,10 +678,12 @@ fn load(
     ascii: bool,
 ) -> Result<(Vec<RunRow>, Vec<LoadWarning>), String> {
     let list = workspace::list_runs(ws, project).map_err(|e| e.to_string())?;
+    // The file locks decide whether a run on another machine went quiet.
+    let files = workspace::summarize_files(ws, project).ok();
     let rows = list
         .runs
         .into_iter()
-        .map(|r| to_row(r, &ws.data_root, ascii))
+        .map(|r| to_row(r, &ws.data_root, files.as_ref(), ascii))
         .collect();
     Ok((rows, list.warnings))
 }
@@ -951,6 +968,9 @@ impl Screen for RunsScreen {
         let action = match &r.state {
             State::Running => Some("still running in another terminal".to_string()),
             State::Elsewhere(h) => Some(format!("running on {h}")),
+            State::Quiet(h) => Some(format!(
+                "started on {h}, quiet there for an hour; r runs it again"
+            )),
             _ if offers_run(&offer(r)) => Some("r runs it again".to_string()),
             _ => None,
         };
@@ -1301,16 +1321,28 @@ mod tests {
         app.wait_jobs();
         assert_ne!(app.titles().last().unwrap(), "Review");
 
+        // Item 5: the new check carries the re-run recipe's link (so it is
+        // never saved as the last-used settings) and, as --root, the folder
+        // deepsec reads the project in (the config's declared root here,
+        // not project.json's rootPath "/x").
         let (fx, ctx) = fixture();
+        let repo = fx.runs.ancestors().nth(4).unwrap().to_path_buf();
         let (app, s) = opened(&fx, ctx, PROC_ID, "process", direct("git-diff:main"));
         assert_eq!(app.titles(), vec!["Past runs", "Review"]);
         assert!(s.contains("--diff main"), "{s}");
+        assert!(s.contains(&format!("--root {}", repo.display())), "{s}");
+        assert!(s.contains("Run a stopped change check again"), "{s}");
         assert!(!s.contains("--run-id"), "{s}");
 
         let (fx, ctx) = fixture();
-        let (app, _) = opened(&fx, ctx, PROC_ID, "process", direct("files:cli"));
+        let (mut app, _) = opened(&fx, ctx, PROC_ID, "process", direct("files:cli"));
         assert_eq!(app.titles(), vec!["Past runs", "Settings"]);
         assert!(app.note().unwrap().text.contains("kept no list"));
+        let s = render(&mut app, 200, 50).join(
+            "
+",
+        );
+        assert!(s.contains("Run a stopped change check again"), "{s}");
     }
 
     /// The rows of the project, as the screen loads them.
@@ -1411,20 +1443,45 @@ mod tests {
     // A run recorded on another host cannot be checked here, so it is not resumed from here.
     #[test]
     fn running_record_from_another_host_is_not_resumable() {
-        let (fx, ctx) = fixture();
-        let mut v = record(
-            PROC_ID,
-            "process",
-            "running",
-            "2026-11-24T13:15:02.000Z",
-            Some(dead_pid()),
-        );
-        v["hostname"] = json!("other-host.invalid");
-        write(&fx, &v);
-        let mut app = open(ctx);
-        assert!(context(&mut app, 120, 36).contains("running on other-host.invalid"));
-        key(&mut app, KeyCode::Char('r'));
-        assert_eq!(app.titles(), vec!["Past runs"]);
+        // Item 6: while the run holds a file lock younger than an hour
+        // (here one not yet passed) it counts as running there; once its
+        // locks are an hour old, deepsec takes its files back
+        // (isReclaimableLock, cli.mjs 72702-72718) and it is unfinished,
+        // as Home says.
+        for (locked_at, running) in [
+            ("2999-01-01T00:00:00.000Z", true),
+            ("2026-11-24T13:20:00.000Z", false),
+        ] {
+            let (fx, ctx) = fixture();
+            let mut v = record(
+                PROC_ID,
+                "process",
+                "running",
+                "2026-11-24T13:15:02.000Z",
+                Some(dead_pid()),
+            );
+            v["hostname"] = json!("other-host.invalid");
+            write(&fx, &v);
+            let files = fx.runs.parent().unwrap().join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(
+                files.join("a.ts.json"),
+                json!({"filePath": "a.ts", "projectId": "web-store", "status": "processing",
+                    "lockedByRunId": PROC_ID, "lockedAt": locked_at, "findings": []})
+                .to_string(),
+            )
+            .unwrap();
+            let mut app = open(ctx);
+            let s = context(&mut app, 120, 36);
+            key(&mut app, KeyCode::Char('r'));
+            if running {
+                assert!(s.contains("running on other-host.invalid"), "{s}");
+                assert_eq!(app.titles(), vec!["Past runs"]);
+            } else {
+                assert!(s.contains("started on other-host.invalid, quiet"), "{s}");
+                assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+            }
+        }
     }
 
     // The brief: a cost deepsec did not record is unknown, never $0.

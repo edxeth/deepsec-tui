@@ -2072,6 +2072,66 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
 }
 
+// Item 4: the advice ids added for setup and records are routed from Home:
+// with no file records, w opens the scan command; paused at the coverage
+// check, w opens the guide at its setup section.
+#[test]
+fn home_routes_the_scan_step_and_the_setup_pause() {
+    let (fx, ctx) = fixture();
+    write_run(
+        &fx,
+        "20261120100000-scan",
+        "scan",
+        "2026-11-20T10:00:00.000Z",
+        "{}",
+    );
+    let mut app = home(ctx);
+    assert!(render(&mut app, 120, 36)[1].contains("no file records"));
+    key(&mut app, KeyCode::Char('w'));
+    let s = render(&mut app, 120, 36).join("\n");
+    assert_eq!(app.titles().len(), 2, "{s}");
+    assert!(s.contains("deepsec scan"), "{s}");
+    while app.titles().len() > 1 {
+        key(&mut app, KeyCode::Esc);
+    }
+
+    let data = fx.root.join("repo/.deepsec/data/web-store");
+    std::fs::create_dir_all(data.join("files")).unwrap();
+    std::fs::write(
+        data.join("files/a.ts.json"),
+        r#"{"filePath":"a.ts","projectId":"web-store","status":"pending","findings":[]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(data.join("setup")).unwrap();
+    let phases: serde_json::Map<String, serde_json::Value> =
+        ["scaffold", "install", "login", "info", "baseline-scan"]
+            .iter()
+            .map(|p| (p.to_string(), serde_json::json!({"status": "complete"})))
+            .collect();
+    std::fs::write(
+        data.join("setup/setup-state.json"),
+        serde_json::json!({"version": 1, "projectId": "web-store", "phases": phases,
+            "lastError": {"phase": "coverage", "code": "NO_SCAN_CANDIDATES",
+                "at": "2026-11-21T10:00:00.000Z"}})
+        .to_string(),
+    )
+    .unwrap();
+    // Home reads its guidance again when it is on top again.
+    key(&mut app, KeyCode::Char('m'));
+    key(&mut app, KeyCode::Esc);
+    app.wait_jobs();
+    let top = render(&mut app, 120, 36)[1].clone();
+    assert!(top.contains("Setup paused at the coverage check"), "{top}");
+    key(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.titles().last().unwrap(), "Guide");
+    let s = render(&mut app, 120, 36);
+    let first = s
+        .iter()
+        .position(|l| l.contains("setup: continue an init"))
+        .unwrap();
+    assert!(first < 6, "{}", s.join("\n"));
+}
+
 // Brief item 1: Home gathers its guidance again when it is on top again (a screen above it
 // left) and after a hand-over ended (a run ends), so the next step follows the workspace.
 #[test]

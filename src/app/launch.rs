@@ -64,12 +64,11 @@ pub enum LaunchError {
     /// not confirmed (review F3); cleaned text.
     GitChanged(String),
     /// A file-set recipe: the set differs from the one the Review showed.
-    /// files is the set now (raw names, relative to the project root), for
-    /// the Review to show.
+    /// files is the set now, for the Review to show.
     FilesChanged {
         added: usize,
         gone: usize,
-        files: Vec<Vec<u8>>,
+        files: crate::app::draft::RecipeFiles,
     },
     /// A file-set recipe cannot pass its list (empty, incomplete, not
     /// listable, not writable); cleaned text.
@@ -105,21 +104,16 @@ impl fmt::Display for LaunchError {
             | LaunchError::ListRefused(why)
             | LaunchError::FolderRefused(why) => f.write_str(why),
             LaunchError::FilesChanged { added, gone, files } => {
-                let (fit, left_out) = fit_names(files.iter().map(Vec::as_slice));
                 let n = |k: usize, one: &str, many: &str| {
                     format!("{k} {}", if k == 1 { one } else { many })
                 };
-                let mut s = format!(
-                    "The files changed since the review: {} added, {} gone. Nothing was started. The review now shows the new list: {} to read",
+                write!(
+                    f,
+                    "The files changed since the review: {} added, {} gone. Nothing was started. The review now shows the new list: {}.",
                     n(*added, "file", "files"),
                     n(*gone, "file", "files"),
-                    n(fit.len(), "file", "files"),
-                );
-                if left_out > 0 {
-                    s.push_str(&format!(", {left_out} left out"));
-                }
-                s.push('.');
-                f.write_str(&s)
+                    files.words(),
+                )
             }
         }
     }
@@ -568,37 +562,15 @@ pub fn lock_name(runs: &Path, run: &str) -> String {
 
 impl RunLock {
     /// Take the lock for run in the run folder runs, without waiting.
+    /// Through the shared helper (`crate::privfile::lock`, no wait).
     pub fn take(config_dir: &Path, runs: &Path, run: &str) -> Result<RunLock, LockError> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        use std::os::unix::io::AsRawFd;
         let dir = config_dir.join("locks");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(LockError::Io)?;
-        let path = dir.join(lock_name(runs, run));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(LockError::Io)?;
-        loop {
-            // SAFETY: flock on a descriptor this function owns.
-            let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if r == 0 {
-                return Ok(RunLock { _file: file, path });
-            }
-            let e = std::io::Error::last_os_error();
-            match e.raw_os_error() {
-                Some(libc::EINTR) => continue,
-                Some(libc::EWOULDBLOCK) => return Err(LockError::Held),
-                _ => return Err(LockError::Io(e)),
-            }
+        let name = lock_name(runs, run);
+        let path = dir.join(&name);
+        match crate::privfile::lock(&dir, &name, std::time::Duration::ZERO) {
+            Ok(file) => Ok(RunLock { _file: file, path }),
+            Err(crate::privfile::LockError::Busy) => Err(LockError::Held),
+            Err(crate::privfile::LockError::Io(_, e)) => Err(LockError::Io(e)),
         }
     }
 }

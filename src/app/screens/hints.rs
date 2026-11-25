@@ -33,10 +33,23 @@ use crate::ui::widgets::{
 /// Files listed under a counted reminder before "and n more".
 const FILES_SHOWN: usize = 8;
 
-/// Handed back by the dialog when the user chose to turn hints on.
+/// Handed back by the dialog when the user chose to turn hints on: the
+/// folder and repository the dialog showed, which saving stores exactly
+/// ([save_trust]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustChoice {
     pub root: PathBuf,
+    pub shown: crate::trust::Shown,
+}
+
+/// Turn git hints on for exactly what the dialog showed: nothing is stored
+/// when the folder or its repository is no longer the one shown. Blocking
+/// (the store's lock): call it from a job.
+pub(crate) fn save_trust(dir: &Path, choice: &TrustChoice) -> Result<(), String> {
+    crate::trust::TrustStore::new(dir)
+        .trust_shown(&choice.shown)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// The result of turning hints on or off in the background.
@@ -52,13 +65,22 @@ struct Item {
     answer: Option<Answer>,
     /// Files listed under it (raw from git).
     files: Vec<PathBuf>,
+    /// The files it counts beyond those listed.
     more: usize,
+    /// Files it leaves out, with the reason (SetList::left_out).
+    left: Vec<(PathBuf, String)>,
 }
 
 pub struct HintsScreen {
     g: Guidance,
     cursor: usize,
     page: usize,
+    /// The newest guidance request of this list (after hints were turned
+    /// on or off here); older updates are dropped.
+    generation: u64,
+    /// The same number, shared with the request, so a superseded
+    /// gathering stops early ([guidance::Request::with_latest]).
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl HintsScreen {
@@ -67,6 +89,8 @@ impl HintsScreen {
             g,
             cursor: 0,
             page: 10,
+            generation: 0,
+            latest: Default::default(),
         }
     }
 
@@ -89,17 +113,20 @@ impl HintsScreen {
                 answer: Some(s.answer),
                 files: Vec::new(),
                 more: 0,
+                left: Vec::new(),
             });
         }
         for r in &self.g.advice.reminders {
-            let (files, more) = match set_of_reminder(&self.g, r.id) {
+            // The reminder's own count (to_check_total), so the list and
+            // the line above it agree.
+            let (files, more, left) = match set_of_reminder(&self.g, r.id) {
                 Some(s) if r.count.is_some() => {
-                    let n = s.to_check.len();
                     let shown: Vec<PathBuf> =
                         s.to_check.iter().take(FILES_SHOWN).cloned().collect();
-                    (shown, n.saturating_sub(FILES_SHOWN))
+                    let more = s.to_check_total.saturating_sub(shown.len());
+                    (shown, more, s.left_out.clone())
                 }
-                _ => (Vec::new(), 0),
+                _ => (Vec::new(), 0, Vec::new()),
             };
             out.push(Item {
                 mark: mark(false, r.count.is_some()),
@@ -107,6 +134,7 @@ impl HintsScreen {
                 answer: Some(r.answer),
                 files,
                 more,
+                left,
             });
         }
         match self.g.git {
@@ -116,6 +144,7 @@ impl HintsScreen {
                 answer: None,
                 files: Vec::new(),
                 more: 0,
+                left: Vec::new(),
             }),
             GitHints::Read => out.push(Item {
                 mark: None,
@@ -123,6 +152,7 @@ impl HintsScreen {
                 answer: None,
                 files: Vec::new(),
                 more: 0,
+                left: Vec::new(),
             }),
             _ => {}
         }
@@ -133,6 +163,7 @@ impl HintsScreen {
                 answer: None,
                 files: Vec::new(),
                 more: 0,
+                left: Vec::new(),
             });
         }
         out
@@ -152,12 +183,14 @@ impl HintsScreen {
                 None => Action::None,
             };
         }
-        trust_job(ctx, root, false)
+        trust_job(ctx, root, None)
     }
 }
 
-/// Turns hints on or off in the background (the store's lock can wait).
-fn trust_job(ctx: &Ctx, root: PathBuf, on: bool) -> Action {
+/// Turns hints on (for what the dialog showed) or off in the background
+/// (the store's lock can wait).
+fn trust_job(ctx: &Ctx, root: PathBuf, choice: Option<TrustChoice>) -> Action {
+    let on = choice.is_some();
     let dir = match guidance::trust_dir(ctx) {
         Ok(d) => d,
         Err(e) => {
@@ -168,7 +201,10 @@ fn trust_job(ctx: &Ctx, root: PathBuf, on: bool) -> Action {
         }
     };
     Action::spawn(move |r| {
-        let result = guidance::set_trust(&dir, &root, on);
+        let result = match &choice {
+            Some(c) => save_trust(&dir, c),
+            None => guidance::set_trust(&dir, &root, false),
+        };
         r.send(TrustDone { on, result });
     })
 }
@@ -238,23 +274,46 @@ impl Screen for HintsScreen {
 
     fn on_return(&mut self, value: Box<dyn Any>, ctx: &Ctx) -> Action {
         match value.downcast::<TrustChoice>() {
-            Ok(c) => trust_job(ctx, c.root, true),
+            Ok(c) => trust_job(ctx, c.root.clone(), Some(*c)),
             Err(_) => Action::None,
         }
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
+        let msg = match msg.downcast::<guidance::Update>() {
+            Ok(u) => {
+                if u.generation == self.generation {
+                    self.g = u.guidance;
+                }
+                return Action::None;
+            }
+            Err(m) => m,
+        };
         let Ok(done) = msg.downcast::<TrustDone>() else {
             return Action::None;
         };
-        if done.result.is_ok() {
-            self.g.git = if done.on {
-                GitHints::Loading
-            } else {
-                GitHints::Off
-            };
+        let note = trust_note(&done, ctx.theme.ascii);
+        if done.result.is_err() {
+            return note;
         }
-        trust_note(&done, ctx.theme.ascii)
+        // Read the list again for the new setting (GLM F2): the stale
+        // reminders go; while git is read the list says so.
+        self.g.git = if done.on {
+            GitHints::Loading
+        } else {
+            GitHints::Off
+        };
+        self.generation += 1;
+        self.latest
+            .store(self.generation, std::sync::atomic::Ordering::SeqCst);
+        let req = guidance::Request::for_project(
+            ctx,
+            self.generation,
+            self.g.project.clone(),
+            self.g.root.clone(),
+        )
+        .with_latest(self.latest.clone());
+        Action::Batch(vec![note, guidance::job(req)])
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
@@ -298,6 +357,26 @@ impl Screen for HintsScreen {
             if it.more > 0 {
                 lines.push((None, Line::raw(format!("     and {} more", it.more))));
             }
+            if !it.left.is_empty() {
+                lines.push((
+                    None,
+                    Line::raw(format!("     left out, {} not passed:", it.left.len())),
+                ));
+                for (p, why) in it.left.iter().take(FILES_SHOWN) {
+                    let text = clean_line(&format!("{}: {why}", p.to_string_lossy()), a);
+                    lines.push((
+                        None,
+                        Line::raw(format!(
+                            "       {}",
+                            fit(&text, file_w.saturating_sub(2), Fit::Mid, t)
+                        )),
+                    ));
+                }
+                let rest = it.left.len().saturating_sub(FILES_SHOWN);
+                if rest > 0 {
+                    lines.push((None, Line::raw(format!("       and {rest} more"))));
+                }
+            }
         }
         let h = inner.height as usize;
         self.page = h.max(1);
@@ -326,10 +405,14 @@ impl Screen for HintsScreen {
     }
 }
 
-/// Asks before git hints are turned on.
+/// Asks before git hints are turned on. It resolves the code folder and
+/// its repository when it opens (`crate::trust::resolve`), shows them,
+/// and its yes hands back exactly that.
 pub struct TrustDialog {
     root: PathBuf,
-    repo: Option<PathBuf>,
+    /// What is shown and stored, or why the repository cannot be pinned
+    /// (then the yes button refuses).
+    shown: Result<crate::trust::Shown, String>,
     /// 0: Not now (the safe choice, focused first), 1: Turn on.
     focus: usize,
 }
@@ -338,18 +421,18 @@ pub struct TrustDialog {
 pub const TRUST_TEXT: &str = "Git hints make this tool run read-only git commands in this folder to count changes deepsec has not reviewed. A repository's own git settings can make git run programs, so only do this for code you trust.";
 
 impl TrustDialog {
-    pub fn new(root: &Path, repo: Option<&Path>) -> TrustDialog {
+    /// The dialog for root: resolves the folder and its repository now.
+    pub fn new(root: &Path) -> TrustDialog {
         TrustDialog {
             root: root.to_path_buf(),
-            repo: repo.map(Path::to_path_buf),
+            shown: crate::trust::resolve(root).map_err(|e| e.to_string()),
             focus: 0,
         }
     }
 
     /// The dialog for the code folder of these facts; None without one.
     pub fn for_guidance(g: &Guidance) -> Option<TrustDialog> {
-        let root = g.root.as_ref()?;
-        Some(TrustDialog::new(root, g.repo.as_deref()))
+        Some(TrustDialog::new(g.root.as_ref()?))
     }
 
     /// Which button has the focus: 0 not now, 1 turn on.
@@ -387,9 +470,16 @@ impl Screen for TrustDialog {
             }
             // A key held down repeats: only a fresh press turns hints on.
             KeyId::Press if self.focus == 1 && ev.kind == KeyEventKind::Repeat => Action::None,
-            KeyId::Press if self.focus == 1 => Action::PopWith(Box::new(TrustChoice {
-                root: self.root.clone(),
-            })),
+            KeyId::Press if self.focus == 1 => match &self.shown {
+                Ok(shown) => Action::PopWith(Box::new(TrustChoice {
+                    root: self.root.clone(),
+                    shown: shown.clone(),
+                })),
+                Err(e) => Action::err(format!(
+                    "Git hints stay off: the repository here cannot be pinned ({}).",
+                    clean_line(e, _ctx.theme.ascii)
+                )),
+            },
             KeyId::Press | KeyId::Back => Action::Pop,
             _ => Action::None,
         }
@@ -405,24 +495,28 @@ impl Screen for TrustDialog {
         let w = (64.min(area.width.saturating_sub(4)) as usize).saturating_sub(4);
         let label = |l: &str| format!("{l:<13}");
         let value_w = w.saturating_sub(13).max(4);
-        let root = clean_line(&tilde(&self.root), a);
-        let repo = match &self.repo {
-            Some(r) => clean_line(&tilde(r), a).into_string(),
-            None => "none found yet".to_string(),
+        let shown_root = self.shown.as_ref().map_or(&self.root, |s| &s.root);
+        let root = clean_line(&tilde(shown_root), a);
+        let (repo, common) = match &self.shown {
+            Ok(s) => match &s.repo {
+                Some(r) => (
+                    clean_line(&tilde(Path::new(&r.git_dir)), a).into_string(),
+                    r.common
+                        .as_ref()
+                        .map(|c| clean_line(&tilde(Path::new(&c.git_dir)), a).into_string()),
+                ),
+                None => ("none found yet".to_string(), None),
+            },
+            Err(e) => (format!("cannot tell: {}", clean_line(e, a)), None),
         };
-        let mut lines: Vec<Line<'static>> = vec![
-            Line::raw(format!(
-                "{}{}",
-                label("Code folder"),
-                fit(&root, value_w, Fit::Mid, t)
-            )),
-            Line::raw(format!(
-                "{}{}",
-                label("Repository"),
-                fit(&repo, value_w, Fit::Mid, t)
-            )),
-            Line::default(),
-        ];
+        let row =
+            |l: &str, v: &str| Line::raw(format!("{}{}", label(l), fit(v, value_w, Fit::Mid, t)));
+        let mut lines: Vec<Line<'static>> =
+            vec![row("Code folder", &root), row("Repository", &repo)];
+        if let Some(c) = common {
+            lines.push(row("Shared with", &c));
+        }
+        lines.push(Line::default());
         lines.extend(wrap(TRUST_TEXT, w.max(10), 0).into_iter().map(Line::raw));
         lines.push(Line::default());
         lines.push(Line::from(vec![

@@ -15,10 +15,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The oldest git whose behaviour this module relies on: `GIT_CONFIG_COUNT`
-/// (the configuration overrides) arrived in git 2.31. Older git ignores the
-/// variables silently, so it is refused instead of run unprotected.
-pub const MIN_VERSION: (u32, u32) = (2, 31);
+/// The oldest git on which every protection this module relies on exists:
+/// the `--no-lazy-fetch` switch (and `GIT_NO_LAZY_FETCH`) arrived in git
+/// 2.45 (RelNotes/2.45.0: "git --no-lazy-fetch cmd ... disabling lazy
+/// fetching of objects from the promisor remote"); before it, a partial
+/// clone fetches missing objects on access. Everything else is older:
+/// `GIT_CONFIG_COUNT` 2.31, the repository-ownership check 2.35.2. Hooks
+/// defined in the configuration (`hook.<name>.command`) arrived in 2.54;
+/// older git has none to switch off. Older git would ignore the variables
+/// silently, so it is refused instead of run unprotected; and every
+/// command passes `--no-lazy-fetch`, which an older git rejects.
+pub const MIN_VERSION: (u32, u32) = (2, 45);
 
 /// stderr beyond this many bytes is read and dropped (git's own messages are
 /// short; the reason shown for a failure is cut to this).
@@ -129,10 +136,11 @@ impl std::fmt::Display for LocateError {
             LocateError::Version(e) => write!(f, "cannot tell the git version: {e}"),
             LocateError::TooOld { program, found } => write!(
                 f,
-                "{} is {found}; git {}.{} or newer is needed",
-                program.display(),
+                "git hints need git {}.{} or newer (found {} at {})",
                 MIN_VERSION.0,
-                MIN_VERSION.1
+                MIN_VERSION.1,
+                found.strip_prefix("git version ").unwrap_or(found),
+                program.display()
             ),
         }
     }
@@ -157,6 +165,9 @@ pub struct Git {
     env: Vec<(OsString, OsString)>,
     command_timeout: Duration,
     max_output: usize,
+    /// Whether commands get `--no-lazy-fetch` (false only for the version
+    /// probe, so an old git answers its version instead of an error).
+    no_lazy_switch: bool,
 }
 
 /// The first executable `git` in the absolute entries of path_env.
@@ -209,7 +220,7 @@ where
         ("GIT_OPTIONAL_LOCKS", "0"),
         // A partial clone fetches missing objects from its promisor remote on
         // access, through whatever transport the repository names. Measured
-        // on 2.56.1: GIT_NO_LAZY_FETCH stops the fetch (git 2.44 and later),
+        // on 2.56.1: GIT_NO_LAZY_FETCH stops the fetch (git 2.45 and later),
         // and an empty GIT_ALLOW_PROTOCOL refuses every transport (all
         // versions), also when the repository sets protocol.<name>.allow.
         ("GIT_NO_LAZY_FETCH", "1"),
@@ -245,11 +256,12 @@ impl Git {
         I: IntoIterator<Item = (OsString, OsString)>,
     {
         let program = find_git(path_env).ok_or(LocateError::NotFound)?;
-        let git = Git {
+        let mut git = Git {
             program,
             env: child_env(inherited),
             command_timeout,
             max_output,
+            no_lazy_switch: false,
         };
         let deadline = Instant::now() + command_timeout;
         let out = git
@@ -269,7 +281,27 @@ impl Git {
             }));
         }
         match parse_version(&line) {
-            Some(v) if v >= MIN_VERSION => Ok(git),
+            Some(v) if v >= MIN_VERSION => {
+                // The switch must work on this very git, not only by number.
+                git.no_lazy_switch = true;
+                let deadline = Instant::now() + command_timeout;
+                let out = git
+                    .run(
+                        &std::env::temp_dir(),
+                        &[],
+                        &[OsStr::new("version")],
+                        deadline,
+                    )
+                    .map_err(LocateError::Version)?;
+                if out.code != Some(0) {
+                    return Err(LocateError::Version(GitError::Exit {
+                        args: "--no-lazy-fetch version".into(),
+                        code: out.code,
+                        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    }));
+                }
+                Ok(git)
+            }
             Some(_) => Err(LocateError::TooOld {
                 program: git.program,
                 found: line,
@@ -286,7 +318,8 @@ impl Git {
         &self.program
     }
 
-    /// Run `git --no-pager --no-optional-locks --no-replace-objects <args>`
+    /// Run `git --no-pager --no-optional-locks --no-replace-objects
+    /// --no-lazy-fetch <args>`
     /// in dir with the fixed configuration plus extra_config (key, value),
     /// and wait until it ends, the per-command timeout passes or deadline
     /// passes, whichever is first. A non-zero exit is not an error here:
@@ -319,13 +352,8 @@ impl Git {
             // --no-pager: never start core.pager, pager.<cmd> or PAGER
             // (stdout is a pipe anyway, which also suppresses paging).
             .args(["--no-pager", "--no-optional-locks", "--no-replace-objects"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so a timeout kills git and everything it
-            // started.
-            .process_group(0);
+            .args(self.no_lazy_switch.then_some("--no-lazy-fetch"))
+            .args(args);
         let config: Vec<(OsString, OsString)> = FIXED_CONFIG
             .iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)))
@@ -336,120 +364,143 @@ impl Git {
             cmd.env(format!("GIT_CONFIG_KEY_{i}"), k);
             cmd.env(format!("GIT_CONFIG_VALUE_{i}"), v);
         }
-        let mut child = cmd.spawn().map_err(|e| GitError::Spawn {
-            args: shown.clone(),
-            detail: e.to_string(),
-        })?;
-        let Ok(pid) = libc::pid_t::try_from(child.id()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(GitError::Spawn {
-                args: shown,
-                detail: "process id out of range".into(),
-            });
-        };
-        let overflow = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
-        {
-            let tx = tx.clone();
-            let overflow = Arc::clone(&overflow);
-            let cap = self.max_output;
-            std::thread::spawn(move || {
-                let buf = read_capped(stdout, cap, Some(&overflow));
-                let _ = tx.send((true, buf));
-            });
-        }
-        std::thread::spawn(move || {
-            let buf = read_capped(stderr, STDERR_KEEP, None);
-            let _ = tx.send((false, buf));
-        });
+        run_bounded(cmd, shown, deadline, budget, self.max_output)
+    }
+}
 
-        // Wait for the leader to end without reaping it, so its process group
-        // id stays reserved until the group has been killed below.
-        enum End {
-            Exited,
-            TimedOut,
-            Overflow,
-            WaitFailed(io::Error),
-        }
-        let mut pause = Duration::from_micros(200);
-        let end = loop {
-            match exited_unreaped(pid) {
-                Ok(true) => break End::Exited,
-                Ok(false) => {}
-                Err(e) => break End::WaitFailed(e),
-            }
-            if overflow.load(Ordering::SeqCst) {
-                break End::Overflow;
-            }
-            if Instant::now() >= deadline {
-                break End::TimedOut;
-            }
-            std::thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(10));
-        };
-        // Kill whatever is left of the group: git itself on timeout or
-        // overflow, and anything it started that is still there.
-        // SAFETY: killpg only sends a signal. The group is the child's own
-        // (process_group(0)) and its leader has not been reaped yet, so the
-        // id cannot name another group.
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
-        }
-        let status = child.wait();
-        match end {
-            End::Exited => {}
-            End::TimedOut => {
-                return Err(GitError::TimedOut {
-                    args: shown,
-                    after: budget,
-                });
-            }
-            End::Overflow => {
-                return Err(GitError::OutputTooLarge {
-                    args: shown,
-                    limit: self.max_output,
-                });
-            }
-            End::WaitFailed(e) => {
-                return Err(GitError::Spawn {
-                    args: shown,
-                    detail: format!("wait: {e}"),
-                });
-            }
-        }
-        let status = status.map_err(|e| GitError::Spawn {
-            args: shown.clone(),
-            detail: format!("wait: {e}"),
-        })?;
-        // The readers end at end of file. A descendant that left the group
-        // (setsid) could still hold a pipe; wait for it no longer than a
-        // short grace after the deadline.
-        let mut out = None;
-        let mut err = None;
-        let collect_until = deadline.max(Instant::now()) + Duration::from_millis(200);
-        while out.is_none() || err.is_none() {
-            let left = collect_until.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
-                Ok((true, b)) => out = Some(b),
-                Ok((false, b)) => err = Some(b),
-                Err(_) => return Err(GitError::PipeHeldOpen { args: shown }),
-            }
+/// Run cmd with stdin closed, stdout capped at max_output and stderr kept
+/// to its first bytes, in its own process group, until it ends or deadline
+/// passes; then kill whatever is left of the group. The bounded part of
+/// [Git::run], without any of the reader's settings: the enrich checks
+/// (`crate::app::git_scope`) use it with git's real configuration and
+/// environment. shown names the command in errors; budget is the time
+/// reported on a timeout.
+pub fn run_bounded(
+    mut cmd: Command,
+    shown: String,
+    deadline: Instant,
+    budget: Duration,
+    max_output: usize,
+) -> Result<Output, GitError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Its own process group, so a timeout kills git and everything it
+        // started.
+        .process_group(0);
+    let mut child = cmd.spawn().map_err(|e| GitError::Spawn {
+        args: shown.clone(),
+        detail: e.to_string(),
+    })?;
+    let Ok(pid) = libc::pid_t::try_from(child.id()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(GitError::Spawn {
+            args: shown,
+            detail: "process id out of range".into(),
+        });
+    };
+    let overflow = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    {
+        let tx = tx.clone();
+        let overflow = Arc::clone(&overflow);
+        let cap = max_output;
+        std::thread::spawn(move || {
+            let buf = read_capped(stdout, cap, Some(&overflow));
+            let _ = tx.send((true, buf));
+        });
+    }
+    std::thread::spawn(move || {
+        let buf = read_capped(stderr, STDERR_KEEP, None);
+        let _ = tx.send((false, buf));
+    });
+
+    // Wait for the leader to end without reaping it, so its process group
+    // id stays reserved until the group has been killed below.
+    enum End {
+        Exited,
+        TimedOut,
+        Overflow,
+        WaitFailed(io::Error),
+    }
+    let mut pause = Duration::from_micros(200);
+    let end = loop {
+        match exited_unreaped(pid) {
+            Ok(true) => break End::Exited,
+            Ok(false) => {}
+            Err(e) => break End::WaitFailed(e),
         }
         if overflow.load(Ordering::SeqCst) {
-            return Err(GitError::OutputTooLarge {
+            break End::Overflow;
+        }
+        if Instant::now() >= deadline {
+            break End::TimedOut;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
+    };
+    // Kill whatever is left of the group: git itself on timeout or
+    // overflow, and anything it started that is still there.
+    // SAFETY: killpg only sends a signal. The group is the child's own
+    // (process_group(0)) and its leader has not been reaped yet, so the
+    // id cannot name another group.
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL);
+    }
+    let status = child.wait();
+    match end {
+        End::Exited => {}
+        End::TimedOut => {
+            return Err(GitError::TimedOut {
                 args: shown,
-                limit: self.max_output,
+                after: budget,
             });
         }
-        Ok(Output {
-            code: status.code(),
-            stdout: out.unwrap_or_default(),
-            stderr: err.unwrap_or_default(),
-        })
+        End::Overflow => {
+            return Err(GitError::OutputTooLarge {
+                args: shown,
+                limit: max_output,
+            });
+        }
+        End::WaitFailed(e) => {
+            return Err(GitError::Spawn {
+                args: shown,
+                detail: format!("wait: {e}"),
+            });
+        }
     }
+    let status = status.map_err(|e| GitError::Spawn {
+        args: shown.clone(),
+        detail: format!("wait: {e}"),
+    })?;
+    // The readers end at end of file. A descendant that left the group
+    // (setsid) could still hold a pipe; wait for it no longer than a
+    // short grace after the deadline.
+    let mut out = None;
+    let mut err = None;
+    let collect_until = deadline.max(Instant::now()) + Duration::from_millis(200);
+    while out.is_none() || err.is_none() {
+        let left = collect_until.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((true, b)) => out = Some(b),
+            Ok((false, b)) => err = Some(b),
+            Err(_) => return Err(GitError::PipeHeldOpen { args: shown }),
+        }
+    }
+    if overflow.load(Ordering::SeqCst) {
+        return Err(GitError::OutputTooLarge {
+            args: shown,
+            limit: max_output,
+        });
+    }
+    Ok(Output {
+        code: status.code(),
+        stdout: out.unwrap_or_default(),
+        stderr: err.unwrap_or_default(),
+    })
 }
 
 /// Read r to its end. With overflow: stop and set the flag once more than

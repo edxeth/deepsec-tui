@@ -437,12 +437,44 @@ pub fn set_trust(dir: &Path, root: &Path, on: bool) -> Result<(), String> {
     }
 }
 
-fn life(r: &RunRecord) -> Life {
+/// deepsec takes back the file lock of a run that is not known to be
+/// dead once the lock is this old (STALE_LOCK_MS, cli.mjs 72702).
+pub const STALE_LOCK_SECS: i64 = 60 * 60;
+
+/// Whether a recorded run lives, for the advice: its process here is
+/// checked ([run_life]); a run recorded on another machine cannot be, so
+/// it follows deepsec's rule for taking its files back
+/// (isReclaimableLock, cli.mjs 72702-72718): it is [Life::Quiet] once the
+/// newest file lock it holds is [STALE_LOCK_SECS] old, or, when it holds
+/// none, once its record is that old. Without the file records
+/// (`summary` None) it stays [Life::Elsewhere]. `now`: seconds since the
+/// epoch.
+pub fn life_of(r: &RunRecord, summary: Option<&workspace::FileSummary>, now: i64) -> Life {
     match run_life(r.pid, r.hostname.as_deref()) {
         RunLife::Alive => Life::Alive,
         RunLife::Dead => Life::Dead,
-        RunLife::Elsewhere(_) => Life::Elsewhere,
+        RunLife::Elsewhere(_) => {
+            let Some(s) = summary else {
+                return Life::Elsewhere;
+            };
+            let last = s
+                .newest_lock_by_run
+                .get(&r.run_id)
+                .copied()
+                .or_else(|| r.created_at.as_deref().and_then(crate::ui::time::parse_iso));
+            match last {
+                Some(t) if now - t >= STALE_LOCK_SECS => Life::Quiet,
+                _ => Life::Elsewhere,
+            }
+        }
     }
+}
+
+/// Seconds since the epoch now.
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Workspace facts for a project (None: the workspace has no project).
@@ -501,14 +533,18 @@ fn project_facts(
         &setup_read,
         runs.as_ref().ok().map(Vec::as_slice),
     );
+    let now = now_secs();
     let (runs_fact, files, unchecked) = match (&runs, &summary) {
-        (Ok(list), Ok(s)) => (
-            Fact::Known(advice::run_facts(list, life, Some(s))),
-            Fact::Known(s.counts(list, |r| life(r) != Life::Dead)),
-            Fact::Known(s.unchecked_at_least(&Severity::High)),
-        ),
+        (Ok(list), Ok(s)) => {
+            let life = |r: &RunRecord| life_of(r, Some(s), now);
+            (
+                Fact::Known(advice::run_facts(list, life, Some(s))),
+                Fact::Known(s.counts(list, |r| matches!(life(r), Life::Alive | Life::Elsewhere))),
+                Fact::Known(s.unchecked_at_least(&Severity::High)),
+            )
+        }
         (Ok(list), Err(e)) => (
-            Fact::Known(advice::run_facts(list, life, None)),
+            Fact::Known(advice::run_facts(list, |r| life_of(r, None, now), None)),
             Fact::Unknown(e.to_string()),
             Fact::Unknown(e.to_string()),
         ),
@@ -1085,6 +1121,9 @@ pub fn activate(answer: advice::Answer, g: &Guidance, ctx: &Ctx) -> Action {
         advice::Answer::Screen(advice::SCREEN_GUIDE) => {
             Action::Push(Box::new(screens::guide::GuideScreen::new(ctx)))
         }
+        advice::Answer::Screen(advice::SCREEN_GUIDE_SETUP) => Action::Push(Box::new(
+            screens::guide::GuideScreen::at_section(ctx, screens::guide::SETUP_SECTION),
+        )),
         advice::Answer::Screen(advice::SCREEN_PAST_RUNS) if ctx.workspace.is_some() => {
             Action::Push(Box::new(screens::runs::RunsScreen::new(ctx)))
         }

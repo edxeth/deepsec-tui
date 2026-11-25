@@ -56,6 +56,96 @@ pub struct RecipeRef {
     pub file_set: Option<deepsec::FileSet>,
 }
 
+/// The files of a file-set recipe as the user saw them: the one count
+/// every screen shows (from `guidance::SetList`), so Home, the hints list,
+/// the recipes screen, the settings and the Review never disagree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecipeFiles {
+    /// The files this run passes (`SetList::to_check`, at most
+    /// [deepsec::FAILED_LIMIT]), raw bytes, relative to the code folder.
+    pub names: Vec<Vec<u8>>,
+    /// The files the check passes over all its runs
+    /// (`SetList::to_check_total`); the reminder's count.
+    pub total: usize,
+    /// Files never passed, with the reason (`SetList::left_out`).
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A file never passed (raw name) and the reason in plain words.
+pub type LeftOut = (Vec<u8>, String);
+
+impl RecipeFiles {
+    /// The files of a set as the guidance computed it.
+    pub fn of(set: &crate::app::guidance::SetList) -> RecipeFiles {
+        let raw = |p: &std::path::Path| p.as_os_str().as_encoded_bytes().to_vec();
+        RecipeFiles {
+            names: set.to_check.iter().map(|p| raw(p)).collect(),
+            total: set.to_check_total,
+            left_out: set
+                .left_out
+                .iter()
+                .map(|(p, why)| (raw(p), why.clone()))
+                .collect(),
+        }
+    }
+
+    /// Files as a test hands them over: all passed, nothing left out.
+    #[cfg(test)]
+    pub fn listed(names: &[&[u8]]) -> RecipeFiles {
+        RecipeFiles {
+            names: names.iter().map(|n| n.to_vec()).collect(),
+            total: names.len(),
+            left_out: Vec::new(),
+        }
+    }
+
+    /// The names deepsec reads back as the same path, and every name left
+    /// out with its reason: [RecipeFiles::left_out] plus any name of
+    /// `names` a list cannot carry.
+    pub fn split(&self) -> (Vec<Vec<u8>>, Vec<LeftOut>) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut fit = Vec::new();
+        let mut left = self.left_out.clone();
+        for n in &self.names {
+            if !seen.insert(n.as_slice()) {
+                continue;
+            }
+            match deepsec::list_line_unfit(n) {
+                Some(u) => left.push((n.clone(), u.words().to_string())),
+                None => fit.push(n.clone()),
+            }
+        }
+        (fit, left)
+    }
+
+    /// Files the check leaves for its next runs (over the per-run cut).
+    pub fn later(&self) -> usize {
+        self.total.saturating_sub(self.names.len())
+    }
+
+    /// The count in words: "3 files", or "50 of 120 files (at most 50 a
+    /// run; run it again for the next)", with the names left out.
+    pub fn words(&self) -> String {
+        let (fit, left) = self.split();
+        let total = fit.len() + self.later();
+        let mut s = if total > fit.len() {
+            format!(
+                "{} of {total} files (at most {} a run; run it again for the next)",
+                fit.len(),
+                deepsec::FAILED_LIMIT
+            )
+        } else if fit.len() == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{} files", fit.len())
+        };
+        if !left.is_empty() {
+            s.push_str(&format!("; {} left out", left.len()));
+        }
+        s
+    }
+}
+
 /// Command, model step and form values. The form map follows the shared
 /// contract: field id -> raw text; a missing key means deepsec default.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,10 +164,10 @@ pub struct Draft {
     /// as last-used settings, and the recipe's own values never reach the
     /// presets file.
     pub recipe: Option<RecipeRef>,
-    /// The files the user saw when the recipe opened (`SetList::to_check`,
-    /// raw bytes, relative to the code folder), for a recipe with a file
-    /// set; the launch compares the list it makes again with these.
-    pub recipe_files: Option<Vec<Vec<u8>>>,
+    /// The files the user saw when the recipe opened, for a recipe with a
+    /// file set; the launch compares the list it makes again with
+    /// `names`.
+    pub recipe_files: Option<RecipeFiles>,
 }
 
 impl Draft {

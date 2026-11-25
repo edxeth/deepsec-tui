@@ -69,7 +69,7 @@ pub enum Remote {
 
 /// Handed to the Review when the launch found that the file set of its
 /// recipe changed: the set now, raw names (LaunchError::FilesChanged).
-pub struct NewFiles(pub Vec<Vec<u8>>);
+pub struct NewFiles(pub crate::app::draft::RecipeFiles);
 
 /// What the context line says on the Review of a file-set recipe.
 pub const LIST_WRITTEN: &str = "The list of files is written when you start.";
@@ -105,6 +105,10 @@ pub struct ReviewScreen {
     /// Opened from the settings form: Back pops to it. Otherwise (Past
     /// runs) Back replaces the Review with the form.
     from_form: bool,
+    /// A file-set recipe whose Run was pressed: its files are being
+    /// listed again in the background (launch::list::check_job); the draft
+    /// launches when that ends. Run is blocked meanwhile.
+    checking: Option<Draft>,
 }
 
 use crate::app::git_scope::{self, GitFacts, GitRead, env_file_additions};
@@ -467,6 +471,7 @@ impl ReviewScreen {
             program,
             last_cost: None,
             from_form: false,
+            checking: None,
         }
     }
 
@@ -490,7 +495,7 @@ impl ReviewScreen {
     }
 
     /// A recipe that passes a file list: the names the user is shown.
-    fn recipe_files(&self) -> Option<&Vec<Vec<u8>>> {
+    fn recipe_files(&self) -> Option<&crate::app::draft::RecipeFiles> {
         launch::list::file_set(&self.draft)?;
         self.draft.recipe_files.as_ref()
     }
@@ -527,6 +532,9 @@ impl ReviewScreen {
         }
         if self.top_scrolls && !self.top_seen {
             return Some("scroll to the end of the command first".into());
+        }
+        if self.checking.is_some() {
+            return Some(format!("checking the files{}", ctx.theme.g.ellipsis));
         }
         None
     }
@@ -578,6 +586,15 @@ impl ReviewScreen {
                         d.git = Some(git_scope::Confirmed {
                             facts: facts.clone(),
                             branch: branch.clone(),
+                        });
+                    }
+                    // A file-set recipe: its files are listed again off
+                    // the interface thread (trust, git, hashing); the
+                    // launch follows when that ends (GLM F4).
+                    if let Some(job) = launch::list::check_job(&d, ctx) {
+                        self.checking = Some(d);
+                        return Action::spawn(move |r| {
+                            r.send(job());
                         });
                     }
                     Action::Launch(Box::new(d))
@@ -767,6 +784,14 @@ impl ReviewScreen {
                 .as_ref()
                 .map(|w| clean_line(&tilde(&w.data_root), a).into_string())
                 .unwrap_or_else(|| "the data folder".into());
+            // This review reads git (validation info d): say so, and that
+            // it is not the git hints of the code folder.
+            let note = format!(
+                "This review runs git in {data} with that repository's own settings, to check what the push would do (not the git hints of the code folder)."
+            );
+            for l in wrap(&note, w.saturating_sub(2).max(10), 0) {
+                lines.push(Line::raw(format!("  {l}")));
+            }
             let git_row =
                 |lines: &mut Vec<Line<'static>>, label: &str, value: Vec<Span<'static>>| {
                     let mut spans = vec![Span::raw("  "), self.label(ctx, label, GIT_LABEL_W)];
@@ -977,12 +1002,19 @@ impl ReviewScreen {
         }
         let project = launch::project_of(&self.draft, ctx);
         if let Some(p) = project.clone() {
-            let root = ctx
-                .projects
-                .iter()
-                .find(|x| x.id == p)
-                .and_then(|x| x.root_path.as_deref())
-                .map(tilde);
+            // A file-list check names the folder its list is written
+            // against and passed as --root (launch::list::list_root).
+            let root = if launch::list::file_set(&self.draft).is_some() {
+                launch::list::list_root(&self.draft, ctx)
+                    .ok()
+                    .map(|r| tilde(&r))
+            } else {
+                ctx.projects
+                    .iter()
+                    .find(|x| x.id == p)
+                    .and_then(|x| x.root_path.as_deref())
+                    .map(tilde)
+            };
             let p = clean_line(&p, a);
             let text = match root {
                 Some(r) => format!("{p}  ({})", clean_line(&r, a)),
@@ -994,15 +1026,26 @@ impl ReviewScreen {
             let name = deepsec::recipe(&r.id).map_or(r.id.as_str(), |x| x.name);
             row("Recipe", &clean_line(name, a), &mut lines);
         }
-        if let Some(names) = self.recipe_files() {
-            let (fit, left_out) = launch::fit_names(names.iter().map(Vec::as_slice));
-            row("Files", &format!("{} to read", fit.len()), &mut lines);
-            if left_out > 0 {
+        if let Some(files) = self.recipe_files() {
+            let (fit, left) = files.split();
+            let total = fit.len() + files.later();
+            let text = if total > fit.len() {
+                format!(
+                    "{} of {total} to read in this run (at most {}; run it again for the next)",
+                    fit.len(),
+                    deepsec::FAILED_LIMIT
+                )
+            } else {
+                format!("{} to read", fit.len())
+            };
+            row("Files", &text, &mut lines);
+            if !left.is_empty() {
                 row(
                     "Left out",
                     &format!(
-                        "{left_out} {} deepsec cannot read",
-                        if left_out == 1 { "name" } else { "names" }
+                        "{} {} deepsec-tui does not pass (v lists why)",
+                        left.len(),
+                        if left.len() == 1 { "file" } else { "files" }
                     ),
                     &mut lines,
                 );
@@ -1189,6 +1232,22 @@ impl Screen for ReviewScreen {
             }
             Err(m) => m,
         };
+        let msg = match msg.downcast::<launch::list::FilesChecked>() {
+            Ok(done) => {
+                // The files of the pressed draft were listed: launch it.
+                // (A Review that was left gets no message: the app drops it.)
+                return match self.checking.take() {
+                    Some(d)
+                        if d.values.get("files-from").map(std::path::PathBuf::from)
+                            == Some(done.path) =>
+                    {
+                        Action::Launch(Box::new(d))
+                    }
+                    _ => Action::None,
+                };
+            }
+            Err(m) => m,
+        };
         if let Ok(c) = msg.downcast::<LastCost>() {
             self.last_cost = c.0;
         }
@@ -1203,7 +1262,7 @@ impl Screen for ReviewScreen {
             }
             KeyId::Press => self.press(ctx),
             KeyId::Files => match self.recipe_files() {
-                Some(names) => Action::Push(Box::new(files::FilesView::new(names.clone()))),
+                Some(f) => Action::Push(Box::new(files::FilesView::new(f.clone()))),
                 None => Action::None,
             },
             KeyId::ScrollD => {
@@ -1820,6 +1879,9 @@ mod tests {
     // shown, not the fetch URL, without credentials (review F2).
     #[test]
     fn enrich_git_scope_and_push_urls() {
+        if crate::gitfacts::testgit::git_or_skip("enrich_git_scope_and_push_urls").is_none() {
+            return;
+        }
         let tmp = tempfile::TempDir::new().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let outer = root.join("outer");

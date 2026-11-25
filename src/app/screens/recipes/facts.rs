@@ -2,9 +2,8 @@
 //! interface thread: the files whose AI review failed, the wave number of a
 //! new pass and the file source of a stopped change check.
 
-use crate::advice::{self, Interrupted, Life};
+use crate::advice::{self, Interrupted};
 use crate::app::guidance::SetList;
-use crate::app::launch::{RunLife, run_life};
 use crate::workspace::{self, Workspace};
 
 /// What [read] found for one project.
@@ -36,7 +35,7 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
             .as_ref()
             .map(|s| s.passes.next())
             .map_err(Clone::clone),
-        stopped_check: stopped_check(ws, project),
+        stopped_check: stopped_check(ws, project, summary.as_ref().ok()),
     }
 }
 
@@ -53,20 +52,18 @@ pub fn next_pass(ws: &Workspace, project: &str) -> Result<Pass, String> {
         .map_err(|e| e.to_string())
 }
 
-fn life(r: &workspace::RunRecord) -> Life {
-    match run_life(r.pid, r.hostname.as_deref()) {
-        RunLife::Alive => Life::Alive,
-        RunLife::Dead => Life::Dead,
-        RunLife::Elsewhere(_) => Life::Elsewhere,
-    }
-}
-
 /// The source label of the newest process run when it stopped as a check
 /// of chosen files (the run the advice's rerun-direct step names).
-pub fn stopped_check(ws: &Workspace, project: &str) -> Result<Option<Option<String>>, String> {
+pub fn stopped_check(
+    ws: &Workspace,
+    project: &str,
+    summary: Option<&workspace::FileSummary>,
+) -> Result<Option<Option<String>>, String> {
     let list = workspace::list_runs(ws, project).map_err(|e| e.to_string())?;
+    let now = crate::app::guidance::now_secs();
+    let life = |r: &workspace::RunRecord| crate::app::guidance::life_of(r, summary, now);
     Ok(
-        match advice::run_facts(&list.runs, life, None).interrupted {
+        match advice::run_facts(&list.runs, life, summary).interrupted {
             Some(Interrupted::Direct { source, .. }) => Some(source),
             _ => None,
         },

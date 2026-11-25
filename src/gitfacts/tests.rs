@@ -6,9 +6,24 @@ use super::*;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
+
+thread_local! {
+    /// Called by a reading in the middle (after HEAD is read), on the
+    /// thread that reads: tests change the repository there.
+    static MID_READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The hook of [MID_READ] (a no-op when none is set).
+pub(super) fn mid_read() {
+    MID_READ.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
 
 struct Fx {
     tmp: tempfile::TempDir,
@@ -20,6 +35,13 @@ fn path_env() -> OsString {
 }
 
 impl Fx {
+    /// The fixture, or None (after a line on stderr) when no git new
+    /// enough is on PATH: the test then skips.
+    fn new_or_skip(test: &str) -> Option<Fx> {
+        super::testgit::git_or_skip(test)?;
+        Some(Fx::new())
+    }
+
     fn new() -> Fx {
         let tmp = tempfile::TempDir::new().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
@@ -143,7 +165,9 @@ fn set(f: &Fact<FileSet>) -> &FileSet {
 // listed.
 #[test]
 fn staged_unstaged_untracked_renamed_deleted() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("staged_unstaged_untracked_renamed_deleted") else {
+        return;
+    };
     let r = fx.repo("r");
     for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "r.txt"] {
         write(&r.join(f), &format!("{f}\n"));
@@ -174,7 +198,9 @@ fn staged_unstaged_untracked_renamed_deleted() {
 // an unstaged-only change the other way round.
 #[test]
 fn staged_only_and_unstaged_only() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("staged_only_and_unstaged_only") else {
+        return;
+    };
     let r = fx.repo("r");
     write(&r.join("s.txt"), "1\n");
     write(&r.join("w.txt"), "1\n");
@@ -224,7 +250,9 @@ fn push_from_other(fx: &Fx, origin: &Path, file: &str) {
 // commits ahead (not the files the upstream changed, not uncommitted ones).
 #[test]
 fn ahead_and_behind_upstream() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("ahead_and_behind_upstream") else {
+        return;
+    };
     let (origin, w) = origin_and_clone(&fx);
     push_from_other(&fx, &origin, "theirs.txt");
     write(&w.join("mine1.txt"), "1\n");
@@ -262,7 +290,9 @@ fn ahead_and_behind_upstream() {
 // branch point are not in it.
 #[test]
 fn branch_against_moved_default_branch() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("branch_against_moved_default_branch") else {
+        return;
+    };
     let (origin, w) = origin_and_clone(&fx);
     fx.git(&w, &["switch", "-q", "-c", "feature"]);
     write(&w.join("feature.txt"), "f\n");
@@ -292,7 +322,9 @@ fn branch_against_moved_default_branch() {
 // branch are each reported as such, and the rest of the reading still works.
 #[test]
 fn no_upstream_no_remote_no_origin_head() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("no_upstream_no_remote_no_origin_head") else {
+        return;
+    };
     let r = fx.repo("r");
     write(&r.join("a.txt"), "a\n");
     fx.commit_all(&r, "base");
@@ -315,7 +347,9 @@ fn no_upstream_no_remote_no_origin_head() {
 // branch comparison still works.
 #[test]
 fn detached_head() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("detached_head") else {
+        return;
+    };
     let (_origin, w) = origin_and_clone(&fx);
     write(&w.join("x.txt"), "x\n");
     fx.commit_all(&w, "x");
@@ -331,7 +365,9 @@ fn detached_head() {
 // are left out.
 #[test]
 fn project_in_a_subfolder() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("project_in_a_subfolder") else {
+        return;
+    };
     let (origin, w) = origin_and_clone(&fx);
     for d in ["app", "other"] {
         write(&w.join(d).join("tracked.txt"), "1\n");
@@ -365,7 +401,9 @@ fn project_in_a_subfolder() {
 // byte for byte, also when the project folder itself has such a name.
 #[test]
 fn odd_paths_come_back_exactly() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("odd_paths_come_back_exactly") else {
+        return;
+    };
     let r = fx.repo("r");
     let project = r.join(OsStr::from_bytes(b"pro ject\n\xfe"));
     let odd: Vec<&[u8]> = vec![b"bad\xff.txt", b"new\nline.txt", b"with space.txt"];
@@ -403,7 +441,9 @@ fn odd_paths_come_back_exactly() {
 // lists staged and untracked files.
 #[test]
 fn not_a_repository_bare_and_unborn() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("not_a_repository_bare_and_unborn") else {
+        return;
+    };
     let plain = fx.base().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let f = fx.reader().read(&plain);
@@ -442,7 +482,9 @@ fn not_a_repository_bare_and_unborn() {
 // not available (history is cut); the branch and the work tree sets are.
 #[test]
 fn shallow_clone() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("shallow_clone") else {
+        return;
+    };
     let seed = fx.repo("seed");
     for i in 0..3 {
         write(&seed.join(format!("{i}.txt")), "x\n");
@@ -466,7 +508,9 @@ fn shallow_clone() {
 // Requirement: the list is cut at max_files with the rest counted.
 #[test]
 fn list_cap_counts_the_rest() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("list_cap_counts_the_rest") else {
+        return;
+    };
     let r = fx.repo("r");
     for i in 0..5 {
         write(&r.join(format!("{i}.txt")), "x\n");
@@ -486,7 +530,9 @@ fn list_cap_counts_the_rest() {
 // only that fact.
 #[test]
 fn output_cap_degrades_one_fact() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("output_cap_degrades_one_fact") else {
+        return;
+    };
     let r = fx.repo("r");
     write(&r.join("a.txt"), "a\n");
     fx.commit_all(&r, "base");
@@ -519,7 +565,9 @@ fn output_cap_degrades_one_fact() {
 // config includes a FIFO nobody writes, so git blocks opening it.
 #[test]
 fn hanging_git_is_killed_at_the_timeout() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("hanging_git_is_killed_at_the_timeout") else {
+        return;
+    };
     let r = fx.repo("r");
     let fifo = fx.base().join("fifo");
     let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -570,15 +618,13 @@ impl Markers {
     /// filter would still work).
     fn prog(&self, name: &str) -> String {
         let p = self.bin.join(format!("{name}.sh"));
-        std::fs::write(
+        super::testgit::write_program(
             &p,
-            format!(
+            &format!(
                 "#!/bin/sh\ntouch '{}/{name}'\nexec cat\n",
                 self.dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         p.to_str().unwrap().to_string()
     }
 
@@ -748,6 +794,160 @@ fn hostile(fx: &Fx, m: &Markers) -> PathBuf {
     w
 }
 
+// Item 4 (review F7): a change to HEAD or the index during a reading is
+// noticed: one change reads again (the facts are those of the new state),
+// a change on every attempt gives no facts rather than mixed ones.
+#[test]
+fn a_repository_changing_during_the_reading() {
+    let Some(fx) = Fx::new_or_skip("a_repository_changing_during_the_reading") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a\n");
+    fx.commit_all(&r, "base");
+    let home = fx.home.clone();
+    let git = runner::find_git(Some(&path_env())).unwrap();
+    let stage = {
+        let r = r.clone();
+        move |file: &str| {
+            write(&r.join(file), "x\n");
+            let ok = Command::new(&git)
+                .current_dir(&r)
+                .env_clear()
+                .env("HOME", &home)
+                .args(["add", file])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+    };
+    let mut once = Some(stage.clone());
+    MID_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            if let Some(s) = once.take() {
+                s("b.txt");
+            }
+        }))
+    });
+    let f = fx.reader().read(&r);
+    assert_eq!(
+        names(set(&f.staged)),
+        ["b.txt"],
+        "the state after the change"
+    );
+    assert!(set(&f.untracked).files.is_empty());
+
+    let mut n = 0;
+    MID_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            n += 1;
+            stage(&format!("c{n}.txt"));
+        }))
+    });
+    let f = fx.reader().read(&r);
+    MID_READ.with(|h| *h.borrow_mut() = None);
+    assert_eq!(f.staged, Err(NotAvailable::ChangedDuringRead));
+    assert_eq!(f.head, Err(NotAvailable::ChangedDuringRead));
+    assert!(f.repo.is_ok());
+}
+
+// Item 1: git must read the repository the trust binding names: another
+// git folder than the bound one is refused; a linked work tree reads with
+// the main git folder as its common folder, as bound.
+#[test]
+fn git_reads_only_the_bound_repository() {
+    let Some(fx) = Fx::new_or_skip("git_reads_only_the_bound_repository") else {
+        return;
+    };
+    let r = fx.repo("r");
+    fx.commit_all(&r, "base");
+    let repo = fx.reader().read(&r).repo.unwrap();
+    assert_eq!(repo.common_dir, repo.git_dir);
+    let other = Repo {
+        git_dir: fx.base().join("elsewhere.git"),
+        ..repo.clone()
+    };
+    assert!(matches!(
+        same_as_bound(&r, &other),
+        Err(NotAvailable::NotTheTrustedRepository { .. })
+    ));
+    assert_eq!(same_as_bound(&r, &repo), Ok(()));
+    fx.git(&r, &["worktree", "add", "-q", "../wt"]);
+    let f = fx.reader().read(&fx.base().join("wt"));
+    let wt = f.repo.unwrap();
+    assert_eq!(wt.common_dir, r.join(".git"));
+    assert!(f.head.is_ok(), "{:?}", f.head);
+}
+
+/// Every file under dir with a hash of its bytes, its length and its
+/// modification time.
+fn snapshot_bytes(dir: &Path) -> Vec<(PathBuf, u64, u64, SystemTime)> {
+    use std::hash::{Hash, Hasher};
+    snapshot(dir)
+        .into_iter()
+        .map(|(p, len, at)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::fs::read(&p).unwrap_or_default().hash(&mut h);
+            (p, h.finish(), len, at)
+        })
+        .collect()
+}
+
+// Item 3 (review F6): a full reading of a repository with a split index,
+// an untracked cache and an fsmonitor setting leaves every file under .git
+// byte-identical, with the same times; the facts that need the index say
+// why they are not available, the others are read.
+#[test]
+fn split_index_and_caches_leave_the_git_folder_byte_identical() {
+    let Some(fx) = Fx::new_or_skip("split_index_and_caches_leave_the_git_folder_byte_identical")
+    else {
+        return;
+    };
+    let m = Markers::new(&fx.base());
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a\n");
+    write(&r.join("b.txt"), "b\n");
+    fx.commit_all(&r, "base");
+    write(&r.join("a.txt"), "changed\n");
+    write(&r.join("s.txt"), "staged\n");
+    fx.git(&r, &["add", "s.txt"]);
+    write(&r.join("new.txt"), "new\n");
+    age(&r.join("b.txt"));
+    fx.git(&r, &["config", "core.splitIndex", "true"]);
+    fx.git(&r, &["config", "core.untrackedCache", "true"]);
+    fx.git(&r, &["update-index", "--split-index", "--untracked-cache"]);
+    fx.git(&r, &["status", "--porcelain"]);
+    fx.git(&r, &["config", "core.fsmonitor", &m.prog("fsmonitor")]);
+    // Old times, so a freshened file shows.
+    for (p, _, _) in snapshot(&r.join(".git")) {
+        let f = std::fs::File::open(&p).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
+    }
+    let before = snapshot_bytes(&r.join(".git"));
+    assert!(
+        before.iter().any(|(p, ..)| p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("sharedindex.")),
+        "the fixture has a split index"
+    );
+
+    let f = fx.reader().read(&r);
+
+    assert_eq!(m.ran(), Vec::<String>::new());
+    let after = snapshot_bytes(&r.join(".git"));
+    let changed: Vec<_> = after.iter().filter(|e| !before.contains(e)).collect();
+    assert!(changed.is_empty(), "the git folder changed: {changed:?}");
+    assert_eq!(after.len(), before.len(), "files appeared or went away");
+    for fact in [&f.staged, &f.unstaged, &f.untracked] {
+        assert_eq!(fact.as_ref().err(), Some(&NotAvailable::SplitIndex));
+    }
+    assert!(matches!(f.head, Ok(Head::Branch { .. })), "{:?}", f.head);
+}
+
 /// Every file under dir with its length and modification time.
 fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut out = Vec::new();
@@ -772,7 +972,9 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
 // none of them, writes nothing in the git folder, and still gives the facts.
 #[test]
 fn hostile_repository_starts_no_program() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("hostile_repository_starts_no_program") else {
+        return;
+    };
     let m = Markers::new(&fx.base());
     let w = hostile(&fx, &m);
     assert!(m.ran().is_empty(), "setup ran {:?}", m.ran());
@@ -820,7 +1022,9 @@ fn hostile_repository_starts_no_program() {
 // are not available.
 #[test]
 fn partial_clone_does_not_fetch_lazily() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("partial_clone_does_not_fetch_lazily") else {
+        return;
+    };
     let m = Markers::new(&fx.base());
     let seed = fx.repo("seed");
     fx.git(&seed, &["config", "uploadpack.allowFilter", "true"]);
@@ -861,7 +1065,9 @@ fn partial_clone_does_not_fetch_lazily() {
 // GIT_TRACE take no effect.
 #[test]
 fn caller_git_variables_are_dropped() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("caller_git_variables_are_dropped") else {
+        return;
+    };
     let m = Markers::new(&fx.base());
     let r = fx.repo("r");
     write(&r.join("a.txt"), "a\n");
@@ -898,10 +1104,180 @@ fn caller_git_variables_are_dropped() {
     assert!(!trace.exists(), "GIT_TRACE reached git");
 }
 
+// Item 2: a git older than the floor (here a fake that says 2.44.0) is
+// refused with one line that names the version needed; the floor itself is
+// accepted.
+#[test]
+fn git_below_the_floor_is_refused_in_one_line() {
+    let Some(fx) = Fx::new_or_skip("git_below_the_floor_is_refused_in_one_line") else {
+        return;
+    };
+    let bin = fx.base().join("oldbin");
+    std::fs::create_dir_all(&bin).unwrap();
+    super::testgit::write_program(&bin.join("git"), "#!/bin/sh\necho 'git version 2.44.0'\n");
+    let e = Reader::with_env(Some(bin.as_os_str()), [], Options::default()).unwrap_err();
+    assert!(matches!(e, LocateError::TooOld { .. }), "{e:?}");
+    let line = e.to_string();
+    assert!(
+        line.starts_with("git hints need git 2.45 or newer"),
+        "{line}"
+    );
+    assert!(line.contains("2.44.0") && !line.contains('\n'), "{line}");
+    let ok = fx.base().join("okbin");
+    std::fs::create_dir_all(&ok).unwrap();
+    super::testgit::write_program(&ok.join("git"), "#!/bin/sh\necho 'git version 2.45.0'\n");
+    assert!(Reader::with_env(Some(ok.as_os_str()), [], Options::default()).is_ok());
+}
+
+// Item 4: every protection reaches every command. A fake git records the
+// arguments and the environment of the first command of a reading; the
+// expected settings are the list in the module docs, written out here, so
+// removing any one of them (also those another layer backs up, which no
+// behaviour test can tell apart) fails this test.
+#[test]
+fn every_command_gets_every_protection() {
+    let Some(fx) = Fx::new_or_skip("every_command_gets_every_protection") else {
+        return;
+    };
+    let bin = fx.base().join("fakebin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = fx.base().join("fake.log");
+    super::testgit::write_program(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = version ] && {{ echo 'git version 2.56.1'; exit 0; }}; done\n{{ printf 'ARGS:'; for a in \"$@\"; do printf ' %s' \"$a\"; done; echo; env; }} > '{}'\necho 'fatal: not a git repository' >&2\nexit 128\n",
+            log.display()
+        ),
+    );
+    let r = fx.repo("r");
+    let reader = Reader::with_env(
+        Some(bin.as_os_str()),
+        [
+            (OsString::from("HOME"), fx.home.clone().into_os_string()),
+            (OsString::from("PATH"), {
+                let mut p = bin.clone().into_os_string();
+                p.push(":");
+                p.push(path_env());
+                p
+            }),
+            (OsString::from("CARGO_LEAK"), OsString::from("1")),
+            (OsString::from("GIT_DIR"), OsString::from("/elsewhere")),
+        ],
+        Options::default(),
+    )
+    .unwrap();
+    let f = reader.read(&r);
+    assert!(f.repo.is_err());
+    let text = std::fs::read_to_string(&log).unwrap();
+    let args = text.lines().next().unwrap();
+    assert!(
+        args.starts_with(
+            "ARGS: --no-pager --no-optional-locks --no-replace-objects --no-lazy-fetch rev-parse"
+        ),
+        "{args}"
+    );
+    let env: std::collections::BTreeMap<&str, &str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once('='))
+        .collect();
+    for (k, v) in [
+        ("LC_ALL", "C"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_PROTOCOL_FROM_USER", "0"),
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ] {
+        assert_eq!(env.get(k), Some(&v), "{k} in {env:?}");
+    }
+    let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+    let config: Vec<(&str, &str)> = (0..count)
+        .map(|i| {
+            (
+                env[format!("GIT_CONFIG_KEY_{i}").as_str()],
+                env[format!("GIT_CONFIG_VALUE_{i}").as_str()],
+            )
+        })
+        .collect();
+    for want in [
+        ("core.fsmonitor", ""),
+        ("core.hooksPath", "/dev/null"),
+        ("core.untrackedCache", "false"),
+        ("protocol.allow", "never"),
+        ("credential.helper", ""),
+        ("submodule.recurse", "false"),
+        ("log.showSignature", "false"),
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
+    ] {
+        assert!(config.contains(&want), "{want:?} not in {config:?}");
+    }
+    // Only HOME, PATH and the fixed settings: nothing inherited leaks.
+    assert!(!env.keys().any(|k| k.starts_with("CARGO")), "{env:?}");
+    assert!(!env.contains_key("GIT_DIR"), "{env:?}");
+}
+
+// Item 4: replacement refs (refs/replace) do not swap the commits read:
+// HEAD's commit is the real one.
+#[test]
+fn replacement_refs_are_ignored() {
+    let Some(fx) = Fx::new_or_skip("replacement_refs_are_ignored") else {
+        return;
+    };
+    let r = fx.repo("r");
+    write(&r.join("a.txt"), "a\n");
+    fx.commit_all(&r, "real");
+    let real = String::from_utf8(fx.git(&r, &["rev-parse", "HEAD"])).unwrap();
+    let real = real.trim().to_string();
+    write(&r.join("a.txt"), "b\n");
+    fx.commit_all(&r, "other");
+    let other = String::from_utf8(fx.git(&r, &["rev-parse", "HEAD"])).unwrap();
+    fx.git(&r, &["reset", "-q", "--hard", &real]);
+    fx.git(&r, &["replace", &real, other.trim()]);
+    let f = fx.reader().read(&r);
+    match f.head {
+        Ok(Head::Branch { oid, .. }) => assert_eq!(oid, real),
+        h => panic!("{h:?}"),
+    }
+    assert!(set(&f.staged).files.is_empty(), "{:?}", f.staged);
+}
+
+// Item 4: a project that is a submodule reads the submodule's own
+// repository (not the superproject's) and says whose submodule it is.
+#[test]
+fn a_submodule_as_the_project() {
+    let Some(fx) = Fx::new_or_skip("a_submodule_as_the_project") else {
+        return;
+    };
+    let sub = fx.repo("sub");
+    write(&sub.join("s.txt"), "s\n");
+    fx.commit_all(&sub, "s");
+    let sup = fx.repo("super");
+    write(&sup.join("top.txt"), "t\n");
+    fx.commit_all(&sup, "t");
+    fx.git(
+        &sup,
+        &["submodule", "add", "-q", sub.to_str().unwrap(), "lib"],
+    );
+    fx.commit_all(&sup, "add lib");
+    let lib = sup.join("lib");
+    write(&lib.join("s.txt"), "changed\n");
+    write(&sup.join("top.txt"), "changed\n");
+    let f = fx.reader().read(&lib);
+    let repo = f.repo.as_ref().unwrap();
+    assert_eq!(repo.top, lib);
+    assert_eq!(repo.submodule_of.as_deref(), Some(sup.as_path()));
+    assert_eq!(names(set(&f.unstaged)), ["s.txt"]);
+}
+
 // Requirement: git is taken only from absolute PATH entries.
 #[test]
 fn git_only_from_absolute_path_entries() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("git_only_from_absolute_path_entries") else {
+        return;
+    };
     let bin = fx.base().join("relbin");
     std::fs::create_dir_all(&bin).unwrap();
     let real = runner::find_git(Some(&path_env())).unwrap();
@@ -936,7 +1312,9 @@ fn git_only_from_absolute_path_entries() {
 #[test]
 #[ignore = "timing report, slow to set up"]
 fn timing_on_a_large_repository() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("timing_on_a_large_repository") else {
+        return;
+    };
     let (_origin, w) = origin_and_clone(&fx);
     for d in 0..200 {
         for i in 0..100 {

@@ -316,12 +316,15 @@ fn each_recipe_opens_with_the_values_of_the_table() {
         );
         match r.file_list.map(|l| l.set) {
             Some(FileSet::Failed) => {
-                assert_eq!(d.recipe_files, Some(vec![b"broken.ts".to_vec()]));
+                let f = d.recipe_files.as_ref().unwrap();
+                assert_eq!(f.names, vec![b"broken.ts".to_vec()]);
             }
             Some(set) => {
                 let s = g.files.get(set).unwrap();
                 assert!(!s.to_check.is_empty(), "{set:?}");
-                assert_eq!(d.recipe_files, Some(bytes(s)), "{}", r.id);
+                let f = d.recipe_files.as_ref().unwrap();
+                assert_eq!(f.names, bytes(s), "{}", r.id);
+                assert_eq!(f.total, s.to_check_total, "{}", r.id);
             }
             None => assert_eq!(d.recipe_files, None),
         }
@@ -533,6 +536,54 @@ fn screen_with(ctx: &Ctx, g: Option<Guidance>, disk: Option<DiskFacts>) -> Recip
     s
 }
 
+// Brief item 3 (one count): for a set of 60 files to check (more than one
+// run takes) and one symbolic link, Home's reminder, the hints list, the
+// recipes screen and the Review all say 60 to check, 50 in this run, and
+// 1 left out with its reason.
+#[test]
+fn every_screen_shows_the_same_count_of_a_set() {
+    let fx = Fx::new();
+    write(&fx.repo.join("base.ts"), "base");
+    fx.commit_all("base");
+    for i in 0..60 {
+        write(&fx.repo.join(format!("n{i:02}.ts")), "n");
+    }
+    write(&fx.base.join("outside.ts"), "o");
+    std::os::unix::fs::symlink(fx.base.join("outside.ts"), fx.repo.join("link.ts")).unwrap();
+    fx.trust();
+    let ctx = fx.ctx("app");
+    let g = fx.guidance(&ctx);
+    let disk = fx.disk(&ctx);
+    let r = g
+        .advice
+        .reminders
+        .iter()
+        .find(|r| r.id == crate::advice::REMINDER_UNCOMMITTED)
+        .expect("the uncommitted reminder");
+    assert_eq!(r.count, Some(60), "{r:?}");
+    assert!(r.words.contains(", 1 left out"), "{}", r.words);
+
+    let hints = crate::app::screens::hints::HintsScreen::new(g.clone(), &ctx);
+    let mut app = App::new(fx.ctx("app"), Box::new(hints));
+    let s = text(&mut app, 120, 60);
+    // 8 listed, and the other 52 of the 60.
+    assert!(s.contains("and 52 more"), "{s}");
+    assert!(s.contains("left out, 1 not passed"), "{s}");
+    assert!(s.contains("link.ts: "), "{s}");
+
+    let screen = screen_with(&ctx, Some(g.clone()), Some(disk.clone()));
+    let mut app = App::new(fx.ctx("app"), Box::new(screen));
+    let s = text(&mut app, 120, 36);
+    assert!(s.contains("50 of 60 files"), "{s}");
+
+    let d = prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx).unwrap();
+    let review = crate::app::screens::review::ReviewScreen::new(d, &ctx);
+    let mut app = App::new(fx.ctx("app"), Box::new(review));
+    let s = text(&mut app, 160, 40);
+    assert!(s.contains("50 of 60 to read in this run"), "{s}");
+    assert!(s.contains("1 file deepsec-tui does not pass"), "{s}");
+}
+
 // DESIGN.md §5 filter: enter never opens a row the filter hides; with no match nothing opens,
 // and with a match only a shown recipe opens.
 #[test]
@@ -561,7 +612,7 @@ fn the_filter_never_opens_a_hidden_row() {
 fn the_form_shows_the_recipe_and_drops_it_on_another_files_choice() {
     let (fx, ctx, g, disk) = full();
     let d = prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx).unwrap();
-    let n = d.recipe_files.as_ref().unwrap().len();
+    let n = d.recipe_files.as_ref().unwrap().names.len();
     for size in [(80, 24), (120, 36)] {
         let mut ctx = fx.ctx("app");
         ctx.size = size;
@@ -570,7 +621,10 @@ fn the_form_shows_the_recipe_and_drops_it_on_another_files_choice() {
         let s = text(&mut app, size.0, size.1);
         assert!(s.contains("Recipe Check my uncommitted changes"), "{s}");
         assert!(s.contains("Files to read"), "{s}");
-        assert!(s.contains(&format!("{n} (computed by the recipe)")), "{s}");
+        assert!(
+            s.contains(&format!("{n} files (computed by the recipe)")),
+            "{s}"
+        );
         assert!(!s.contains("All waiting files"), "{s}");
         // enter on the row opens the files options; enter picks one.
         press(&mut app, KeyCode::Enter);
@@ -669,8 +723,11 @@ fn the_screen_keeps_the_clip_rule_at_every_size() {
                 assert!(shown.contains("2 files"), "{shown}");
                 // The context line keeps the description first; the names
                 // follow where it has rows for them.
+                // (A part longer than a row wraps between its words, so
+                // "Files:" may end a row before a path longer than one.)
                 if w >= 100 {
-                    assert!(shown.contains("Files: src/"), "{shown}");
+                    assert!(shown.contains("Files:"), "{shown}");
+                    assert!(shown.contains("src/"), "{shown}");
                 }
             }
             if at == ids::CHECK_BRANCH {

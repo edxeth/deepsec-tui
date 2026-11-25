@@ -66,6 +66,9 @@ pub struct FileSummary {
     /// `processing` records per `lockedByRunId`, for records that also
     /// carry `lockedAt`.
     pub processing_by_run: BTreeMap<String, usize>,
+    /// The newest `lockedAt` of those records per run, in seconds since
+    /// the epoch (deepsec takes a lock back an hour after it was taken).
+    pub newest_lock_by_run: BTreeMap<String, i64>,
     /// `processing` records without a lock owner or lock time; deepsec's
     /// `isReclaimableLock` hands them to the next `process`.
     pub processing_unlocked: usize,
@@ -171,8 +174,9 @@ impl FileSummary {
     /// deepsec's `isReclaimableLock`: the lock is abandoned when its run has
     /// no record, its run is `done` or `error`, or its process is gone
     /// (`alive` returns false). deepsec also reclaims a lock older than one
-    /// hour; that rule is left out here, so such files count as in progress
-    /// while their run lives (the advice then waits for the run anyway).
+    /// hour; here that rule decides per run, for a run on another machine
+    /// only (`app::guidance::life_of`: a run whose locks are all that old
+    /// is not alive), so a file of a live run counts as in progress.
     pub fn counts(&self, runs: &[RunRecord], alive: impl Fn(&RunRecord) -> bool) -> FileCounts {
         let mut c = FileCounts {
             waiting: self.pending + self.processing_unlocked,
@@ -299,8 +303,12 @@ pub fn summarize_files_while(
                 }
             }
             Some(FileStatus::Processing) => match (text("lockedByRunId"), text("lockedAt")) {
-                (Some(run), Some(_)) => {
-                    *sum.processing_by_run.entry(run.to_string()).or_insert(0) += 1
+                (Some(run), Some(at)) => {
+                    *sum.processing_by_run.entry(run.to_string()).or_insert(0) += 1;
+                    if let Some(t) = crate::ui::time::parse_iso(at) {
+                        let newest = sum.newest_lock_by_run.entry(run.to_string()).or_insert(t);
+                        *newest = (*newest).max(t);
+                    }
                 }
                 _ => sum.processing_unlocked += 1,
             },

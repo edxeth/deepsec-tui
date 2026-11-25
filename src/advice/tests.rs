@@ -58,6 +58,7 @@ fn base() -> Facts {
                     running: 0,
                     has_full_scan: true,
                     interrupted: None,
+                    ..RunFacts::default()
                 }),
                 files: Fact::Known(files(0, 0)),
                 unchecked_serious: Fact::Known(0),
@@ -169,7 +170,8 @@ fn rule_table() {
             },
             STEP_SETUP_PAUSED,
             false,
-            Answer::Screen(SCREEN_GUIDE),
+            // Brief item 4: the guide at its setup section.
+            Answer::Screen(SCREEN_GUIDE_SETUP),
         ),
         // Review F1 (a): a setup that stopped inside its AI review (limit,
         // failure, interruption) has passed the coverage gate; what is left
@@ -1113,6 +1115,7 @@ fn project_facts() -> impl Strategy<Value = ProjectFacts> {
                 running,
                 has_full_scan,
                 interrupted,
+                ..RunFacts::default()
             }),
     );
     let counts = fact(

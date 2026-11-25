@@ -487,6 +487,52 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
     );
 }
 
+// Item 6 (GLM F3): a run recorded as running on another machine holds the
+// advice on "wait" only as long as deepsec would: once the newest file lock
+// it holds is an hour old, deepsec takes its files back (isReclaimableLock,
+// STALE_LOCK_MS, cli.mjs 72702-72718) and the advice runs it again. Both
+// words say it was started on another machine.
+#[test]
+fn a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale() {
+    let fx = Fx::new("");
+    fx.reviewed("src/a.ts", "a");
+    write_json(
+        &fx.ws_dir.join("data/app/runs/run.json"),
+        &json!({"runId": "20261122100000-run", "projectId": "app", "type": "process",
+            "phase": "running", "createdAt": LATER, "pid": 1,
+            "hostname": "deepsec-tui-test-other-machine", "stats": {}}),
+    );
+    let locked = |at: &str| {
+        write_json(
+            &fx.ws_dir.join("data/app/files/src/b.ts.json"),
+            &json!({"filePath": "src/b.ts", "projectId": "app", "status": "processing",
+                "lockedByRunId": "20261122100000-run", "lockedAt": at,
+                "fileHash": deepsec_content_hash(b"b"), "lastScannedAt": SCANNED,
+                "findings": [], "candidates": [], "analysisHistory": []}),
+        );
+    };
+    // A lock taken moments ago (a time not yet passed): still running there.
+    locked("2999-01-01T00:00:00.000Z");
+    let next = last(&fx.request(1)).advice.next.unwrap();
+    assert_eq!(next.id, STEP_WAIT_RUNNING, "{next:?}");
+    assert!(
+        next.words.contains("started on another machine"),
+        "{next:?}"
+    );
+    // Its newest lock is days old: deepsec takes the file back.
+    locked(LATER);
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert_eq!(next.id, advice::STEP_RERUN_PROCESS, "{next:?}");
+    assert!(
+        next.words.contains("started on another machine"),
+        "{next:?}"
+    );
+    // No lock at all: the record's own age decides.
+    std::fs::remove_file(fx.ws_dir.join("data/app/files/src/b.ts.json")).unwrap();
+    let next = last(&fx.request(3)).advice.next.unwrap();
+    assert_eq!(next.id, advice::STEP_RERUN_PROCESS, "{next:?}");
+}
+
 // Trust is bound to the repository (trust.rs): when the repository at the trusted path changed
 // identity, hints go off, the line says why, and git does not run.
 #[test]

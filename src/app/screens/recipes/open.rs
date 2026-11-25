@@ -12,7 +12,7 @@ use ratatui::text::Line;
 use super::facts::{self, DiskFacts};
 use crate::advice::{Rerun, rerun_of};
 use crate::app::ctx::{Ctx, PiState};
-use crate::app::draft::{Draft, RecipeRef};
+use crate::app::draft::{Draft, RecipeFiles, RecipeRef};
 use crate::app::guidance::{GitHints, Guidance, Request, SetList};
 use crate::app::keys::KeyId;
 use crate::app::screen::{Action, Msg, Screen};
@@ -247,12 +247,7 @@ pub fn prepare(
         id: recipe.id.to_string(),
         file_set: recipe.file_list.map(|l| l.set),
     };
-    let files = set.map(|s| {
-        s.to_check
-            .iter()
-            .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
-            .collect()
-    });
+    let files = set.as_ref().map(RecipeFiles::of);
     load(&settings, context_values, link, files, ctx).map_err(Action::err)
 }
 
@@ -263,7 +258,7 @@ fn load(
     settings: &Settings,
     context_values: deepsec::Values,
     link: RecipeRef,
-    files: Option<Vec<Vec<u8>>>,
+    files: Option<RecipeFiles>,
     ctx: &Ctx,
 ) -> Result<Draft, String> {
     let command = CommandId::from_name(&settings.command)
@@ -374,39 +369,51 @@ fn rerun_direct(
             if !matches!(ctx.pi, PiState::Loaded(_)) {
                 return Err(Action::Push(Box::new(ErrorScreen::pi(ctx, true))));
             }
-            let mut values = deepsec::Values::new();
-            values.insert("diff".into(), git_ref);
-            let settings = Settings {
-                command: CommandId::Process.name().to_string(),
-                model: None,
-                thinking: None,
-                values,
-            };
-            let mut context_values = deepsec::Values::new();
-            if let Some(p) = &ctx.project {
-                context_values.insert("project-id".into(), p.clone());
-                // The code folder deepsec lists the ref's files in (review
-                // P2: without it an undeclared project reads the workspace
-                // folder, cli.mjs 74076-74077).
-                if let Some(ws) = &ctx.workspace
-                    && let Ok(root) = crate::app::guidance::list_root(ws, p)
-                {
-                    context_values.insert(
-                        "root".into(),
-                        absolute(&root, &ctx.start_dir).display().to_string(),
-                    );
-                }
-            }
-            let link = RecipeRef {
-                id: ids::RERUN_DIRECT.to_string(),
-                file_set: None,
-            };
-            load(&settings, context_values, link, None, ctx).map_err(Action::err)
+            let project = ctx.project.as_deref().unwrap_or_default();
+            rerun_check_draft(Some(git_ref), project, ctx).map_err(Action::err)
         }
         Rerun::Lost => Err(Action::warn(
             "deepsec kept no list of the files the stopped check read. Choose them again: open process on Home and pick the files.",
         )),
     }
+}
+
+/// The draft of a stopped change check run again (the recipes screen,
+/// Past runs and the run view): process against `git_ref` (deepsec lists
+/// the ref's files again itself), or with no files chosen yet when no
+/// list was kept. It carries the re-run recipe's link, so it is never
+/// saved as the last-used settings, and the code folder from
+/// [crate::app::launch::list::list_root] as `--root` (review P2: without
+/// it an undeclared project reads the workspace folder, cli.mjs
+/// 74076-74077).
+pub(crate) fn rerun_check_draft(
+    git_ref: Option<String>,
+    project: &str,
+    ctx: &Ctx,
+) -> Result<Draft, String> {
+    let mut values = deepsec::Values::new();
+    if let Some(r) = git_ref {
+        values.insert("diff".into(), r);
+    }
+    let settings = Settings {
+        command: CommandId::Process.name().to_string(),
+        model: None,
+        thinking: None,
+        values,
+    };
+    let mut context_values = deepsec::Values::new();
+    if !project.is_empty() {
+        context_values.insert("project-id".into(), project.to_string());
+    }
+    let link = RecipeRef {
+        id: ids::RERUN_DIRECT.to_string(),
+        file_set: None,
+    };
+    let mut d = load(&settings, context_values, link, None, ctx)?;
+    if let Ok(root) = crate::app::launch::list::list_root(&d, ctx) {
+        d.values.insert("root".into(), root.display().to_string());
+    }
+    Ok(d)
 }
 
 /// Reads the workspace facts a recipe needs, then puts its flow in its own

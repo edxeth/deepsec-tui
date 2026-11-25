@@ -141,7 +141,7 @@ pub(crate) fn check_draft(id: &str, set: FileSet, files: &[&[u8]]) -> Draft {
         id: id.into(),
         file_set: Some(set),
     });
-    d.recipe_files = Some(files.iter().map(|f| f.to_vec()).collect());
+    d.recipe_files = Some(crate::app::draft::RecipeFiles::listed(files));
     d
 }
 
@@ -304,7 +304,7 @@ fn a_set_that_changed_since_the_review_is_refused_with_counts() {
         Err(LaunchError::FilesChanged { added, gone, files }) => {
             assert_eq!((added, gone), (2, 1));
             assert_eq!(
-                files,
+                files.names,
                 vec![b"a.js".to_vec(), b"b.js".to_vec(), b"d.js".to_vec()]
             );
         }
@@ -367,7 +367,7 @@ fn a_name_with_a_newline_is_left_out_and_counted() {
     app.wait_jobs();
     let s = render(&mut app, 120, 36).join("\n");
     assert!(s.contains("2 to read"), "{s}");
-    assert!(s.contains("1 name deepsec cannot read"), "{s}");
+    assert!(s.contains("1 file deepsec-tui does not pass"), "{s}");
 }
 
 // A recipe launch leaves the presets file as it was (plan revision 6),
@@ -432,7 +432,7 @@ fn the_review_of_a_check_shows_its_files() {
     let s = render(&mut app, 200, 50).join("\n");
     assert!(s.contains("Check my uncommitted changes"), "{s}");
     assert!(s.contains("2 to read"), "{s}");
-    assert!(s.contains("1 name deepsec cannot read"), "{s}");
+    assert!(s.contains("1 file deepsec-tui does not pass"), "{s}");
     let lists = fx.root.join("cache/lists");
     assert!(
         s.contains(&format!(

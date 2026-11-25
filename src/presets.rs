@@ -32,9 +32,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -491,73 +490,30 @@ impl StoreFile {
     }
 }
 
-/// An exclusive `flock` on [`LOCK_NAME`] in the store directory, held until drop.
-/// The lock file stays in place (deleting it would let two writers lock two
-/// different files); it is empty and has mode 0600.
+/// An exclusive `flock` on [`LOCK_NAME`] in the store directory, held until drop
+/// (`crate::privfile::lock`: the lock file stays in place, mode 0600, never
+/// through a symbolic link). Never waits without bound (the caller can be the
+/// interface thread, and the holder can be a stopped deepsec-tui): at most
+/// [`LOCK_WAIT`], then Busy (review F22).
 struct DirLock {
-    #[cfg(unix)]
     _file: fs::File,
 }
 
 impl DirLock {
-    #[cfg(unix)]
     fn acquire(dir: &Path) -> Result<DirLock, PresetError> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
         let path = dir.join(LOCK_NAME);
-        let io_err = |op: &'static str, p: &Path| {
-            let p = p.to_path_buf();
-            move |source| PresetError::Io {
-                op,
-                path: p,
-                source,
-            }
-        };
-        create_dir(dir).map_err(io_err("create directory", dir))?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)
-            .map_err(io_err("open lock file", &path))?;
-        // Never wait without bound (the caller can be the interface
-        // thread, and the holder can be a stopped deepsec-tui): non-blocking attempts
-        // until LOCK_WAIT has passed, then Busy (review F22).
-        let deadline = std::time::Instant::now() + LOCK_WAIT;
-        loop {
-            // SAFETY: flock on a file descriptor this function owns; no memory is passed.
-            let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if r == 0 {
-                break;
-            }
-            let e = io::Error::last_os_error();
-            match e.raw_os_error() {
-                Some(libc::EINTR) => continue,
-                Some(code) if code == libc::EWOULDBLOCK => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(PresetError::Busy { path });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                _ => return Err(io_err("lock", &path)(e)),
+        match crate::privfile::lock(dir, LOCK_NAME, LOCK_WAIT) {
+            Ok(file) => Ok(DirLock { _file: file }),
+            Err(crate::privfile::LockError::Busy) => Err(PresetError::Busy { path }),
+            Err(crate::privfile::LockError::Io(op, source)) => {
+                let path = if op == "create directory" {
+                    dir.to_path_buf()
+                } else {
+                    path
+                };
+                Err(PresetError::Io { op, path, source })
             }
         }
-        // Closing the file (drop) releases the lock.
-        Ok(DirLock { _file: file })
-    }
-
-    #[cfg(not(unix))]
-    fn acquire(dir: &Path) -> Result<DirLock, PresetError> {
-        // No advisory lock on this platform: writes stay atomic, but two writers at
-        // the same moment can still lose one update.
-        create_dir(dir).map_err(|source| PresetError::Io {
-            op: "create directory",
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        Ok(DirLock {})
     }
 }
 
@@ -634,71 +590,20 @@ fn check_unique(data: &StoreFile) -> Result<(), String> {
     Ok(())
 }
 
-/// Write `bytes` to a fresh temp file in `dir`, then rename it over `path`.
+/// Write `bytes` atomically over `path` (`crate::privfile::write_private_atomic`:
+/// a fresh 0600 temp file in `dir`, synced, renamed, the folder synced).
 fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), PresetError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let io_err = |op: &'static str, p: &Path| {
-        let p = p.to_path_buf();
-        move |source| PresetError::Io {
+    crate::privfile::write_private_atomic(dir, path, bytes).map_err(|(op, source)| {
+        PresetError::Io {
             op,
-            path: p,
+            path: if op == "create directory" {
+                dir.to_path_buf()
+            } else {
+                path.to_path_buf()
+            },
             source,
         }
-    };
-    create_dir(dir).map_err(io_err("create directory", dir))?;
-    let tmp = dir.join(format!(
-        ".{FILE_NAME}.tmp-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = open_new_private(&tmp).map_err(io_err("create", &tmp))?;
-        file.write_all(bytes).map_err(io_err("write", &tmp))?;
-        file.sync_all().map_err(io_err("sync", &tmp))?;
-        drop(file);
-        fs::rename(&tmp, path).map_err(io_err("rename into place", path))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result?;
-    #[cfg(unix)]
-    fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(io_err("sync directory", dir))?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn create_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn open_new_private(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_new_private(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+    })
 }
 
 #[cfg(test)]

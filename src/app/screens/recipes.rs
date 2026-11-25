@@ -36,6 +36,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 pub use facts::{DiskFacts, failed_set};
+pub(crate) use open::rerun_check_draft;
 pub use open::{Blocked, check_base, check_files};
 
 use super::models::smart_match;

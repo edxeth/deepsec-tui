@@ -23,13 +23,17 @@
 //! # How git is run (runner.rs)
 //!
 //! - The program is looked up once, in the absolute entries of PATH only, and
-//!   its version checked (2.31 or newer, for `GIT_CONFIG_COUNT`).
+//!   its version checked: 2.45 or newer ([MIN_VERSION]; the first git with
+//!   `--no-lazy-fetch`), and `git --no-lazy-fetch version` must succeed on
+//!   that very program. An older git gives one line, "git hints need git
+//!   2.45 or newer (found …)", and no fact.
 //! - The environment is cleared and rebuilt: HOME, XDG_CONFIG_HOME, PATH
 //!   without relative entries, `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`,
 //!   `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, an empty
 //!   `GIT_ALLOW_PROTOCOL` (no transport at all), `GIT_PROTOCOL_FROM_USER=0`,
 //!   `GIT_NO_REPLACE_OBJECTS=1`. No inherited GIT_* variable reaches git.
-//! - Every command gets `--no-pager --no-optional-locks --no-replace-objects`
+//! - Every command gets `--no-pager --no-optional-locks --no-replace-objects
+//!   --no-lazy-fetch`
 //!   and, as command-line configuration (it beats the repository's), an empty
 //!   `core.fsmonitor`, `core.hooksPath=/dev/null`, `core.untrackedCache=false`,
 //!   `protocol.allow=never`, an empty `credential.helper`,
@@ -48,22 +52,51 @@
 //! - stdin is /dev/null, stdout and stderr are pipes (so no pager and no
 //!   terminal prompt), stdout is capped ([Options::max_output]), each command
 //!   has a timeout and the whole reading a budget; at the end of every command
-//!   its process group is killed, so nothing it started outlives it.
+//!   its process group is killed. A descendant that left the group (setsid)
+//!   is not killed; its pipes are waited for at most a short grace, then the
+//!   command fails ([GitError::PipeHeldOpen]) and the reading moves on.
+//!
+//! # Which repository, and when
+//!
+//! The first commands ask git for its git folder and common folder; when
+//! they are not the ones `crate::trust::repository_identity` binds for the
+//! project root (the repository the user was shown when turning hints on),
+//! nothing else is read ([NotAvailable::NotTheTrustedRepository]).
+//!
+//! The facts come from many commands, not one snapshot. The repository's
+//! identity and the status data of HEAD, the index, packed-refs and the
+//! branch ref are compared before and after a reading; a change reads
+//! again once, and a second change gives [NotAvailable::ChangedDuringRead]
+//! for every fact. Work tree files are read live and are not covered: a
+//! file edited during the reading may show in its old or new state.
+//!
+//! # Read-only
+//!
+//! A full reading leaves every file under the git folder byte-identical,
+//! with the same times (tested on a repository with a split index, an
+//! untracked cache and an fsmonitor setting). One thing cannot be read
+//! without a write: git refreshes the time of the shared index file of a
+//! split index (`core.splitIndex`) on every read of the index
+//! (read-cache.c, freshen_shared_index), whatever the lock settings. So
+//! in a git folder with a `sharedindex.*` file the three index facts
+//! (staged, unstaged, untracked) are not read ([NotAvailable::SplitIndex]);
+//! the rest is.
 //!
 //! # The commands, and why each is safe
 //!
 //! Each runs in the project root with the settings above. None of them starts
 //! a program named in the configuration (with fsmonitor off and filter
 //! drivers emptied), none passes file contents to a program, none writes to
-//! the repository (no index refresh is written, no ref updated) and none
-//! contacts a network (no transport is allowed, lazy fetch is off).
+//! the repository (no index refresh is written, no ref updated; a split
+//! index is not read, see above) and none contacts a network (no transport
+//! is allowed, lazy fetch is off).
 //!
 //! | Command | Reads | Why it is safe |
 //! |---|---|---|
 //! | `version` (once, in the temp dir) | nothing | no repository |
 //! | `rev-parse --is-inside-work-tree --is-inside-git-dir --is-bare-repository --is-shallow-repository` | config, HEAD | repository discovery only |
 //! | `config -z --name-only --get-regexp ^(filter\|hook)\.` | config files | prints key names only |
-//! | `rev-parse --show-toplevel`, `--show-prefix`, `--absolute-git-dir` | discovery | prints paths |
+//! | `rev-parse --show-toplevel`, `--show-prefix`, `--absolute-git-dir`, `--path-format=absolute --git-common-dir` | discovery | prints paths |
 //! | `symbolic-ref -q HEAD`, `symbolic-ref -q refs/remotes/origin/HEAD` | refs | local ref read |
 //! | `rev-parse -q --verify --end-of-options <ref>^{commit}` | refs, commits | object lookup |
 //! | `for-each-ref --format=%(refname)%00%(upstream) refs/heads/<branch>` | refs, config | no signature or contents atoms |
@@ -128,6 +161,8 @@
 mod parse;
 mod runner;
 #[cfg(test)]
+pub(crate) mod testgit;
+#[cfg(test)]
 mod tests;
 
 use std::ffi::{OsStr, OsString};
@@ -136,7 +171,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub use parse::FileSet;
-pub use runner::{Git, GitError, LocateError, MIN_VERSION};
+pub use runner::{Git, GitError, LocateError, MIN_VERSION, Output, run_bounded};
 
 use parse::{Collect, RawEntry};
 
@@ -177,6 +212,19 @@ pub enum NotAvailable {
     ShallowClone,
     /// HEAD and the other branch share no commit.
     NoCommonAncestor,
+    /// The index is split (`core.splitIndex`): git refreshes the time of
+    /// the shared index file on every read, so reading it is not read-only.
+    SplitIndex,
+    /// The git folders git reports are not the ones the trust binding
+    /// found (`crate::trust::repository_identity`), so git would read a
+    /// repository the user was not shown. Nothing else is read.
+    NotTheTrustedRepository {
+        git_uses: PathBuf,
+        bound: Option<PathBuf>,
+    },
+    /// HEAD, the index, the refs or the repository changed while the facts
+    /// were read, twice in a row: the sets would mix two moments.
+    ChangedDuringRead,
     /// A git command failed, timed out or printed too much.
     Git(GitError),
 }
@@ -212,6 +260,22 @@ impl std::fmt::Display for NotAvailable {
                 )
             }
             NotAvailable::NoCommonAncestor => write!(f, "the branches share no commit"),
+            NotAvailable::SplitIndex => write!(
+                f,
+                "the index is split (core.splitIndex), and git writes to the git folder when it reads a split index"
+            ),
+            NotAvailable::NotTheTrustedRepository { git_uses, bound } => write!(
+                f,
+                "git uses the git folder {}, not {} that git hints were turned on for",
+                git_uses.display(),
+                bound
+                    .as_ref()
+                    .map_or_else(|| "the one".to_string(), |b| b.display().to_string())
+            ),
+            NotAvailable::ChangedDuringRead => write!(
+                f,
+                "the repository changed while git was read (twice); try again"
+            ),
             NotAvailable::Git(e) => write!(f, "{e}"),
         }
     }
@@ -258,6 +322,9 @@ pub struct Repo {
     /// The repository's git folder (absolute; for a linked work tree its
     /// private folder).
     pub git_dir: PathBuf,
+    /// The common git folder (absolute; the main git folder of a linked
+    /// work tree, else git_dir).
+    pub common_dir: PathBuf,
     /// A shallow clone.
     pub shallow: bool,
     /// Some(superproject folder) when the git folder lies in
@@ -396,6 +463,26 @@ impl Reader {
                 );
             }
         };
+        // The facts come from many commands. HEAD, the index, the refs and
+        // the repository's identity are compared before and after; a
+        // change reads again once, a second change gives no facts.
+        let mut facts = None;
+        for _ in 0..2 {
+            let before = Stamp::now(&root);
+            let f = self.read_once(&root, deadline);
+            if Stamp::now(&root) == before {
+                return f;
+            }
+            facts = Some(f);
+        }
+        let last = facts.expect("read twice");
+        let mut f = Facts::unavailable(last.root, NotAvailable::ChangedDuringRead);
+        f.repo = last.repo;
+        f
+    }
+
+    fn read_once(&self, root: &Path, deadline: Instant) -> Facts {
+        let root = root.to_path_buf();
         let mut run = Run {
             git: &self.git,
             dir: &root,
@@ -406,6 +493,13 @@ impl Reader {
             Ok(r) => r,
             Err(why) => return Facts::unavailable(root.clone(), why),
         };
+        // git must use the repository the trust binding names (the one the
+        // user was shown), not one it found some other way.
+        if let Err(why) = same_as_bound(&root, &repo) {
+            let mut facts = Facts::unavailable(root.clone(), why);
+            facts.repo = Ok(repo);
+            return facts;
+        }
         match run.config_overrides() {
             Ok(extra) => run.extra = extra,
             // Without the list of drivers no further command is run.
@@ -417,12 +511,23 @@ impl Reader {
         }
         let max = self.opts.max_files;
         let head = run.head();
+        #[cfg(test)]
+        tests::mid_read();
         let head_oid = head.as_ref().ok().and_then(Head::oid).map(str::to_string);
         let upstream = run.upstream(&head, repo.shallow);
         let default_branch = run.default_branch(&head, repo.shallow);
-        let staged = run.staged(head_oid.as_deref(), &head, max);
-        let unstaged = run.unstaged(max);
-        let untracked = run.untracked(max);
+        // A split index is refreshed (its shared file's time) by every
+        // command that reads the index: those facts are not read at all.
+        let (staged, unstaged, untracked) = if has_split_index(&repo.git_dir) {
+            let no = || Err(NotAvailable::SplitIndex);
+            (no(), no(), no())
+        } else {
+            (
+                run.staged(head_oid.as_deref(), &head, max),
+                run.unstaged(max),
+                run.untracked(max),
+            )
+        };
         let ahead_of_upstream = run.history_set(&upstream, head_oid.as_deref(), max);
         let since_default_base = run.history_set(&default_branch, head_oid.as_deref(), max);
         Facts {
@@ -540,11 +645,17 @@ impl Run<'_> {
         let git_dir = parse::path_of(parse::one_line(
             &self.ok(&["rev-parse", "--absolute-git-dir"])?,
         ));
+        let common_dir = parse::path_of(parse::one_line(&self.ok(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])?));
         let submodule_of = superproject_of(&git_dir);
         Ok(Repo {
             top,
             prefix,
             git_dir,
+            common_dir,
             shallow: shallow == "true",
             submodule_of,
         })
@@ -895,6 +1006,86 @@ impl Run<'_> {
             head,
         ];
         Ok(self.diff(&args, max)?.1)
+    }
+}
+
+/// The git folder and common folder git reports, compared with the ones
+/// the trust binding finds for root.
+fn same_as_bound(root: &Path, repo: &Repo) -> Result<(), NotAvailable> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let git_uses = canon(&repo.git_dir);
+    let common = canon(&repo.common_dir);
+    let bound = crate::trust::repository_identity(root).ok().flatten();
+    match &bound {
+        Some(id) if Path::new(&id.git_dir) == git_uses && Path::new(id.common_dir()) == common => {
+            Ok(())
+        }
+        _ => Err(NotAvailable::NotTheTrustedRepository {
+            git_uses,
+            bound: bound.map(|id| PathBuf::from(id.git_dir)),
+        }),
+    }
+}
+
+/// What a change during a reading shows in: the repository's identity and
+/// the status data of HEAD, the index, packed-refs and the ref HEAD names.
+/// Read without git. Work tree files are not in it: their reading stays a
+/// live observation (see the module docs).
+#[derive(PartialEq, Eq, Debug)]
+struct Stamp {
+    id: Option<crate::trust::RepoIdentity>,
+    files: Vec<Option<[i64; 6]>>,
+}
+
+impl Stamp {
+    fn now(root: &Path) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        let id = crate::trust::repository_identity(root).ok().flatten();
+        let mut paths = Vec::new();
+        if let Some(id) = &id {
+            let git = Path::new(&id.git_dir);
+            let common = Path::new(id.common_dir());
+            paths.push(git.join("HEAD"));
+            paths.push(git.join("index"));
+            paths.push(common.join("packed-refs"));
+            if let Ok(head) = crate::trust::read_small(&git.join("HEAD"), 255)
+                && let Some(r) = head.strip_prefix(b"ref: ")
+            {
+                let r = r.strip_suffix(b"\n").unwrap_or(r);
+                paths.push(common.join(OsStr::from_bytes(r)));
+            }
+        }
+        let files = paths
+            .iter()
+            .map(|p| {
+                std::fs::symlink_metadata(p).ok().map(|m| {
+                    [
+                        m.ino() as i64,
+                        m.size() as i64,
+                        m.mtime(),
+                        m.mtime_nsec(),
+                        m.ctime(),
+                        m.ctime_nsec(),
+                    ]
+                })
+            })
+            .collect();
+        Stamp { id, files }
+    }
+}
+
+/// Whether the git folder holds a shared index (`sharedindex.<hash>`), the
+/// sign of a split index. git's read_index_from freshens that file's time
+/// on every read (read-cache.c, freshen_shared_index), whatever the lock
+/// settings. A leftover shared file without a split index also counts: the
+/// cost is a fact not read, never a write.
+fn has_split_index(git_dir: &Path) -> bool {
+    match std::fs::read_dir(git_dir) {
+        Ok(entries) => entries
+            .flatten()
+            .any(|e| e.file_name().as_bytes().starts_with(b"sharedindex.")),
+        // Cannot tell: treat it as split, so nothing reads the index.
+        Err(_) => true,
     }
 }
 

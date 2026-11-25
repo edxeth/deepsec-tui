@@ -8,25 +8,25 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use crate::app::ctx::Ctx;
+use crate::app::draft::RecipeFiles;
 use crate::app::keys::{KeyId, Nav, nav};
 use crate::app::screen::{Action, Screen};
-use crate::deepsec::list_line_unfit;
 use crate::ui::clean::clean_line;
 use crate::ui::text::{wrap, wrap_path};
 use crate::ui::widgets::{draw_lines, pane, pane_marks};
 
 pub struct FilesView {
-    /// Every name the Review counted, raw, in its order.
-    names: Vec<Vec<u8>>,
+    /// The files the Review counted, raw, in their order.
+    files: RecipeFiles,
     off: usize,
     len: usize,
     height: usize,
 }
 
 impl FilesView {
-    pub fn new(names: Vec<Vec<u8>>) -> Self {
+    pub fn new(files: RecipeFiles) -> Self {
         FilesView {
-            names,
+            files,
             off: 0,
             len: 0,
             height: 1,
@@ -34,21 +34,23 @@ impl FilesView {
     }
 
     fn lines(&self, cells: usize, ascii: bool) -> Vec<Line<'static>> {
-        let (fit, _) = crate::app::launch::fit_names(self.names.iter().map(Vec::as_slice));
-        let mut seen = std::collections::BTreeSet::new();
-        let left: Vec<(&[u8], &str)> = self
-            .names
-            .iter()
-            .filter(|n| seen.insert(n.as_slice()))
-            .filter_map(|n| list_line_unfit(n).map(|u| (n.as_slice(), u.words())))
-            .collect();
+        let (fit, left) = self.files.split();
         let shown = |n: &[u8]| clean_line(&String::from_utf8_lossy(n), ascii).into_string();
         let mut out = Vec::new();
+        let total = fit.len() + self.files.later();
         let head = match fit.len() {
-            1 => "1 file to read:".to_string(),
-            n => format!("{n} files to read:"),
+            1 => "1 file to read".to_string(),
+            n => format!("{n} files to read"),
         };
-        out.push(Line::raw(head));
+        let head = if total > fit.len() {
+            format!(
+                "{head} in this run, of {total} (at most {}; run it again for the next):",
+                crate::deepsec::FAILED_LIMIT
+            )
+        } else {
+            format!("{head}:")
+        };
+        out.extend(wrap(&head, cells, 0).into_iter().map(Line::raw));
         for n in &fit {
             for l in wrap_path(&shown(n), cells.saturating_sub(2)) {
                 out.push(Line::raw(format!("  {l}")));
@@ -57,18 +59,18 @@ impl FilesView {
         if !left.is_empty() {
             out.push(Line::default());
             let text = format!(
-                "Left out, {} that deepsec cannot read from a list:",
+                "Left out, {} that deepsec-tui does not pass:",
                 match left.len() {
-                    1 => "1 name".to_string(),
-                    n => format!("{n} names"),
+                    1 => "1 file".to_string(),
+                    n => format!("{n} files"),
                 }
             );
             out.extend(wrap(&text, cells, 0).into_iter().map(Line::raw));
             for (n, why) in left {
-                for l in wrap_path(&shown(n), cells.saturating_sub(2)) {
+                for l in wrap_path(&shown(&n), cells.saturating_sub(2)) {
                     out.push(Line::raw(format!("  {l}")));
                 }
-                for l in wrap(why, cells.saturating_sub(4), 0) {
+                for l in wrap(&why, cells.saturating_sub(4), 0) {
                     out.push(Line::raw(format!("    {l}")));
                 }
             }

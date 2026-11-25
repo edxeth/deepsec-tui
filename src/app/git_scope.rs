@@ -124,14 +124,29 @@ pub fn env_file_additions(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
+/// The longest one of these checks may take, and the most it may print.
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const GIT_MAX_OUTPUT: usize = 1024 * 1024;
+
+/// git with the repository's real configuration and the process
+/// environment (these checks must see the real hooks path, URL rewrites
+/// and push settings), but bounded through the git reader's runner
+/// (`crate::gitfacts::run_bounded`): stdin closed, a timeout, an output
+/// cap, its process group killed at the end. None of the reader's
+/// overrides is added. None when git could not run, timed out or printed
+/// too much: every caller treats that as a refusal, never as "not set".
+fn git(dir: &Path, args: &[&str]) -> Option<crate::gitfacts::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir).args(args);
+    let now = std::time::Instant::now();
+    crate::gitfacts::run_bounded(
+        cmd,
+        args.join(" "),
+        now + GIT_TIMEOUT,
+        GIT_TIMEOUT,
+        GIT_MAX_OUTPUT,
+    )
+    .ok()
 }
 
 /// One git config value as git itself reads it (every scope): Ok(None)
@@ -140,28 +155,28 @@ fn config(dir: &Path, args: &[&str]) -> Result<Vec<String>, ()> {
     let mut all = vec!["config"];
     all.extend_from_slice(args);
     match git(dir, &all) {
-        Some(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout)
+        Some(o) if o.code == Some(0) => Ok(String::from_utf8_lossy(&o.stdout)
             .lines()
             .map(str::to_string)
             .collect()),
-        Some(o) if o.status.code() == Some(1) => Ok(Vec::new()),
+        Some(o) if o.code == Some(1) => Ok(Vec::new()),
         _ => Err(()),
     }
 }
 
 /// Git hooks that may run when deepsec commits, rebases and pushes: every
 /// executable file in git's hooks folder (core.hooksPath when set) except
-/// the `.sample` files git installs. Sorted names.
-fn active_hooks(data: &Path) -> (PathBuf, Vec<String>) {
+/// the `.sample` files git installs. Sorted names. None when git cannot
+/// say where its hooks are (the caller refuses).
+fn active_hooks(data: &Path) -> Option<(PathBuf, Vec<String>)> {
     let dir = git(data, &["rev-parse", "--git-path", "hooks"])
-        .filter(|o| o.status.success())
+        .filter(|o| o.code == Some(0))
         .map(|o| {
             let p = String::from_utf8_lossy(&o.stdout)
                 .trim_end_matches(['\n', '\r'])
                 .to_string();
             data.join(p)
-        })
-        .unwrap_or_else(|| data.join(".git/hooks"));
+        })?;
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(Result::ok)
@@ -172,7 +187,7 @@ fn active_hooks(data: &Path) -> (PathBuf, Vec<String>) {
         })
         .unwrap_or_default();
     names.sort();
-    (dir, names)
+    Some((dir, names))
 }
 
 /// The git settings of the data repository that widen or change deepsec's
@@ -251,7 +266,15 @@ pub fn push_settings(data: &Path, ascii: bool) -> Result<Vec<String>, (String, S
             "turn off pushing submodules first".into(),
         ));
     }
-    let (hooks_dir, hooks) = active_hooks(data);
+    let Some((hooks_dir, hooks)) = active_hooks(data) else {
+        return Err((
+            format!(
+                "git could not say where the hooks of {shown} are (it failed, took over {} s or printed too much), so deepsec-tui cannot tell which programs a commit would run. Open this review again.",
+                GIT_TIMEOUT.as_secs()
+            ),
+            "git did not answer".into(),
+        ));
+    };
     if !hooks.is_empty() {
         let names: Vec<String> = hooks
             .iter()
@@ -310,7 +333,7 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
         };
     }
     let top = match git(data, &["rev-parse", "--show-toplevel"]) {
-        Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+        Some(o) if o.code == Some(0) => String::from_utf8_lossy(&o.stdout)
             .trim_end_matches(['\n', '\r'])
             .to_string(),
         _ => return GitRead::Missing,
@@ -334,7 +357,7 @@ pub fn read(data: &Path, ws_dir: &Path, ascii: bool) -> GitRead {
     };
     let push_urls: Vec<String> =
         match git(data, &["remote", "get-url", "--push", "--all", "origin"]) {
-            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            Some(o) if o.code == Some(0) => String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
@@ -446,12 +469,37 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    // Item 10: the checks are bounded: a value git prints beyond the cap
+    // is a refusal, not a setting that is absent or harmless.
+    #[test]
+    fn output_beyond_the_cap_refuses() {
+        if crate::gitfacts::testgit::git_or_skip("output_beyond_the_cap_refuses").is_none() {
+            return;
+        }
+        let (_t, data) = repo();
+        let line = format!("\tpush = refs/heads/{}:refs/heads/x\n", "b".repeat(64));
+        let mut text = std::fs::read_to_string(data.join(".git/config")).unwrap();
+        text.push_str("[remote \"origin\"]\n");
+        for _ in 0..(GIT_MAX_OUTPUT / 64 + 10) {
+            text.push_str(&line);
+        }
+        std::fs::write(data.join(".git/config"), text).unwrap();
+        assert!(
+            !matches!(read(&data, &data, true), GitRead::Facts(_)),
+            "a capped answer must not pass"
+        );
+    }
+
     // Settings that widen the push or run programs refuse
     // enrich with the fix named; push refspecs and remote.pushDefault, which
     // git ignores for deepsec's explicit `git push origin HEAD:<branch>`,
     // are shown (review F14).
     #[test]
     fn push_widening_settings_refuse_or_show() {
+        if crate::gitfacts::testgit::git_or_skip("push_widening_settings_refuse_or_show").is_none()
+        {
+            return;
+        }
         let (_t, data) = repo();
         let GitRead::Facts(f) = read(&data, &data, true) else {
             panic!("a plain repository is fine")
@@ -511,6 +559,9 @@ mod tests {
     // repository that changed since the review (review F3).
     #[test]
     fn recheck_refuses_changed_facts() {
+        if crate::gitfacts::testgit::git_or_skip("recheck_refuses_changed_facts").is_none() {
+            return;
+        }
         let (_t, data) = repo();
         let GitRead::Facts(facts) = read(&data, &data, true) else {
             panic!()

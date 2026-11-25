@@ -179,7 +179,8 @@ fn loading_and_offer_lines() {
         .map(|l| l.text.to_string())
         .collect();
     assert!(t[1].starts_with("Reading git"), "{t:?}");
-    assert!(!h.keys().contains(&KeyId::GitHints));
+    // t turns hints off while they load too (its help says on or off).
+    assert!(h.keys().contains(&KeyId::GitHints));
     let off = vec![reminder(
         advice::REMINDER_GIT_HINTS_OFF,
         "Git hints are off for this project: turn them on to see changes deepsec has not reviewed",
@@ -248,8 +249,7 @@ fn trust_dialog_starts_safe_and_held_enter_never_trusts() {
     ctx.size = (80, 24);
     let mut app = App::new(ctx, Box::new(HomeScreen::new()));
     app.wait_jobs();
-    let repo = code.join(".git");
-    let dialog = TrustDialog::new(&code, Some(&repo));
+    let dialog = TrustDialog::new(&code);
     assert_eq!(dialog.focus(), 0);
     app.push(Box::new(dialog));
     let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -274,7 +274,7 @@ fn trust_dialog_starts_safe_and_held_enter_never_trusts() {
     while app.depth() > 1 {
         press(&mut app, KeyCode::Esc, KeyEventKind::Press);
     }
-    app.push(Box::new(TrustDialog::new(&code, None)));
+    app.push(Box::new(TrustDialog::new(&code)));
     press(&mut app, KeyCode::Right, KeyEventKind::Press);
     for _ in 0..5 {
         press(&mut app, KeyCode::Enter, KeyEventKind::Repeat);
@@ -284,6 +284,170 @@ fn trust_dialog_starts_safe_and_held_enter_never_trusts() {
     press(&mut app, KeyCode::Enter, KeyEventKind::Press);
     assert_eq!(app.titles(), vec!["Home"]);
     assert!(trusted(&app.ctx, &code));
+}
+
+// Item 1: the dialog shows the repository it found when it opened (and the
+// shared git folder of a linked work tree); when another repository is in
+// the folder at the moment the user confirms, nothing is stored and the
+// note says so.
+#[test]
+fn trust_dialog_stores_only_what_it_showed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let code = base.join("code");
+    let fake = |d: &Path| {
+        std::fs::create_dir_all(d.join("objects")).unwrap();
+        std::fs::create_dir_all(d.join("refs")).unwrap();
+        std::fs::write(d.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    };
+    fake(&code.join(".git"));
+    let mut ctx = Ctx::for_tests();
+    ctx.size = (80, 24);
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    app.push(Box::new(TrustDialog::new(&code)));
+    // Replaced while the dialog is open.
+    std::fs::rename(code.join(".git"), base.join("old.git")).unwrap();
+    fake(&code.join(".git"));
+    press(&mut app, KeyCode::Right, KeyEventKind::Press);
+    press(&mut app, KeyCode::Enter, KeyEventKind::Press);
+    assert_eq!(app.titles(), vec!["Home"]);
+    assert!(!trusted(&app.ctx, &code));
+    let note = app.note().map(|n| n.text.clone()).unwrap_or_default();
+    assert!(note.contains("not the one shown"), "{note}");
+
+    // A linked work tree: the shared git folder is shown too.
+    let wt = base.join("wt");
+    let private = base.join("main/.git/worktrees/wt");
+    fake(&base.join("main/.git"));
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("HEAD"), "ref: refs/heads/side\n").unwrap();
+    std::fs::write(private.join("commondir"), "../..\n").unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", private.display())).unwrap();
+    app.push(Box::new(TrustDialog::new(&wt)));
+    let mut t = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    t.draw(|f| app.draw(f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let s: String = (0..24)
+        .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+        .collect();
+    assert!(s.contains("Shared with") && s.contains("main/.git"), "{s}");
+}
+
+fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| app.draw(f)).unwrap();
+    let buf = t.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+        .collect()
+}
+
+/// A Home over a code folder (an empty folder, no repository) of project
+/// app, and the hints list pushed with guidance g for it.
+fn hints_app(code: &Path, mut g: Guidance) -> App {
+    let mut ctx = ctx_with(code.to_str().unwrap());
+    ctx.size = (120, 30);
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    g.root = Some(code.to_path_buf());
+    let h = HintsScreen::new(g, &app.ctx);
+    app.push(Box::new(h));
+    app
+}
+
+// Item 7 (GLM F2, validation defect 8): turning git hints off in the hints
+// list reads the list again at once: the reminders computed from git go,
+// and so does the "on" line.
+#[test]
+fn hints_list_refreshes_when_hints_go_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let code = std::fs::canonicalize(tmp.path()).unwrap();
+    let mut app = hints_app(&code, guidance(GitHints::Read, three_reminders(), "app"));
+    assert!(trusted_after(&mut app, &code, true));
+    let s = screen_text(&mut app, 120, 30);
+    assert!(
+        s.contains("12 files changed") && s.contains("Git hints are on"),
+        "{s}"
+    );
+    press(&mut app, KeyCode::Char('t'), KeyEventKind::Press);
+    assert!(!trusted(&app.ctx, &code));
+    let s = screen_text(&mut app, 120, 30);
+    assert!(!s.contains("12 files changed"), "stale reminder: {s}");
+    assert!(
+        !s.contains("Git hints are on") && !s.contains("Reading git"),
+        "{s}"
+    );
+}
+
+// Item 7: turning git hints on from the hints list reads the list again:
+// the "hints are off" reminder goes, and no loading line stays once the
+// reading ended.
+#[test]
+fn hints_list_refreshes_when_hints_go_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let code = std::fs::canonicalize(tmp.path()).unwrap();
+    let off = reminder(
+        advice::REMINDER_GIT_HINTS_OFF,
+        "Git hints are off for this project: turn them on",
+        None,
+    );
+    let mut app = hints_app(&code, guidance(GitHints::Off, vec![off], "app"));
+    press(&mut app, KeyCode::Char('t'), KeyEventKind::Press);
+    assert_eq!(app.titles().last().map(String::as_str), Some("Git hints"));
+    press(&mut app, KeyCode::Right, KeyEventKind::Press);
+    press(&mut app, KeyCode::Enter, KeyEventKind::Press);
+    assert!(trusted(&app.ctx, &code));
+    let s = screen_text(&mut app, 120, 30);
+    assert!(
+        !s.contains("Git hints are off for this project"),
+        "stale: {s}"
+    );
+    assert!(!s.contains("Reading git"), "{s}");
+    assert!(s.contains("Git hints are on"), "{s}");
+}
+
+// Validation extra (a): on Home, t turns git hints off when they are on,
+// as its help says.
+#[test]
+fn t_on_home_turns_hints_off_when_they_are_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let code = std::fs::canonicalize(tmp.path()).unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(ws.join("data/app")).unwrap();
+    let code = code.join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::write(
+        ws.join("data/app/project.json"),
+        format!(r#"{{"projectId":"app","rootPath":"{}"}}"#, code.display()),
+    )
+    .unwrap();
+    let mut ctx = ctx_with(code.to_str().unwrap());
+    ctx.workspace = Some(Workspace {
+        dir: ws.clone(),
+        config_file: None,
+        data_root: ws.join("data"),
+    });
+    ctx.size = (120, 30);
+    crate::trust::TrustStore::new(&ctx.presets_dir().unwrap())
+        .trust(&code)
+        .unwrap();
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    assert!(trusted(&app.ctx, &code));
+    press(&mut app, KeyCode::Char('t'), KeyEventKind::Press);
+    assert_eq!(app.titles(), vec!["Home"]);
+    assert!(!trusted(&app.ctx, &code));
+}
+
+/// Trust code (or not) in the app's store; answers whether it is trusted.
+fn trusted_after(app: &mut App, code: &Path, on: bool) -> bool {
+    let s = crate::trust::TrustStore::new(&app.ctx.presets_dir().unwrap());
+    if on {
+        s.trust(code).unwrap();
+    }
+    trusted(&app.ctx, code)
 }
 
 /// Text renderings of Home for the record (brief: untrusted, loading, full at
@@ -307,4 +471,46 @@ fn save_loading_renderings() {
         let text = format!(" deepsec-tui  Home\n{}\n", b.join("\n"));
         std::fs::write(dir.join(format!("home-loading-{w}x{rows}.txt")), text).unwrap();
     }
+}
+
+// Item 4 (GLM F5): Home shares one request counter with its gatherings
+// (Request::with_latest): a newer request stops an older one before it
+// reads the file records, so nothing of the older one arrives.
+#[test]
+fn a_superseded_home_gathering_stops_early() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir = tmp.path().join("ws");
+    std::fs::create_dir_all(ws_dir.join("data/app/files")).unwrap();
+    std::fs::write(
+        ws_dir.join("deepsec.config.ts"),
+        "export default { projects: [] };",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("data/app/project.json"),
+        r#"{"projectId":"app","rootPath":"/nonexistent-code"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("data/app/files/a.ts.json"),
+        r#"{"filePath":"a.ts","projectId":"app","status":"pending","findings":[]}"#,
+    )
+    .unwrap();
+    let mut ctx = Ctx::for_tests();
+    ctx.workspace = Some(crate::workspace::discover_with_data_root(&ws_dir, None).unwrap());
+    ctx.project = Some("app".into());
+    let mut h = HomeScreen::new();
+    let old = h.request(&ctx, None);
+    let new = h.request(&ctx, None);
+    let mut got = 0;
+    guidance::gather(&old, |_| {
+        got += 1;
+        true
+    });
+    assert_eq!(got, 0, "a superseded gathering sent an update");
+    guidance::gather(&new, |_| {
+        got += 1;
+        true
+    });
+    assert!(got >= 1);
 }

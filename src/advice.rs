@@ -91,8 +91,14 @@ pub enum SetupFact {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunFacts {
     /// Runs recorded as running whose process lives, or that run on another
-    /// machine (which cannot be checked).
+    /// machine (which cannot be checked) and are not quiet ([Life::Quiet]).
     pub running: usize,
+    /// The machine of a run counted in `running` that was started on
+    /// another machine.
+    pub running_elsewhere: Option<String>,
+    /// The machine of the interrupted run when it was started on another
+    /// machine and went quiet there ([Life::Quiet]).
+    pub interrupted_elsewhere: Option<String>,
     /// A full `scan` record exists.
     pub has_full_scan: bool,
     /// The newest run of a kind stopped before it finished.
@@ -134,6 +140,12 @@ pub enum Life {
     Dead,
     /// Recorded on another machine; cannot be checked.
     Elsewhere,
+    /// Recorded as running on another machine, but quiet there for as long
+    /// as deepsec waits before it takes such a run's files back: every file
+    /// it locked was locked an hour ago or more (isReclaimableLock and
+    /// STALE_LOCK_MS, cli.mjs 72702-72718), or it locked none and its
+    /// record is that old. Treated as stopped.
+    Quiet,
 }
 
 /// Git facts as plain numbers, built by the git reader. Every file set is
@@ -323,6 +335,9 @@ pub const SCREEN_INIT_PROJECT: &str = "init-project";
 pub const SCREEN_TRUST_GIT: &str = "trust-git";
 /// The settings of `scan` (free: regex matchers, no AI).
 pub const SCREEN_SCAN: &str = "scan";
+/// The guide at its setup section (what a pause at the coverage check
+/// means, and what setup again costs).
+pub const SCREEN_GUIDE_SETUP: &str = "guide-setup";
 
 /// The file limit the waiting-files step names (owner decision: process
 /// recipes are prefilled with a limit of 50).
@@ -404,10 +419,17 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
         );
     }
     if runs.running > 0 {
+        let elsewhere = match &runs.running_elsewhere {
+            Some(host) => format!(
+                " (started on another machine, {}; deepsec takes its files back when it has taken none for an hour)",
+                short(host)
+            ),
+            None => String::new(),
+        };
         return step(
             STEP_WAIT_RUNNING,
             format!(
-                "{} still running on this project: wait for it to finish before you start anything else",
+                "{} still running on this project{elsewhere}: wait for it to finish before you start anything else",
                 plural(runs.running, "deepsec run is", "deepsec runs are")
             ),
             false,
@@ -432,7 +454,15 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
         return s;
     }
     if let Some(i) = runs.interrupted.as_ref().filter(|i| rerun_holds(i)) {
-        return rerun_step(i);
+        let mut s = rerun_step(i);
+        if let Some(host) = &runs.interrupted_elsewhere {
+            s.words = one_line(&format!(
+                "{} (it was started on another machine, {}, and has taken no file for an hour)",
+                s.words,
+                short(host)
+            ));
+        }
+        return s;
     }
     let files = match &p.files {
         Fact::Known(f) => f,
@@ -500,6 +530,16 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
             Answer::Screen(SCREEN_SCAN),
         );
     }
+    // A stopped check of chosen files that does not hold the next step
+    // (rerun_holds): nothing waits, but deepsec kept no list of what it was
+    // to read, so "everything checked" would be a guess.
+    if runs.interrupted.is_some() {
+        return cannot_tell(
+            "whether everything was reviewed",
+            "a check of chosen files stopped, and deepsec kept no list of its files",
+            SCREEN_PAST_RUNS,
+        );
+    }
     if files.unknown > 0 {
         return cannot_tell(
             "whether everything was reviewed",
@@ -556,7 +596,7 @@ fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
                 STEP_SETUP_PAUSED,
                 "Setup paused at the coverage check: the first scan found too few places for the AI to read. Read the guide before you run setup again; each try asks the AI for new matchers, which costs money".to_string(),
                 false,
-                Answer::Screen(SCREEN_GUIDE),
+                Answer::Screen(SCREEN_GUIDE_SETUP),
             ));
         }
         SetupFact::NeverRan if has_full_scan => return None,
@@ -954,14 +994,14 @@ fn counted(
                     if t.unknown == 1 { "its" } else { "their" }
                 ));
             }
-            if t.not_checked > 0 {
-                tail.push_str(&format!(", {} could not be checked", t.not_checked));
-            }
-            if t.left_out > 0 {
+            // One "left out" number, as the hints list, the recipes screen
+            // and the Review show it (SetList::left_out holds both kinds,
+            // each with its reason).
+            let left = t.left_out + t.not_checked;
+            if left > 0 {
                 tail.push_str(&format!(
-                    ", {} left out (deepsec-tui does not pass {} to deepsec)",
-                    t.left_out,
-                    if t.left_out == 1 { "it" } else { "them" }
+                    ", {left} left out (deepsec-tui does not pass {}; m lists why)",
+                    if left == 1 { "it" } else { "them" }
                 ));
             }
             if n == 0 {
@@ -1041,44 +1081,49 @@ pub fn run_facts(
 ) -> RunFacts {
     let unfinished = |r: &RunRecord| match r.phase {
         Some(RunPhase::Error) => true,
-        Some(RunPhase::Running) => life(r) == Life::Dead,
+        Some(RunPhase::Running) => matches!(life(r), Life::Dead | Life::Quiet),
         _ => false,
     };
-    let running = runs
+    let is_running = |r: &&RunRecord| {
+        r.phase == Some(RunPhase::Running) && matches!(life(r), Life::Alive | Life::Elsewhere)
+    };
+    let running = runs.iter().filter(is_running).count();
+    let running_elsewhere = runs
         .iter()
-        .filter(|r| r.phase == Some(RunPhase::Running) && life(r) != Life::Dead)
-        .count();
+        .filter(is_running)
+        .find(|r| life(r) == Life::Elsewhere)
+        .map(|r| r.hostname.clone().unwrap_or_default());
     let has_full_scan = runs.iter().any(RunRecord::is_full_scan);
     let newest_process = runs.iter().find(|r| r.kind == Some(RunKind::Process));
     let newest_revalidate = runs
         .iter()
         .find(|r| r.kind == Some(RunKind::Revalidate) && !r.is_triage());
     let newest_triage = runs.iter().find(|r| r.is_triage());
-    let interrupted = if let Some(r) = newest_process.filter(|r| unfinished(r)) {
-        Some(match r.scope() {
-            RunScope::Direct { source } => Interrupted::Direct {
-                run_id: r.run_id.clone(),
-                source,
+    let stopped = newest_process
+        .filter(|r| unfinished(r))
+        .or_else(|| newest_revalidate.filter(|r| unfinished(r)))
+        .or_else(|| newest_triage.filter(|r| unfinished(r)));
+    let interrupted = stopped.map(|r| {
+        let run_id = r.run_id.clone();
+        match (&r.kind, r.scope()) {
+            (Some(RunKind::Process), RunScope::Direct { source }) => Interrupted::Direct {
                 files_left: files.map(|f| f.locked_by(&r.run_id)).unwrap_or(0),
+                run_id,
+                source,
                 list_now: None,
             },
-            _ => Interrupted::Process {
-                run_id: r.run_id.clone(),
-            },
-        })
-    } else if let Some(r) = newest_revalidate.filter(|r| unfinished(r)) {
-        Some(Interrupted::Revalidate {
-            run_id: r.run_id.clone(),
-        })
-    } else {
-        newest_triage
-            .filter(|r| unfinished(r))
-            .map(|r| Interrupted::Triage {
-                run_id: r.run_id.clone(),
-            })
-    };
+            (Some(RunKind::Process), _) => Interrupted::Process { run_id },
+            _ if r.is_triage() => Interrupted::Triage { run_id },
+            _ => Interrupted::Revalidate { run_id },
+        }
+    });
+    let interrupted_elsewhere = stopped
+        .filter(|r| life(r) == Life::Quiet)
+        .map(|r| r.hostname.clone().unwrap_or_default());
     RunFacts {
         running,
+        running_elsewhere,
+        interrupted_elsewhere,
         has_full_scan,
         interrupted,
     }

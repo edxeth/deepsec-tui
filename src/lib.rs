@@ -8,6 +8,7 @@ pub mod config;
 pub mod deepsec;
 pub mod gitfacts;
 pub mod presets;
+pub mod privfile;
 pub mod run;
 pub mod script;
 pub mod startup;

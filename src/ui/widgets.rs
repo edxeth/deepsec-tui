@@ -306,8 +306,16 @@ pub fn context_parts(parts: Vec<Vec<Span<'static>>>, theme: &Theme, cols: u16) -
         if i > 0 {
             next.push(Span::styled(sep.clone(), theme.dim()));
             // A later part wraps whole (DESIGN.md §6); the first may wrap.
+            // A part longer than a row cannot go whole onto one: it keeps
+            // its spaces and wraps between its words, never inside one.
+            let width: usize = part.iter().map(Span::width).sum();
+            let whole = width <= cols.saturating_sub(2) as usize;
             next.extend(part.into_iter().map(|s| {
-                let text = s.content.replace(' ', &NBSP.to_string());
+                let text = if whole {
+                    s.content.replace(' ', &NBSP.to_string())
+                } else {
+                    s.content.into_owned()
+                };
                 Span::styled(text, s.style)
             }));
         } else {
@@ -910,6 +918,27 @@ pub fn marker(glyph: &str, style: Style) -> Span<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Validation defect 4: a later part longer than a row wraps between its
+    // words; the context line never breaks inside a word.
+    #[test]
+    fn a_long_later_part_never_breaks_inside_a_word() {
+        let t = Theme::neutral();
+        let long = "Git could not list these files here (for example there is no upstream or no main branch). The hints list on Home says why.";
+        let parts = vec![
+            vec![Span::raw(
+                "Check this branch the way a pull request shows it.",
+            )],
+            vec![Span::raw(long)],
+        ];
+        let rows = context_rows(&context_parts(parts, &t, 100), 100);
+        let text: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        // Every word of the part is whole in one row.
+        let words: Vec<&str> = text.iter().flat_map(|r| r.split_whitespace()).collect();
+        for w in long.split_whitespace() {
+            assert!(words.contains(&w), "{w:?} broken: {text:?}");
+        }
+    }
 
     // DESIGN.md §4: help first; pairs drop from the right, help and esc back stay.
     #[test]
