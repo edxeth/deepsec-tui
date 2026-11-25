@@ -55,7 +55,12 @@
 //!   from the pid in the run record or the setup lock
 //!   ([crate::app::launch::run_life]: the pid exists and is a deepsec
 //!   process), not from this app's own children. A record from another host
-//!   counts as running.
+//!   counts as running. The process outranks its record while it lives:
+//!   deepsec writes `error` into the record of an interrupted run before
+//!   its process ends (and `done` later), so a record that says `error`
+//!   counts as running while its process lives and as ended once it is gone
+//!   ([advice::run_facts], [crate::workspace::FileSummary::counts], the
+//!   resume check and the project picker's words follow the same rule).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -85,13 +90,14 @@ mod liveness;
 mod request;
 mod root;
 mod sets;
+pub mod watch;
 
 pub use facts::setup_fact;
 use facts::{fill_list_now, project_facts};
 pub use liveness::{STALE_LOCK_SECS, life_of, now_secs};
 pub use request::{Gather, Request, Update};
 use root::checked_root;
-pub use root::list_root;
+pub use root::{list_root, request_root};
 pub use sets::{FileSets, SetList, failed_from_summary, failed_set, set_of_reminder};
 use sets::{Judged, failed_in, own_folders};
 
@@ -130,6 +136,9 @@ pub struct Guidance {
     /// trust is bound to); `None` when there is none or no folder.
     pub repo: Option<PathBuf>,
     pub git: GitHints,
+    /// What these facts were read from, for the cheap change check of a
+    /// screen's refresh ([watch]).
+    pub stamp: watch::Stamp,
 }
 
 /// The trust store's folder: the tool's config folder, where the presets
@@ -148,13 +157,17 @@ pub fn job(req: Request) -> Action {
 /// returns false when nobody listens any more; the job stops then.
 pub fn gather(req: &Request, mut send: impl FnMut(Update) -> bool) {
     let keep_going = || req.current();
+    // Taken before anything is read: a change during the reading shows
+    // at the next look.
+    let mut stamp = watch::Stamp::before(req);
     let mut summary = None;
     let workspace = match &req.workspace {
         Some(ws) => {
             let project = match req.project.as_deref() {
                 Some(id) => match project_facts(ws, id, &keep_going) {
-                    Some((p, s)) => {
+                    Some((p, s, lives)) => {
                         summary = s;
+                        stamp.set_lives(lives);
                         Some(p)
                     }
                     // Superseded: nobody wants this result.
@@ -197,6 +210,7 @@ pub fn gather(req: &Request, mut send: impl FnMut(Update) -> bool) {
         FileSets::default(),
         repo.clone(),
         hints.clone(),
+        stamp.clone(),
     );
     if !send(Update {
         generation: req.generation,
@@ -218,7 +232,8 @@ pub fn gather(req: &Request, mut send: impl FnMut(Update) -> bool) {
     if let Some(WorkspaceFacts { project: Some(p) }) = facts.workspace.as_mut() {
         fill_list_now(p, |set| files.get(set).map(|s| s.to_check_total));
     }
-    let last = guidance(req, &facts, files, repo, GitHints::Read);
+    stamp.set_listed(root, &files);
+    let last = guidance(req, &facts, files, repo, GitHints::Read, stamp);
     send(Update {
         generation: req.generation,
         guidance: last,
@@ -231,6 +246,7 @@ fn guidance(
     files: FileSets,
     repo: Option<PathBuf>,
     git: GitHints,
+    stamp: watch::Stamp,
 ) -> Guidance {
     let mut advice = advice::advise(facts);
     // The advice offers git hints in one line; say why they are off when
@@ -266,6 +282,7 @@ fn guidance(
         root: req.root.clone(),
         repo,
         git,
+        stamp,
     }
 }
 
@@ -421,12 +438,16 @@ fn read_git(
     };
     // The workspace's own files inside the code folder are not code
     // changes (review P2: its config, lockfile and package files).
+    // They are taken out before any count is made: the headline, the
+    // breakdown and the list count one set (real run, difference 4).
     let own = own_folders(ws, root);
+    let is_own = |p: &Path| own.iter().any(|o| p.starts_with(o));
+    // The files of one git list that are counted: not the workspace's own.
+    let counted = |s: &gitfacts::FileSet| s.files.iter().filter(|p| !is_own(p)).count() + s.more;
     let build = |files: Vec<PathBuf>, more: usize, deleted: usize| -> (SetList, advice::FileSet) {
-        let mut files: Vec<PathBuf> = files
-            .into_iter()
-            .filter(|p| !own.iter().any(|o| p.starts_with(o)))
-            .collect();
+        let before = files.len();
+        let mut files: Vec<PathBuf> = files.into_iter().filter(|p| !is_own(p)).collect();
+        let workspace = before - files.len();
         // A stable order (byte order of the names), so that the cut at
         // the limit takes the same files until they are reviewed.
         files.sort_by(|a, b| {
@@ -480,6 +501,7 @@ fn read_git(
                 files: n,
                 review,
                 complete: more == 0,
+                workspace,
             },
         )
     };
@@ -515,9 +537,9 @@ fn read_git(
             );
             sets.uncommitted = Some(list);
             Fact::Known(Uncommitted {
-                staged: st.total(),
-                unstaged: un.total(),
-                new: new.total(),
+                staged: counted(st),
+                unstaged: counted(un),
+                new: counted(new),
                 set,
             })
         }
@@ -545,7 +567,18 @@ fn read_git(
                     set,
                 }
             }
-            (Err(e), _) | (_, Err(e)) => {
+            // The counts without the files (a split index): show what is
+            // known and why the files are not listed.
+            (Ok(ab), Err(e)) => {
+                sets.unlisted(&[Set::Unpushed], &not_available(e));
+                Upstream::Counted {
+                    name: refname_short(&t.refname),
+                    ahead: ab.ahead as usize,
+                    behind: Some(ab.behind as usize),
+                    why: not_available(e),
+                }
+            }
+            (Err(e), _) => {
                 sets.unlisted(&[Set::Unpushed], &not_available(e));
                 Upstream::Unknown(not_available(e))
             }
@@ -586,7 +619,16 @@ fn read_git(
                     set,
                 }
             }
-            (Err(e), _) | (_, Err(e)) => {
+            (Ok(ab), Err(e)) => {
+                sets.unlisted(&[Set::Branch], &not_available(e));
+                BranchVsDefault::Counted {
+                    default_name: refname_short(&t.refname),
+                    ahead: ab.ahead as usize,
+                    behind: Some(ab.behind as usize),
+                    why: not_available(e),
+                }
+            }
+            (Err(e), _) => {
                 sets.unlisted(&[Set::Branch], &not_available(e));
                 BranchVsDefault::Unknown(not_available(e))
             }

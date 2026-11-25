@@ -155,6 +155,11 @@ impl App {
                 self.ctx.size = (w, h);
                 Outcome::Continue
             }
+            Event::FocusGained => {
+                let id = self.top_id();
+                let a = self.with_top(|s, ctx| s.on_focus(ctx));
+                self.apply(id, a)
+            }
             _ => Outcome::Continue,
         }
     }

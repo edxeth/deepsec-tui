@@ -65,6 +65,7 @@ fn guidance(git: GitHints, reminders: Vec<Reminder>, project: &str) -> Guidance 
         root: Some(PathBuf::from("/code")),
         repo: None,
         git,
+        stamp: Default::default(),
     }
 }
 
@@ -95,7 +96,7 @@ fn three_reminders() -> Vec<Reminder> {
 
 fn home_with(g: Guidance) -> HomeScreen {
     let mut h = HomeScreen::new();
-    h.generation = 1;
+    let _ = h.gather.next(&Ctx::for_tests());
     assert!(h.take_update(Update {
         generation: 1,
         guidance: g,
@@ -205,9 +206,9 @@ fn stale_update_is_dropped_when_the_project_changes() {
     });
     let mut h = HomeScreen::new();
     let _ = h.on_enter(&ctx);
-    let old = h.generation;
+    let old = h.gather.generation();
     let _ = h.on_return(Box::new(ProjectChosen("other".into())), &ctx);
-    assert!(h.generation > old);
+    assert!(h.gather.generation() > old);
     let stale = Update {
         generation: old,
         guidance: guidance(GitHints::Off, Vec::new(), "app"),
@@ -215,7 +216,7 @@ fn stale_update_is_dropped_when_the_project_changes() {
     let _ = h.on_message(Box::new(stale), &ctx);
     assert!(h.guidance().is_none(), "a stale update was shown");
     let fresh = Update {
-        generation: h.generation,
+        generation: h.gather.generation(),
         guidance: guidance(GitHints::Off, Vec::new(), "other"),
     };
     let _ = h.on_message(Box::new(fresh), &ctx);
@@ -513,4 +514,224 @@ fn a_superseded_home_gathering_stops_early() {
         true
     });
     assert!(got >= 1);
+}
+
+/// A workspace of project app with a finished full scan and one file
+/// record, for the refresh tests; Home on top in an app at 120x30.
+fn refresh_app(status: &str) -> (tempfile::TempDir, PathBuf, App) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let ws = base.join("ws");
+    let code = base.join("code");
+    std::fs::create_dir_all(ws.join("data/app/runs")).unwrap();
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::write(code.join("a.ts"), "a").unwrap();
+    std::fs::write(
+        ws.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: "../code" }] };"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("data/app/project.json"),
+        format!(r#"{{"projectId":"app","rootPath":"{}"}}"#, code.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("data/app/runs/scan.json"),
+        r#"{"runId":"20261120100000-scan","projectId":"app","type":"scan","phase":"done","createdAt":"2026-11-20T10:00:00.000Z","stats":{}}"#,
+    )
+    .unwrap();
+    write_record(&ws, status);
+    let mut ctx = ctx_with(code.to_str().unwrap());
+    ctx.workspace = Some(crate::workspace::discover_with_data_root(&ws, None).unwrap());
+    ctx.size = (120, 30);
+    // A deepsec that is found (never run here).
+    let program = base.join("deepsec");
+    crate::testprog::write_program(
+        &program,
+        "#!/bin/sh
+exit 0
+",
+    );
+    ctx.program = program.into_os_string();
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    (tmp, ws, app)
+}
+
+fn write_record(ws: &Path, status: &str) {
+    std::fs::create_dir_all(ws.join("data/app/files")).unwrap();
+    std::fs::write(
+        ws.join("data/app/files/a.ts.json"),
+        format!(
+            r#"{{"filePath":"a.ts","projectId":"app","status":"{status}","fileHash":"{}","lastScannedAt":"2026-11-20T10:00:00.000Z","findings":[]}}"#,
+            crate::workspace::deepsec_content_hash(b"a")
+        ),
+    )
+    .unwrap();
+}
+
+// Real run (difference 3): a change made outside the tool shows on Home without leaving it,
+// when the terminal regains focus (a cheap look, then a gathering on a change).
+#[test]
+fn home_reads_the_facts_again_when_the_terminal_regains_focus() {
+    let (_tmp, ws, mut app) = refresh_app("pending");
+    let s = screen_text(&mut app, 120, 30);
+    assert!(s.contains("1 file waits"), "{s}");
+    write_record(&ws, "analyzed");
+    // Nothing changes by itself before a look.
+    app.poll_jobs();
+    assert!(screen_text(&mut app, 120, 30).contains("1 file waits"));
+    app.handle_event(crossterm::event::Event::FocusGained);
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(!s.contains("1 file waits"), "stale after focus: {s}");
+}
+
+// Real run (difference 3): a run started outside the tool, and its process ending, show on Home
+// on the timer (every CHECK_EVERY): the record is a file change, the end of the process is
+// not, so the look checks the processes the facts depended on.
+#[test]
+fn home_reads_the_facts_again_on_its_timer() {
+    let (_tmp, ws, mut app) = refresh_app("pending");
+    assert!(screen_text(&mut app, 120, 30).contains("1 file waits"));
+    // A live process named deepsec, killed even when an assertion fails
+    // (its output is not the test harness's, so a failure cannot hang it).
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Kill(
+        std::process::Command::new("sh")
+            .args(["-c", "while :; do sleep 1; done", "deepsec"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::fs::write(
+        ws.join("data/app/runs/run.json"),
+        format!(
+            r#"{{"runId":"20261122100000-run","projectId":"app","type":"process","phase":"running","createdAt":"2026-11-22T10:00:00.000Z","pid":{},"stats":{{}}}}"#,
+            child.0.id()
+        ),
+    )
+    .unwrap();
+    // Before the interval a tick does nothing.
+    app.tick();
+    app.wait_jobs();
+    assert!(screen_text(&mut app, 120, 30).contains("1 file waits"));
+    std::thread::sleep(guidance::watch::CHECK_EVERY);
+    app.tick();
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(s.contains("still running"), "{s}");
+    // The process ends; no file changes.
+    let _ = child.0.kill();
+    let _ = child.0.wait();
+    std::thread::sleep(guidance::watch::CHECK_EVERY);
+    app.tick();
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(!s.contains("still running"), "{s}");
+}
+
+// The refresh is cheap first and one at a time: a look with no change gathers nothing, a
+// second look while one is going starts nothing, and a quiet gathering sends only its last
+// update (the old lines stay until the new ones are ready).
+#[test]
+fn a_look_without_a_change_gathers_nothing_and_one_runs_at_a_time() {
+    let (_tmp, ws, app) = refresh_app("pending");
+    let ctx = &app.ctx;
+    let req = Request::new(ctx, 1);
+    let mut got = Vec::new();
+    guidance::gather(&req, |u| {
+        got.push(u);
+        true
+    });
+    let g = got.pop().unwrap().guidance;
+    assert!(!guidance::watch::changed(&req, &g));
+    write_record(&ws, "analyzed");
+    assert!(guidance::watch::changed(&req, &g));
+    let mut w = guidance::watch::Watch::default();
+    let make = |_| Request::new(ctx, 1);
+    assert!(w.focus(Some(&g), make).is_some());
+    assert!(w.busy());
+    assert!(w.focus(Some(&g), make).is_none());
+    assert!(w.tick(Some(&g), make).is_none());
+    assert!(!w.looked(&guidance::watch::Looked(false)));
+    assert!(!w.busy());
+}
+
+// The hints list and the recipes screen read the facts again by themselves too, while they are
+// on top (real run, difference 3).
+#[test]
+fn the_hints_list_and_the_recipes_screen_read_the_facts_again() {
+    let (_tmp, ws, mut app) = refresh_app("pending");
+    let mut got = Vec::new();
+    guidance::gather(&Request::new(&app.ctx, 1), |u| {
+        got.push(u);
+        true
+    });
+    let g = got.pop().unwrap().guidance;
+    let h = HintsScreen::new(g, &app.ctx);
+    app.push(Box::new(h));
+    assert!(screen_text(&mut app, 120, 30).contains("1 file waits"));
+    write_record(&ws, "analyzed");
+    app.handle_event(crossterm::event::Event::FocusGained);
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(!s.contains("1 file waits"), "hints list: {s}");
+
+    // The recipes screen: the failed-files recipe counts the failed file.
+    let (_tmp, ws, mut app) = refresh_app("error");
+    app.push(Box::new(RecipesScreen::new(&app.ctx)));
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(s.contains("1 file"), "{s}");
+    write_record(&ws, "analyzed");
+    app.handle_event(crossterm::event::Event::FocusGained);
+    app.wait_jobs();
+    let s = screen_text(&mut app, 120, 30);
+    assert!(!s.contains("1 file"), "recipes screen: {s}");
+}
+
+// Review round 2, Astra F2 (the rest): Home asks the one root function for the folder of its
+// request, so the trust dialog offers the folder deepsec reads (the config's declared root),
+// not the one project.json names.
+#[test]
+fn home_offers_trust_for_the_folder_deepsec_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let ws = base.join("ws");
+    let code = base.join("declared-code");
+    let other = base.join("summary-code");
+    std::fs::create_dir_all(ws.join("data/app")).unwrap();
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        ws.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: "../declared-code" }] };"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("data/app/project.json"),
+        format!(r#"{{"projectId":"app","rootPath":"{}"}}"#, other.display()),
+    )
+    .unwrap();
+    let mut ctx = Ctx::for_tests();
+    ctx.workspace = Some(crate::workspace::discover_with_data_root(&ws, None).unwrap());
+    ctx.size = (120, 30);
+    let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+    app.wait_jobs();
+    press(&mut app, KeyCode::Char('t'), KeyEventKind::Press);
+    assert_eq!(app.titles(), vec!["Home", "Git hints"]);
+    let s = screen_text(&mut app, 120, 30);
+    assert!(s.contains("declared-code"), "{s}");
+    assert!(!s.contains("summary-code"), "{s}");
 }

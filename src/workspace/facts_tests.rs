@@ -423,6 +423,10 @@ fn file_summary_counts_waiting_files_and_unchecked_findings() {
         }
     );
     assert_eq!(sum.locked_by("dead"), 1);
+    // Real run: a run whose record says error while its process lives
+    // still holds its files (deepsec writes done later).
+    let runs = vec![run("live", "error"), run("dead", "error")];
+    assert_eq!(sum.counts(&runs, |r| r.run_id == "live"), counts);
 }
 
 fn list_runs_fixture(id: &str) -> RunRecord {

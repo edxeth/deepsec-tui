@@ -1260,14 +1260,19 @@ fn same_as_granted(
 /// the status data of HEAD, the index, packed-refs and the ref HEAD names.
 /// Read without git. Work tree files are not in it: their reading stays a
 /// live observation (see the module docs).
-#[derive(PartialEq, Eq, Debug)]
-struct Stamp {
+///
+/// Also the cheap change check of Home's refresh
+/// (`app::guidance::watch`): taken without running git, so it is safe
+/// for any folder.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Stamp {
     id: Option<crate::trust::RepoIdentity>,
     files: Vec<Option<[i64; 6]>>,
 }
 
 impl Stamp {
-    fn now(root: &Path) -> Stamp {
+    /// The stamp of the repository at `root` now (no git command runs).
+    pub fn now(root: &Path) -> Stamp {
         use std::os::unix::fs::MetadataExt;
         let id = crate::trust::repository_identity(root).ok().flatten();
         let mut paths = Vec::new();

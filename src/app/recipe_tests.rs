@@ -64,6 +64,13 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
 /// A repository with one commit (a.js, b.js, .gitignore with .deepsec/),
 /// the workspace .deepsec in it with project web-store whose code folder
 /// is the repository, trusted for git hints.
+/// [fixture], or None (after a line on stderr) without a git new enough
+/// for the reader (crate::gitfacts::testgit::git_or_skip).
+fn fixture_or_skip(test: &str) -> Option<(Fx, Ctx)> {
+    crate::gitfacts::testgit::git_or_skip(test)?;
+    Some(fixture())
+}
+
 pub(crate) fn fixture() -> (Fx, Ctx) {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -176,7 +183,11 @@ fn change(fx: &Fx) {
 // the child has exited.
 #[test]
 fn a_check_passes_its_exact_list_and_removes_it_after_the_run() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("a_check_passes_its_exact_list_and_removes_it_after_the_run")
+    else {
+        return;
+    };
     change(&fx);
     let mut app = home(ctx);
     let d = check_draft(
@@ -213,7 +224,9 @@ fn a_check_passes_its_exact_list_and_removes_it_after_the_run() {
 // list file it wrote.
 #[test]
 fn a_failed_start_removes_the_list() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("a_failed_start_removes_the_list") else {
+        return;
+    };
     change(&fx);
     crate::testprog::write_program(&fx.root.join("bin/deepsec"), "#!/nonexistent/interpreter\n");
     let mut app = home(ctx);
@@ -238,7 +251,9 @@ fn a_failed_start_removes_the_list() {
 // (kept until the child was reaped) drops.
 #[test]
 fn the_plan_owns_the_list_file() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("the_plan_owns_the_list_file") else {
+        return;
+    };
     change(&fx);
     let d = check_draft(
         recipe_ids::CHECK_UNCOMMITTED,
@@ -256,7 +271,10 @@ fn the_plan_owns_the_list_file() {
 // a foreign file, a list of a live copy of the tool, and a symlink alone.
 #[test]
 fn startup_sweeps_only_lists_left_by_a_dead_process() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("startup_sweeps_only_lists_left_by_a_dead_process")
+    else {
+        return;
+    };
     let dir = ctx.cache_dir().unwrap().join("lists");
     std::fs::create_dir_all(&dir).unwrap();
     // A pid that is gone: a child that has exited and was reaped.
@@ -288,7 +306,11 @@ fn startup_sweeps_only_lists_left_by_a_dead_process() {
 // the Review shows the new list.
 #[test]
 fn a_set_that_changed_since_the_review_is_refused_with_counts() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) =
+        fixture_or_skip("a_set_that_changed_since_the_review_is_refused_with_counts")
+    else {
+        return;
+    };
     change(&fx);
     let d = check_draft(
         recipe_ids::CHECK_UNCOMMITTED,
@@ -327,7 +349,10 @@ fn a_set_that_changed_since_the_review_is_refused_with_counts() {
 // untrusted git are refused, and nothing is written.
 #[test]
 fn an_empty_incomplete_or_unreadable_set_is_refused() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("an_empty_incomplete_or_unreadable_set_is_refused")
+    else {
+        return;
+    };
     let d = check_draft(recipe_ids::CHECK_UNCOMMITTED, FileSet::Uncommitted, &[]);
     let e = launch::prepare(&launch::list::checked_now(&d, &ctx), &ctx).unwrap_err();
     assert!(
@@ -350,7 +375,9 @@ fn an_empty_incomplete_or_unreadable_set_is_refused() {
 // paths) and counted on the review; the rest is passed.
 #[test]
 fn a_name_with_a_newline_is_left_out_and_counted() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("a_name_with_a_newline_is_left_out_and_counted") else {
+        return;
+    };
     change(&fx);
     std::fs::write(fx.repo.join("bad\nname.js"), "x").unwrap();
     let names: [&[u8]; 3] = [b"a.js", b"bad\nname.js", b"c.js"];
@@ -373,7 +400,9 @@ fn a_name_with_a_newline_is_left_out_and_counted() {
 #[test]
 fn a_recipe_launch_is_not_saved_as_last_used() {
     for broken in [false, true] {
-        let (fx, ctx) = fixture();
+        let Some((fx, ctx)) = fixture_or_skip("a_recipe_launch_is_not_saved_as_last_used") else {
+            return;
+        };
         change(&fx);
         if broken {
             crate::testprog::write_program(
@@ -418,7 +447,9 @@ fn press(app: &mut App, c: char) {
 // clip rule at 80x24 and 120x36.
 #[test]
 fn the_review_of_a_check_shows_its_files() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("the_review_of_a_check_shows_its_files") else {
+        return;
+    };
     let names: [&[u8]; 3] = [b"a.js", b"bad\nname\x1b[31m.js", b"c.js"];
     let d = check_draft(recipe_ids::CHECK_UNCOMMITTED, FileSet::Uncommitted, &names);
     let mut app = home(ctx);
@@ -467,7 +498,9 @@ fn the_review_of_a_check_shows_its_files() {
 // within the clip rule at 80x24 and 120x36.
 #[test]
 fn past_runs_render_within_the_clip_rule() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("past_runs_render_within_the_clip_rule") else {
+        return;
+    };
     let runs = fx.repo.join(".deepsec/data/web-store/runs");
     std::fs::create_dir_all(&runs).unwrap();
     let rec = |id: &str, kind: &str, phase: &str, extra: &str| {
@@ -507,7 +540,9 @@ fn past_runs_render_within_the_clip_rule() {
 // a run that ended (the hook fires on the pop, not only after a hand-over).
 #[test]
 fn leaving_the_run_view_reads_homes_guidance_again() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("leaving_the_run_view_reads_homes_guidance_again") else {
+        return;
+    };
     let data = fx.repo.join(".deepsec/data/web-store");
     std::fs::create_dir_all(data.join("runs")).unwrap();
     std::fs::write(
@@ -564,7 +599,9 @@ fn export_draft(out: &Path) -> Draft {
 // anything deepsec would delete or that the export did not write.
 #[test]
 fn the_export_folder_must_belong_to_the_export() {
-    let (fx, ctx) = fixture();
+    let Some((fx, ctx)) = fixture_or_skip("the_export_folder_must_belong_to_the_export") else {
+        return;
+    };
     let out = fx.root.join("reports/findings-md");
     launch::prepare(&export_draft(&out), &ctx).unwrap();
     assert!(out.is_dir());
@@ -636,7 +673,11 @@ fn context_line(app: &mut App) -> String {
 #[test]
 fn the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end() {
     for write in [true, false] {
-        let (fx, ctx) = fixture();
+        let Some((fx, ctx)) =
+            fixture_or_skip("the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end")
+        else {
+            return;
+        };
         change(&fx);
         if write {
             std::fs::write(fx.root.join("bin/write-comment"), "").unwrap();
@@ -692,7 +733,9 @@ fn the_pull_request_comment_goes_to_the_cache_and_is_named_at_the_end() {
 // list file (it is the Review's own and has no file yet).
 #[test]
 fn back_to_the_settings_drops_the_list_path() {
-    let (_fx, ctx) = fixture();
+    let Some((_fx, ctx)) = fixture_or_skip("back_to_the_settings_drops_the_list_path") else {
+        return;
+    };
     let d = check_draft(
         recipe_ids::CHECK_UNCOMMITTED,
         FileSet::Uncommitted,

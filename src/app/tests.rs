@@ -940,7 +940,12 @@ fn home_matches_the_design_rows() {
     );
     // The top block starts with the next step and ends with the code folder.
     assert!(rows[1].contains("Next: "), "{all}");
-    assert!(all.contains("Code folder  /x"), "{all}");
+    // The folder deepsec reads (the config's declared root), which Home's
+    // request uses (guidance::request_root), not project.json's rootPath.
+    assert!(
+        all.contains(&format!("Code folder  {}", fx.root.join("repo").display())),
+        "{all}"
+    );
     key(&mut app, KeyCode::Char('g'));
     let mut seen = Vec::new();
     for _ in 0..20 {
@@ -2009,6 +2014,41 @@ fn resume_lock_lives_as_long_as_the_child() {
     app.tick();
     assert_eq!(app.holds(), 0);
     super::launch::tests::eventually_ok(&d, &app.ctx);
+}
+
+// Real run: deepsec writes "error" into the record of an interrupted run while its process
+// still lives. A resume of that run is refused while the process lives (the process is the
+// authority), and allowed once it is gone.
+#[test]
+fn a_resume_waits_for_a_live_process_whose_record_says_error() {
+    let (fx, ctx) = fixture();
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "while :; do sleep 1; done", "deepsec"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let runs = fx.root.join("repo/.deepsec/data/web-store/runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("f1.json"),
+        format!(
+            r#"{{"runId":"f1","projectId":"web-store","createdAt":"2026-01-01T00:00:00.000Z","type":"process","phase":"error","pid":{},"stats":{{}}}}"#,
+            child.id()
+        ),
+    )
+    .unwrap();
+    let mut d = process_draft();
+    d.values.insert("run-id".into(), "f1".into());
+    d.values.insert("project-id".into(), "web-store".into());
+    let refused = super::launch::prepare(&d, &ctx).map(|_| ());
+    let _ = child.kill();
+    let _ = child.wait();
+    let e = refused.unwrap_err();
+    assert!(e.to_string().contains("still going"), "{e}");
+    super::launch::tests::eventually_ok(&d, &ctx);
 }
 
 // A resume whose child cannot start (the program's interpreter is

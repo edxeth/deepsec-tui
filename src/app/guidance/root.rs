@@ -73,6 +73,20 @@ pub fn list_root(ws: &Workspace, project: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The code folder a guidance request names for `project`: [list_root]
+/// (the folder deepsec reads and the git sets are made against), else the
+/// folder the project summary names (`summary_root`, project.json's
+/// rootPath), so that trust and the git facts can say why that one is not
+/// used (review round 2, Astra F2: Home, its project picker and
+/// [Request::new] all ask this one function).
+pub fn request_root(
+    ws: &Workspace,
+    project: &str,
+    summary_root: Option<PathBuf>,
+) -> Option<PathBuf> {
+    list_root(ws, project).ok().or(summary_root)
+}
+
 /// `path.resolve(base, p)` of Node: `p` against `base` (made absolute
 /// against the current folder), with `.` and `..` taken out by text.
 pub(super) fn resolve(base: &Path, p: &Path) -> PathBuf {

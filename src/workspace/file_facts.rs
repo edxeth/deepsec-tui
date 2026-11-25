@@ -173,7 +173,11 @@ impl FileSummary {
     /// Splits the `processing` records into waiting and in progress, with
     /// deepsec's `isReclaimableLock`: the lock is abandoned when its run has
     /// no record, its run is `done` or `error`, or its process is gone
-    /// (`alive` returns false). deepsec also reclaims a lock older than one
+    /// (`alive` returns false). One difference: a run whose record says
+    /// `error` while its process lives still holds its files here (deepsec
+    /// writes `error` before such a process ends, then `done`); deepsec
+    /// itself would let a new run take them back, which the advice's "wait"
+    /// avoids. deepsec also reclaims a lock older than one
     /// hour; here that rule decides per run, for a run on another machine
     /// only (`app::guidance::life_of`: a run whose locks are all that old
     /// is not alive), so a file of a live run counts as in progress.
@@ -187,7 +191,12 @@ impl FileSummary {
         };
         for (run_id, n) in &self.processing_by_run {
             let owner = runs.iter().find(|r| &r.run_id == run_id);
-            let held = owner.is_some_and(|r| r.phase == Some(RunPhase::Running) && alive(r));
+            // A run whose record says error while its process lives still
+            // holds its files (deepsec writes done later): the process is
+            // the authority while it lives.
+            let held = owner.is_some_and(|r| {
+                matches!(r.phase, Some(RunPhase::Running | RunPhase::Error)) && alive(r)
+            });
             if held {
                 c.in_progress += n;
             } else {

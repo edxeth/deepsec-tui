@@ -187,6 +187,10 @@ pub struct FileSet {
     /// Git listed every file of the set. A check refuses a set git listed
     /// only in part ([crate::app::guidance::SetList::complete]).
     pub complete: bool,
+    /// Files of the deepsec workspace itself (its config, its data folder)
+    /// that git listed in the set: left out before any count, so neither
+    /// `files` nor a breakdown counts them; the line says they were.
+    pub workspace: usize,
 }
 
 /// The files of a set by what a check does with them. A check passes
@@ -227,6 +231,14 @@ pub enum Upstream {
         behind: Option<usize>,
         set: FileSet,
     },
+    /// The counts are known, but git cannot list the files (`why`; on a
+    /// split index listing them would write to the git folder).
+    Counted {
+        name: String,
+        ahead: usize,
+        behind: Option<usize>,
+        why: String,
+    },
     Unknown(String),
 }
 
@@ -243,6 +255,14 @@ pub enum BranchVsDefault {
         ahead: usize,
         behind: Option<usize>,
         set: FileSet,
+    },
+    /// The counts are known, but git cannot list the files (`why`; on a
+    /// split index listing them would write to the git folder).
+    Counted {
+        default_name: String,
+        ahead: usize,
+        behind: Option<usize>,
+        why: String,
     },
     Unknown(String),
 }
@@ -956,7 +976,11 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
                 SCREEN_GUIDE,
             ));
             if let Some(s) = staged {
-                let head = format!("{} staged, not committed", plural(s.files, "file", "files"));
+                let head = format!(
+                    "{} staged, not committed{}",
+                    plural(s.files, "file", "files"),
+                    workspace_note(s, " (", ")")
+                );
                 if let Some(r) = counted(REMINDER_STAGED, head, s, RECIPE_CHECK_STAGED) {
                     out.push(r);
                 }
@@ -964,11 +988,12 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
         }
         Fact::Known(u) => {
             let head = format!(
-                "{} changed, not committed ({} staged, {} unstaged, {} new)",
+                "{} changed, not committed ({} staged, {} unstaged, {} new{})",
                 plural(u.set.files, "file", "files"),
                 u.staged,
                 u.unstaged,
-                u.new
+                u.new,
+                workspace_note(&u.set, "; ", "")
             );
             if let Some(r) = counted(REMINDER_UNCOMMITTED, head, &u.set, RECIPE_CHECK_UNCOMMITTED) {
                 out.push(r);
@@ -998,17 +1023,35 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
             set,
         } if *ahead > 0 => {
             let head = format!(
-                "{} ahead of your copy of {}{}, {}",
+                "{} ahead of your copy of {}{}, {}{}",
                 plural(*ahead, "commit", "commits"),
                 short(name),
                 behind_words(*behind),
-                plural(set.files, "file changed", "files changed")
+                plural(set.files, "file changed", "files changed"),
+                workspace_note(set, " (", ")")
             );
             if let Some(r) = counted(REMINDER_UNPUSHED, head, set, RECIPE_CHECK_UNPUSHED) {
                 out.push(r);
             }
         }
         Upstream::Known { .. } => {}
+        Upstream::Counted {
+            name,
+            ahead,
+            behind,
+            why,
+        } if *ahead > 0 => out.push(info(
+            REMINDER_UNPUSHED,
+            format!(
+                "{} ahead of your copy of {}{}; git cannot list their files here ({})",
+                plural(*ahead, "commit", "commits"),
+                short(name),
+                behind_words(*behind),
+                short(why)
+            ),
+            SCREEN_GUIDE,
+        )),
+        Upstream::Counted { .. } => {}
     }
     match &git.branch {
         BranchVsDefault::OnDefault => {}
@@ -1036,19 +1079,50 @@ fn reminders(facts: &Facts) -> Vec<Reminder> {
             set,
         } if *ahead > 0 => {
             let head = format!(
-                "This branch is {} ahead of your copy of {}{}, {}",
+                "This branch is {} ahead of your copy of {}{}, {}{}",
                 plural(*ahead, "commit", "commits"),
                 short(default_name),
                 behind_words(*behind),
-                plural(set.files, "file changed", "files changed")
+                plural(set.files, "file changed", "files changed"),
+                workspace_note(set, " (", ")")
             );
             if let Some(r) = counted(REMINDER_BRANCH, head, set, RECIPE_CHECK_BRANCH) {
                 out.push(r);
             }
         }
         BranchVsDefault::Known { .. } => {}
+        BranchVsDefault::Counted {
+            default_name,
+            ahead,
+            behind,
+            why,
+        } if *ahead > 0 => out.push(info(
+            REMINDER_BRANCH,
+            format!(
+                "This branch is {} ahead of your copy of {}{}; git cannot list its files here ({})",
+                plural(*ahead, "commit", "commits"),
+                short(default_name),
+                behind_words(*behind),
+                short(why)
+            ),
+            SCREEN_GUIDE,
+        )),
+        BranchVsDefault::Counted { .. } => {}
     }
     out
+}
+
+/// "2 workspace files left out" between `open` and `close` when git
+/// listed files of the deepsec workspace in the set (they are not counted),
+/// else nothing.
+fn workspace_note(set: &FileSet, open: &str, close: &str) -> String {
+    match set.workspace {
+        0 => String::new(),
+        n => format!(
+            "{open}{} left out{close}",
+            plural(n, "workspace file", "workspace files")
+        ),
+    }
 }
 
 fn behind_words(behind: Option<usize>) -> String {
@@ -1192,13 +1266,19 @@ pub fn run_facts(
     life: impl Fn(&RunRecord) -> Life,
     files: Option<&FileSummary>,
 ) -> RunFacts {
+    // The process is the authority while it lives, the record once it is
+    // gone (real run: deepsec writes "error" into the record of an
+    // interrupted run while its process still lives, and "done" later).
+    // A record from another machine follows deepsec's lock rule (Life).
     let unfinished = |r: &RunRecord| match r.phase {
-        Some(RunPhase::Error) => true,
-        Some(RunPhase::Running) => matches!(life(r), Life::Dead | Life::ElsewhereOld),
+        Some(RunPhase::Running | RunPhase::Error) => {
+            matches!(life(r), Life::Dead | Life::ElsewhereOld)
+        }
         _ => false,
     };
     let is_running = |r: &&RunRecord| {
-        r.phase == Some(RunPhase::Running) && matches!(life(r), Life::Alive | Life::Elsewhere)
+        matches!(r.phase, Some(RunPhase::Running | RunPhase::Error))
+            && matches!(life(r), Life::Alive | Life::Elsewhere)
     };
     let running = runs.iter().filter(is_running).count();
     let running_elsewhere = runs

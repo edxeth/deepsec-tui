@@ -82,6 +82,9 @@ pub struct RecipesScreen {
     /// The guidance requests; the workspace facts carry the same
     /// generation.
     gather: guidance::Gather,
+    /// The refresh while the screen is on top (guidance::watch): a look
+    /// on a timer and on focus, a quiet reading on a change.
+    watch: guidance::watch::Watch,
     guidance: Option<Guidance>,
     disk: Option<DiskFacts>,
 }
@@ -95,6 +98,7 @@ impl RecipesScreen {
             typing: false,
             page: 10,
             gather: guidance::Gather::default(),
+            watch: guidance::watch::Watch::default(),
             guidance: None,
             disk: None,
         }
@@ -102,15 +106,53 @@ impl RecipesScreen {
 
     /// Read the facts again: the guidance and the workspace facts.
     fn refresh(&mut self, ctx: &Ctx) -> Action {
+        self.watch.read_now();
         let req = self.gather.next(ctx);
+        let job = guidance::job(req);
+        self.with_disk(job, ctx)
+    }
+
+    /// A guidance job and the workspace facts of the same generation.
+    fn with_disk(&self, job: Action, ctx: &Ctx) -> Action {
         let generation = self.gather.generation();
-        let mut out = vec![guidance::job(req)];
+        let mut out = vec![job];
         if let (Some(ws), Some(p)) = (ctx.workspace.clone(), ctx.project.clone()) {
             out.push(Action::spawn(move |r| {
                 r.send(DiskMsg(generation, facts::read(&ws, &p)));
             }));
         }
         Action::Batch(out)
+    }
+
+    /// The look of the refresh, on a tick or on focus. A gathering it
+    /// starts reads the guidance only; the workspace facts follow when it
+    /// saw a change.
+    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+        let shown = self
+            .guidance
+            .as_ref()
+            .map(|g| (g.project.clone(), g.root.clone()));
+        let gather = &mut self.gather;
+        let mut full = false;
+        let make = |f: bool| match (f, shown) {
+            (false, Some((project, root))) => {
+                guidance::Request::for_project(ctx, gather.generation(), project, root)
+            }
+            _ => {
+                full = true;
+                gather.next(ctx)
+            }
+        };
+        let a = if focus {
+            self.watch.focus(self.guidance.as_ref(), make)
+        } else {
+            self.watch.tick(self.guidance.as_ref(), make)
+        };
+        match a {
+            Some(job) if full => self.with_disk(job, ctx),
+            Some(job) => job,
+            None => Action::None,
+        }
     }
 
     fn matches(&self, r: &Recipe) -> bool {
@@ -311,10 +353,38 @@ impl Screen for RecipesScreen {
         self.refresh(ctx)
     }
 
-    fn on_message(&mut self, msg: Msg, _ctx: &Ctx) -> Action {
+    fn on_tick(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, false)
+    }
+
+    fn on_focus(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, true)
+    }
+
+    fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
         let msg = match msg.downcast::<Update>() {
             Ok(u) => {
                 if self.gather.takes(&u) {
+                    self.guidance = Some(u.guidance);
+                }
+                return Action::None;
+            }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<guidance::watch::Looked>() {
+            Ok(l) if self.watch.looked(&l) => {
+                let req = self.gather.next(ctx);
+                let job = self.watch.gather_with(req);
+                return self.with_disk(job, ctx);
+            }
+            Ok(_) => return Action::None,
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<guidance::watch::Gathered>() {
+            Ok(g) => {
+                if let Some(u) = self.watch.gathered(*g)
+                    && self.gather.takes(&u)
+                {
                     self.guidance = Some(u.guidance);
                 }
                 return Action::None;

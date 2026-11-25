@@ -9,7 +9,7 @@ use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
-use crossterm::event;
+use crossterm::event::{self, DisableFocusChange, EnableFocusChange};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -30,7 +30,7 @@ static HANDING_OVER: AtomicBool = AtomicBool::new(false);
 /// Best-effort restore, safe to call more than once.
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = execute!(stderr(), LeaveAlternateScreen, Show);
+        let _ = execute!(stderr(), DisableFocusChange, LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
     }
 }
@@ -53,7 +53,9 @@ impl Tui {
         start_watchdog();
         enable_raw_mode()?;
         ACTIVE.store(true, Ordering::SeqCst);
-        if let Err(e) = execute!(stderr(), EnterAlternateScreen, Hide) {
+        // Focus reports: Home reads its facts again when the terminal
+        // regains focus (terminals that do not report it ignore this).
+        if let Err(e) = execute!(stderr(), EnterAlternateScreen, Hide, EnableFocusChange) {
             restore();
             return Err(e);
         }
@@ -80,6 +82,7 @@ impl Tui {
             stderr(),
             EnterAlternateScreen,
             Hide,
+            EnableFocusChange,
             crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
         )?;
         // A fresh Terminal redraws every cell. Terminal::clear asks for the

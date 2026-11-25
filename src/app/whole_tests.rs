@@ -942,6 +942,9 @@ fn sizes_for(name: &str) -> Vec<(u16, u16)> {
 // nothing over a box side; the too-small screen at 79x23 too.
 #[test]
 fn golden_clip_rule_for_every_screen() {
+    if crate::gitfacts::testgit::git_or_skip("golden_clip_rule_for_every_screen").is_none() {
+        return;
+    }
     let w = world(Deco::Long);
     let mut faults = Vec::new();
     for (name, step) in states() {
@@ -978,6 +981,10 @@ fn forbidden(c: char) -> bool {
 // ('[31m') is drawn as text.
 #[test]
 fn outside_text_never_reaches_the_buffer_raw() {
+    if crate::gitfacts::testgit::git_or_skip("outside_text_never_reaches_the_buffer_raw").is_none()
+    {
+        return;
+    }
     let w = world(Deco::Poison);
     let mut faults = Vec::new();
     for (name, step) in states() {
@@ -1020,6 +1027,9 @@ fn outside_text_never_reaches_the_buffer_raw() {
 // (validation D3 found an em dash in Past runs).
 #[test]
 fn ascii_theme_draws_only_ascii_everywhere() {
+    if crate::gitfacts::testgit::git_or_skip("ascii_theme_draws_only_ascii_everywhere").is_none() {
+        return;
+    }
     let mut faults = Vec::new();
     for deco in [Deco::Long, Deco::Unicode] {
         let w = world(deco);
@@ -1056,6 +1066,9 @@ fn ascii_theme_draws_only_ascii_everywhere() {
 // coloured block with the glyph in the background colour.
 #[test]
 fn reversed_cells_carry_no_colour() {
+    if crate::gitfacts::testgit::git_or_skip("reversed_cells_carry_no_colour").is_none() {
+        return;
+    }
     use ratatui::style::{Color, Modifier};
     let w = world(Deco::Long);
     let mut faults = Vec::new();
@@ -1091,6 +1104,9 @@ fn reversed_cells_carry_no_colour() {
 // preset and, below 120 columns, no tab key; Home help says what enter opens (screen review #10, DESIGN.md §5).
 #[test]
 fn help_text_fits_the_screen() {
+    if crate::gitfacts::testgit::git_or_skip("help_text_fits_the_screen").is_none() {
+        return;
+    }
     let w = world(Deco::Long);
     let all = states();
     let get = |n: &str| all.iter().find(|(m, _)| *m == n).unwrap().1;
@@ -1113,6 +1129,11 @@ fn help_text_fits_the_screen() {
 // cell (selected row, focused button) or an UNDERLINED input being typed, never colour alone.
 #[test]
 fn mono_theme_keeps_the_clip_rule_and_shows_focus() {
+    if crate::gitfacts::testgit::git_or_skip("mono_theme_keeps_the_clip_rule_and_shows_focus")
+        .is_none()
+    {
+        return;
+    }
     use ratatui::style::{Color, Modifier};
     let w = world(Deco::Long);
     let mut faults = Vec::new();
@@ -1183,6 +1204,9 @@ fn mono_theme_keeps_the_clip_rule_and_shows_focus() {
 // as unreadable, whatever its file is called; a warning about one of its fields is not a lost run.
 #[test]
 fn listed_runs_are_not_called_unreadable() {
+    if crate::gitfacts::testgit::git_or_skip("listed_runs_are_not_called_unreadable").is_none() {
+        return;
+    }
     let w = world(Deco::Long);
     let step = states()
         .into_iter()
@@ -1197,6 +1221,9 @@ fn listed_runs_are_not_called_unreadable() {
 // The world reaches the states it names: a guard against steps that silently land elsewhere.
 #[test]
 fn whole_app_states_reach_their_screens() {
+    if crate::gitfacts::testgit::git_or_skip("whole_app_states_reach_their_screens").is_none() {
+        return;
+    }
     let w = world(Deco::Long);
     let expect: &[(&str, &str)] = &[
         ("projects", "deepsec-tui  Projects"),
@@ -1251,6 +1278,11 @@ fn whole_app_states_reach_their_screens() {
 // next rows (the skipped labels) instead of moving the cursor.
 #[test]
 fn stale_preset_warning_pages_on_the_context_line() {
+    if crate::gitfacts::testgit::git_or_skip("stale_preset_warning_pages_on_the_context_line")
+        .is_none()
+    {
+        return;
+    }
     let w = world(Deco::Long);
     let step = states()
         .into_iter()
@@ -1312,6 +1344,11 @@ fn libc_local(secs: i64) -> String {
 // showed UTC, Past runs local time) (validation 2 defect 4).
 #[test]
 fn a_run_time_is_local_on_home_picker_and_past_runs() {
+    if crate::gitfacts::testgit::git_or_skip("a_run_time_is_local_on_home_picker_and_past_runs")
+        .is_none()
+    {
+        return;
+    }
     let w = world(Deco::Long);
     // 2026-11-24T16:02:00Z (date -u -d 2026-11-24T16:02:00Z +%s).
     let want = libc_local(1_795_536_120);
@@ -1334,6 +1371,11 @@ fn a_run_time_is_local_on_home_picker_and_past_runs() {
 // the list box in every list, Past runs included, at every size.
 #[test]
 fn selection_marker_shares_one_column_in_every_list() {
+    if crate::gitfacts::testgit::git_or_skip("selection_marker_shares_one_column_in_every_list")
+        .is_none()
+    {
+        return;
+    }
     let w = world(Deco::Long);
     let all = states();
     let lists = [
@@ -1396,6 +1438,10 @@ fn all_renders(w: &World, sizes: &[(u16, u16)]) -> Vec<(String, String)> {
 // shown alone.
 #[test]
 fn no_free_word_and_no_default_mark_anywhere() {
+    if crate::gitfacts::testgit::git_or_skip("no_free_word_and_no_default_mark_anywhere").is_none()
+    {
+        return;
+    }
     let w = world(Deco::Long);
     let mut faults = Vec::new();
     for (name, s) in all_renders(&w, &[(80, 24), (120, 36)]) {
@@ -1418,6 +1464,9 @@ fn no_free_word_and_no_default_mark_anywhere() {
 // the path taken is in the help overlay instead.
 #[test]
 fn header_holds_no_breadcrumb_trail() {
+    if crate::gitfacts::testgit::git_or_skip("header_holds_no_breadcrumb_trail").is_none() {
+        return;
+    }
     let w = world(Deco::Long);
     let sep = Ctx::for_tests().theme.g.crumb;
     let mut faults = Vec::new();
@@ -1454,6 +1503,11 @@ fn header_holds_no_breadcrumb_trail() {
 // help area of its own.
 #[test]
 fn field_help_is_on_the_context_line_and_in_help() {
+    if crate::gitfacts::testgit::git_or_skip("field_help_is_on_the_context_line_and_in_help")
+        .is_none()
+    {
+        return;
+    }
     let w = world(Deco::Long);
     let spec = crate::deepsec::CommandId::Process.spec();
     for (flag, id) in [("--limit", "limit"), ("--filter", "filter")] {
@@ -1488,6 +1542,9 @@ fn field_help_is_on_the_context_line_and_in_help() {
 /// DEEPSEC_TUI_SAVE_RENDERINGS names a folder. Plain world names (Deco::Long).
 #[test]
 fn save_home_renderings() {
+    if crate::gitfacts::testgit::git_or_skip("save_home_renderings").is_none() {
+        return;
+    }
     let Some(dir) = std::env::var_os("DEEPSEC_TUI_SAVE_RENDERINGS") else {
         return;
     };

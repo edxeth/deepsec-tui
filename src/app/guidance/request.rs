@@ -38,10 +38,13 @@ impl Request {
         // The folder deepsec reads (list_root), else the one the project
         // summary names (trust and the git facts then say why not).
         let root = match (&ctx.workspace, &ctx.project) {
-            (Some(ws), Some(id)) => list_root(ws, id).ok(),
-            _ => None,
-        }
-        .or_else(|| ctx.project_summary().and_then(|p| p.root_path.clone()));
+            (Some(ws), Some(id)) => request_root(
+                ws,
+                id,
+                ctx.project_summary().and_then(|p| p.root_path.clone()),
+            ),
+            _ => ctx.project_summary().and_then(|p| p.root_path.clone()),
+        };
         Request::for_project(ctx, generation, ctx.project.clone(), root)
     }
 

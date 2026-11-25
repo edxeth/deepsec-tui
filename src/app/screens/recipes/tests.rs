@@ -57,6 +57,12 @@ struct Fx {
 }
 
 impl Fx {
+    /// [Fx::new], or None (after a line on stderr) without a git new enough.
+    fn new_or_skip(test: &str) -> Option<Fx> {
+        crate::gitfacts::testgit::git_or_skip(test)?;
+        Some(Fx::new())
+    }
+
     /// Workspace "ws" with project "app" (declared, code folder = the
     /// repository) and "loose" (not declared, same code folder).
     fn new() -> Fx {
@@ -252,6 +258,12 @@ fn refused(r: Result<Draft, Action>) -> Note {
     }
 }
 
+/// [full], or None (after a line on stderr) without a git new enough.
+fn full_or_skip(test: &str) -> Option<(Fx, Ctx, Guidance, DiskFacts)> {
+    crate::gitfacts::testgit::git_or_skip(test)?;
+    Some(full())
+}
+
 /// A trusted fixture with every set non-empty, failed files and waves.
 fn full() -> (Fx, Ctx, Guidance, DiskFacts) {
     let fx = Fx::new();
@@ -278,7 +290,10 @@ fn full() -> (Fx, Ctx, Guidance, DiskFacts) {
 // saw, never files-from; the project is set where the recipe names it.
 #[test]
 fn each_recipe_opens_with_the_values_of_the_table() {
-    let (fx, ctx, g, disk) = full();
+    let Some((fx, ctx, g, disk)) = full_or_skip("each_recipe_opens_with_the_values_of_the_table")
+    else {
+        return;
+    };
     let data = fx.ws_dir.join("data/app");
     for r in deepsec::recipes()
         .iter()
@@ -358,7 +373,9 @@ fn each_recipe_opens_with_the_values_of_the_table() {
 // mode deepsec would otherwise take the workspace folder as its root, cli.mjs 74076-74077).
 #[test]
 fn an_undeclared_project_gets_its_code_folder() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("an_undeclared_project_gets_its_code_folder") else {
+        return;
+    };
     write(&fx.repo.join("broken.ts"), "x");
     fx.record("loose", "broken.ts", "error", None);
     let ctx = fx.ctx("loose");
@@ -376,7 +393,9 @@ fn an_undeclared_project_gets_its_code_folder() {
 // warning that names the key on Home that turns git hints on, and no flow opens.
 #[test]
 fn untrusted_project_gets_the_git_hints_note() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("untrusted_project_gets_the_git_hints_note") else {
+        return;
+    };
     write(&fx.repo.join("a.ts"), "a");
     let ctx = fx.ctx("app");
     let g = fx.guidance(&ctx);
@@ -401,7 +420,9 @@ fn untrusted_project_gets_the_git_hints_note() {
 // and a set git listed only in part is refused.
 #[test]
 fn empty_or_incomplete_sets_are_refused() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("empty_or_incomplete_sets_are_refused") else {
+        return;
+    };
     write(&fx.repo.join("a.ts"), "a");
     fx.commit_all("one");
     fx.trust();
@@ -446,7 +467,9 @@ fn empty_or_incomplete_sets_are_refused() {
 // again, a ref opens the same check against that ref, anything else says to choose the files.
 #[test]
 fn rerun_ids_open_the_right_recipe() {
-    let (fx, ctx, g, _) = full();
+    let Some((fx, ctx, g, _)) = full_or_skip("rerun_ids_open_the_right_recipe") else {
+        return;
+    };
     let list = deepsec::list_file_name(ids::CHECK_STAGED, 7, 1, 0);
     for (source, want) in [
         ("git-diff:working", ids::CHECK_UNCOMMITTED),
@@ -486,7 +509,11 @@ fn rerun_ids_open_the_right_recipe() {
 // for this launch (project, wave, export folder, code folder), while the fixed values stay.
 #[test]
 fn a_preset_saved_from_a_recipe_form_holds_no_recipe_value() {
-    let (_fx, ctx, g, disk) = full();
+    let Some((_fx, ctx, g, disk)) =
+        full_or_skip("a_preset_saved_from_a_recipe_form_holds_no_recipe_value")
+    else {
+        return;
+    };
     for (id, kept, dropped) in [
         (ids::NEW_PASS, "limit", "reinvestigate"),
         (ids::EXPORT_MARKDOWN, "format", "out"),
@@ -506,7 +533,10 @@ fn a_preset_saved_from_a_recipe_form_holds_no_recipe_value() {
             assert!(!s.values.contains_key(f), "{id}: {f} in {s:?}");
         }
     }
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("a_preset_saved_from_a_recipe_form_holds_no_recipe_value")
+    else {
+        return;
+    };
     write(&fx.repo.join("broken.ts"), "x");
     fx.record("loose", "broken.ts", "error", None);
     let ctx = fx.ctx("loose");
@@ -543,7 +573,9 @@ fn screen_with(ctx: &Ctx, g: Option<Guidance>, disk: Option<DiskFacts>) -> Recip
 // 1 left out with its reason.
 #[test]
 fn every_screen_shows_the_same_count_of_a_set() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("every_screen_shows_the_same_count_of_a_set") else {
+        return;
+    };
     write(&fx.repo.join("base.ts"), "base");
     fx.commit_all("base");
     for i in 0..60 {
@@ -611,7 +643,11 @@ fn the_filter_never_opens_a_hidden_row() {
 // place of the files group, and choosing another files option drops the link and says so.
 #[test]
 fn the_form_shows_the_recipe_and_drops_it_on_another_files_choice() {
-    let (fx, ctx, g, disk) = full();
+    let Some((fx, ctx, g, disk)) =
+        full_or_skip("the_form_shows_the_recipe_and_drops_it_on_another_files_choice")
+    else {
+        return;
+    };
     let d = prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx).unwrap();
     let n = d.recipe_files.as_ref().unwrap().names.len();
     for size in [(80, 24), (120, 36)] {
@@ -642,7 +678,10 @@ fn the_form_shows_the_recipe_and_drops_it_on_another_files_choice() {
 // settings form of the recipe; nothing launches.
 #[test]
 fn enter_reaches_the_form_through_the_model_steps() {
-    let (_fx, ctx, g, disk) = full();
+    let Some((_fx, ctx, g, disk)) = full_or_skip("enter_reaches_the_form_through_the_model_steps")
+    else {
+        return;
+    };
     let mut s = screen_with(&ctx, Some(g), Some(disk));
     s.cursor = s
         .rows
@@ -695,6 +734,7 @@ fn hostile_guidance(ctx: &Ctx) -> Guidance {
         root: req.root,
         repo: None,
         git: GitHints::Read,
+        stamp: Default::default(),
     }
 }
 
@@ -702,7 +742,10 @@ fn hostile_guidance(ctx: &Ctx) -> Guidance {
 // facts and a hostile file name in the count line, cuts nothing raw and draws no control text.
 #[test]
 fn the_screen_keeps_the_clip_rule_at_every_size() {
-    let (fx, ctx, _, disk) = full();
+    let Some((fx, ctx, _, disk)) = full_or_skip("the_screen_keeps_the_clip_rule_at_every_size")
+    else {
+        return;
+    };
     let g = hostile_guidance(&ctx);
     for (w, h) in [(80u16, 24u16), (100, 30), (120, 36)] {
         for at in [ids::CHECK_UNCOMMITTED, ids::CHECK_BRANCH, ids::NEW_PASS] {
@@ -766,7 +809,9 @@ fn entry(marker: u64, tokens: u64, agent: &str, phase: &str) -> serde_json::Valu
 // left; until then the recipe continues it (same N), else it starts N + 1.
 #[test]
 fn a_new_pass_continues_an_unfinished_pass() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("a_new_pass_continues_an_unfinished_pass") else {
+        return;
+    };
     let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
     history(&fx, "a.ts", json!([entry(1, 10, "pi", "process")]));
     history(&fx, "b.ts", json!([]));
@@ -788,7 +833,11 @@ fn a_new_pass_continues_an_unfinished_pass() {
 // them, and the Review does not call the file limit a cap; a plain process draft still has both.
 #[test]
 fn a_check_of_chosen_files_offers_no_file_limit_or_path_filter() {
-    let (fx, ctx, g, disk) = full();
+    let Some((fx, ctx, g, disk)) =
+        full_or_skip("a_check_of_chosen_files_offers_no_file_limit_or_path_filter")
+    else {
+        return;
+    };
     let d = prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx).unwrap();
     let mut ctx = fx.ctx("app");
     ctx.size = (120, 36);
@@ -820,7 +869,9 @@ fn a_check_of_chosen_files_offers_no_file_limit_or_path_filter() {
 // branch without upstream has nothing unpushed; never the generic "for example" guess.
 #[test]
 fn a_set_git_cannot_list_is_refused_with_its_own_reason() {
-    let fx = Fx::new();
+    let Some(fx) = Fx::new_or_skip("a_set_git_cannot_list_is_refused_with_its_own_reason") else {
+        return;
+    };
     fx.branch_with_upstream();
     fx.git(&["checkout", "-q", "main"]);
     fx.trust();

@@ -1078,8 +1078,8 @@ fn error_view(e: &PresetError, ascii: bool) -> (&'static str, String, Vec<String
     match e {
         PresetError::NoConfigDir => (
             "No folder for presets",
-            "Presets live in $XDG_CONFIG_HOME/deepsec-tui/presets.json, else ~/.config/deepsec-tui/presets.json, and neither XDG_CONFIG_HOME (an absolute path) nor HOME is set.".into(),
-            vec!["Set HOME, or XDG_CONFIG_HOME to an absolute folder, then start deepsec-tui again.".into()],
+            "Presets live in $XDG_CONFIG_HOME/deepsec-tui/presets.json, else ~/.config/deepsec-tui/presets.json, and neither XDG_CONFIG_HOME nor HOME is an absolute folder (a relative value is not used).".into(),
+            vec!["Set HOME to an absolute folder, or XDG_CONFIG_HOME to an absolute folder, then start deepsec-tui again.".into()],
         ),
         PresetError::Corrupt { path: p, detail } => (
             "The presets file cannot be read",
@@ -1201,6 +1201,17 @@ pub fn record_settings(
 
 #[cfg(test)]
 mod tests {
+    // Trust-git report, still open: a relative HOME is refused now, so the cause says that
+    // neither value is an absolute folder (not that HOME is unset) and the fix asks for one.
+    #[test]
+    fn no_config_folder_names_the_absolute_rule() {
+        let (_, cause, fixes) = super::error_view(&crate::presets::PresetError::NoConfigDir, false);
+        assert!(
+            cause.contains("neither XDG_CONFIG_HOME nor HOME is an absolute folder"),
+            "{cause}"
+        );
+        assert!(fixes[0].contains("HOME to an absolute folder"), "{fixes:?}");
+    }
     use std::fs;
     use std::path::{Path, PathBuf};
 

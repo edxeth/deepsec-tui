@@ -242,8 +242,16 @@ pub trait Screen {
         Action::None
     }
 
-    /// Called about four times a second (for clocks; no animation).
+    /// Called about four times a second (for clocks; no animation). Only
+    /// the top screen gets it: Home, the hints list and the recipes screen
+    /// look for changed facts here (`guidance::watch`).
     fn on_tick(&mut self, _ctx: &Ctx) -> Action {
+        Action::None
+    }
+
+    /// The terminal regained focus (for terminals that report it; the app
+    /// asks for focus reports). Only the top screen gets it.
+    fn on_focus(&mut self, _ctx: &Ctx) -> Action {
         Action::None
     }
 

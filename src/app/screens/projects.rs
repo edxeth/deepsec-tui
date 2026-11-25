@@ -377,10 +377,21 @@ fn describe_run(r: &RunRecord) -> String {
         .as_deref()
         .map(crate::ui::time::iso_short_local)
         .unwrap_or_else(|| "unknown time".into());
+    // The words of Past runs. The process outranks its record while it
+    // lives (deepsec writes "error" before an interrupted run's process
+    // ends); a run on another machine cannot be checked and keeps "running".
+    let gone = || {
+        matches!(
+            crate::app::launch::run_life(r.pid, r.hostname.as_deref()),
+            crate::app::launch::RunLife::Dead
+        )
+    };
     let state = match &r.phase {
         Some(RunPhase::Done) => "done".to_string(),
-        Some(RunPhase::Error) => "failed".to_string(),
-        Some(RunPhase::Running) => "unfinished".to_string(),
+        // A stop and a failure cannot be told apart.
+        Some(RunPhase::Error) if gone() => "ended early".to_string(),
+        Some(RunPhase::Running) if gone() => "killed".to_string(),
+        Some(RunPhase::Error | RunPhase::Running) => "running".to_string(),
         Some(RunPhase::Other(s)) => s.clone(),
         None => "unknown state".to_string(),
     };
@@ -838,6 +849,21 @@ mod tests {
             );
         }
 
+        /// A run record with these extra fields (a pid, a hostname).
+        fn run_with(&self, id: &str, run_id: &str, phase: &str, extra: serde_json::Value) {
+            let mut v = serde_json::json!({
+                "runId": run_id, "projectId": id, "type": "process", "phase": phase,
+                "createdAt": "2026-11-24T13:15:02.000Z", "stats": {}
+            });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            write(
+                &self.data().join(id).join(format!("runs/{run_id}.json")),
+                &v.to_string(),
+            );
+        }
+
         fn ctx(&self, current: Option<&str>) -> Ctx {
             let mut ctx = Ctx::for_tests();
             ctx.start_dir = self.root.join("repo");
@@ -1089,6 +1115,38 @@ mod tests {
         assert_eq!(app.ctx.project.as_deref(), Some("gone"));
     }
 
+    // Real run: the words of a last run follow Past runs, and the process outranks its record
+    // while it lives: "running" for a record that says error while its deepsec process lives,
+    // "ended early" once it is gone, "killed" for a record that still says running with no
+    // process.
+    #[test]
+    fn the_last_run_words_follow_the_process() {
+        let fx = three();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "while :; do sleep 1; done", "deepsec"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pid = child.id();
+        let last = |fx: &_, phase: &str, pid: u32| {
+            let fx: &Fx = fx;
+            fx.run_with("web-store", "r2", phase, serde_json::json!({ "pid": pid }));
+            let mut app = picker(fx.ctx(Some("web-store")));
+            context(&render(&mut app, 200, 36))
+        };
+        let live = last(&fx, "error", pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(live.contains(", running"), "{live}");
+        let gone = last(&fx, "error", pid);
+        assert!(gone.contains(", ended early"), "{gone}");
+        let killed = last(&fx, "running", pid);
+        assert!(killed.contains(", killed"), "{killed}");
+    }
+
     // DESIGN.md §8.2: counts load off the UI thread: files, findings, last run, runs, findings by state.
     #[test]
     fn counts_fill_in_from_the_records() {
@@ -1108,13 +1166,13 @@ mod tests {
         // The run time in local time (validation 2 defect 4).
         let when = crate::ui::time::iso_short_local("2026-11-24T13:15:02.000Z");
         assert!(
-            row.contains(&format!("      1         3  process, {when}, un")),
+            row.contains(&format!("      1         3  process, {when}, ki")),
             "{row}"
         );
         assert!(rows_with(&rows, "admin-ui")[0].contains("never run"));
         let ctx_line = context(&rows);
         assert!(
-            ctx_line.contains(&format!("last run process, {when}, unfinished")),
+            ctx_line.contains(&format!("last run process, {when}, killed")),
             "{ctx_line}"
         );
         let wide = render(&mut app, 200, 36);
@@ -1151,7 +1209,7 @@ mod tests {
             }
             // Last run: whole, or cut with the ellipsis.
             assert!(
-                row.contains("revalidate, Nov 21 09:40, unfinished") || row.contains("…"),
+                row.contains("revalidate, Nov 21 09:40, killed") || row.contains("…"),
                 "{row}"
             );
             assert!(

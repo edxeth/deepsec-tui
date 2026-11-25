@@ -676,7 +676,9 @@ pub fn check_resume(draft: &Draft, ctx: &Ctx) -> Result<Option<RunLock>, LaunchE
             ));
         }
     }
-    if rec.phase == Some(RunPhase::Running) {
+    // The process is the authority while it lives: deepsec writes "error"
+    // into the record of an interrupted run before its process ends.
+    if matches!(rec.phase, Some(RunPhase::Running | RunPhase::Error)) {
         match run_life(rec.pid, rec.hostname.as_deref()) {
             RunLife::Alive => {
                 return blocked(format!(

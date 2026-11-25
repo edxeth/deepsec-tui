@@ -55,6 +55,12 @@ fn write_json(path: &Path, v: &Value) {
 }
 
 impl Fx {
+    /// [Fx::new], or None (after a line on stderr) without a git new enough.
+    fn new_or_skip(test: &str, sub: &str) -> Option<Fx> {
+        crate::gitfacts::testgit::git_or_skip(test)?;
+        Some(Fx::new(sub))
+    }
+
     /// A workspace with project "app" whose code folder is `sub` inside a
     /// fresh repository ("" for the repository itself).
     fn new(sub: &str) -> Fx {
@@ -239,7 +245,9 @@ fn hostile(fx: &Fx) -> PathBuf {
 // that leaves a marker stays unused, and so does a hostile fsmonitor program in the repository.
 #[test]
 fn untrusted_project_runs_no_git() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("untrusted_project_runs_no_git", "") else {
+        return;
+    };
     write(&fx.code.join("a.ts"), "a");
     fx.commit_all("one");
     let fsmonitor = hostile(&fx);
@@ -271,7 +279,9 @@ fn untrusted_project_runs_no_git() {
 // judged; a file reviewed in this content is left out of both.
 #[test]
 fn trusted_reminders_count_the_file_sets() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("trusted_reminders_count_the_file_sets", "") else {
+        return;
+    };
     let origin = fx.base.join("origin.git");
     std::fs::create_dir_all(&origin).unwrap();
     fx.git(&origin, &["init", "-q", "--bare"]);
@@ -341,7 +351,9 @@ fn trusted_reminders_count_the_file_sets() {
 // files, with paths relative to its folder.
 #[test]
 fn subfolder_project_counts_only_its_own_files() {
-    let fx = Fx::new("app");
+    let Some(fx) = Fx::new_or_skip("subfolder_project_counts_only_its_own_files", "app") else {
+        return;
+    };
     write(&fx.repo.join("app/in.ts"), "1");
     write(&fx.repo.join("other/out.ts"), "1");
     fx.commit_all("one");
@@ -388,7 +400,9 @@ const THROUGH_COVERAGE: [&str; 6] = [
 // "setup done, files wait", not as "continue setup" forever.
 #[test]
 fn through_coverage_stop_gives_files_wait() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("through_coverage_stop_gives_files_wait", "") else {
+        return;
+    };
     setup_state(&fx, &THROUGH_COVERAGE);
     fx.record("src/a.ts", "pending", "a");
     fx.record("src/b.ts", "pending", "b");
@@ -457,7 +471,9 @@ impl Drop for FakeDeepsec {
 // run record whose pid is a live deepsec process gives "wait", as does a setup lock held by one.
 #[test]
 fn a_live_run_or_setup_elsewhere_gives_wait() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("a_live_run_or_setup_elsewhere_gives_wait", "") else {
+        return;
+    };
     fx.record("src/a.ts", "pending", "a");
     let child = FakeDeepsec::start();
     write_json(
@@ -484,6 +500,39 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
     );
 }
 
+// Real run: deepsec writes "error" into the run record after an interrupt while its
+// process still lives, and "done" later. The process is the authority while it lives (wait),
+// the record once it is gone (the run is unfinished; a "running" record with no process too).
+#[test]
+fn a_live_process_outranks_its_error_record_and_a_dead_one_does_not() {
+    let Some(fx) = Fx::new_or_skip(
+        "a_live_process_outranks_its_error_record_and_a_dead_one_does_not",
+        "",
+    ) else {
+        return;
+    };
+    fx.record("src/a.ts", "pending", "a");
+    let mut child = FakeDeepsec::start();
+    let run = |phase: &str, pid: u32| {
+        write_json(
+            &fx.ws_dir.join("data/app/runs/run.json"),
+            &json!({"runId": "20261122100000-run", "projectId": "app", "type": "process",
+                "phase": phase, "createdAt": LATER, "pid": pid, "stats": {}}),
+        );
+    };
+    run("error", child.0.id());
+    let g = last(&fx.request(1));
+    assert_eq!(g.advice.next.as_ref().unwrap().id, STEP_WAIT_RUNNING);
+    let pid = child.0.id();
+    let _ = child.0.kill();
+    let _ = child.0.wait();
+    let g = last(&fx.request(2));
+    assert_ne!(g.advice.next.as_ref().unwrap().id, STEP_WAIT_RUNNING);
+    run("running", pid);
+    let g = last(&fx.request(3));
+    assert_ne!(g.advice.next.as_ref().unwrap().id, STEP_WAIT_RUNNING);
+}
+
 // A run recorded as running on another machine holds the
 // advice on "wait" only as long as deepsec would: once the newest file lock
 // it holds is an hour old, deepsec lets a new run take its files back
@@ -491,7 +540,12 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
 // offer the re-run. Both words say it is recorded on another machine.
 #[test]
 fn a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale",
+        "",
+    ) else {
+        return;
+    };
     fx.reviewed("src/a.ts", "a");
     write_json(
         &fx.ws_dir.join("data/app/runs/run.json"),
@@ -537,7 +591,9 @@ fn a_run_on_another_machine_holds_the_advice_until_its_locks_are_stale() {
 // identity, hints go off, the line says why, and git does not run.
 #[test]
 fn identity_change_turns_hints_off() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("identity_change_turns_hints_off", "") else {
+        return;
+    };
     fx.trust();
     std::fs::remove_dir_all(fx.repo.join(".git")).unwrap();
     fx.git(&fx.repo, &["init", "-q"]);
@@ -558,7 +614,9 @@ fn identity_change_turns_hints_off() {
 // The dialog's yes and the list's off key go through set_trust: on reads git, off stops it.
 #[test]
 fn set_trust_turns_hints_on_and_off() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("set_trust_turns_hints_on_and_off", "") else {
+        return;
+    };
     set_trust(&fx.config, &fx.code, true).unwrap();
     assert_eq!(last(&fx.request(1)).git, GitHints::Read);
     set_trust(&fx.config, &fx.code, false).unwrap();
@@ -577,7 +635,9 @@ fn to_check_names(s: &SetList) -> Vec<String> {
 // is counted as left out with its reason, and the reminder counts only what a check passes.
 #[test]
 fn refused_paths_are_left_out_with_their_reason() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("refused_paths_are_left_out_with_their_reason", "") else {
+        return;
+    };
     write(&fx.code.join("a.ts"), "a");
     fx.commit_all("one");
     write(&fx.base.join("outside.ts"), "secret");
@@ -615,7 +675,9 @@ fn refused_paths_are_left_out_with_their_reason() {
 // say "not reviewed".
 #[test]
 fn scanned_again_files_are_offered_as_unknown() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("scanned_again_files_are_offered_as_unknown", "") else {
+        return;
+    };
     write(&fx.code.join("a.ts"), "a");
     fx.commit_all("one");
     write(&fx.code.join("a.ts"), "a2");
@@ -646,7 +708,12 @@ fn scanned_again_files_are_offered_as_unknown() {
 // set keeps the full count. Reviewed files drop out of the set, so the next run takes the next 50.
 #[test]
 fn a_check_passes_at_most_50_and_the_next_run_takes_the_next() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "a_check_passes_at_most_50_and_the_next_run_takes_the_next",
+        "",
+    ) else {
+        return;
+    };
     write(&fx.code.join("base.ts"), "b");
     fx.commit_all("one");
     let names: Vec<String> = (0..120).map(|i| format!("f{i:03}.ts")).collect();
@@ -672,7 +739,10 @@ fn a_check_passes_at_most_50_and_the_next_run_takes_the_next() {
 // files) are not code changes: no set lists them.
 #[test]
 fn workspace_files_inside_the_code_folder_are_not_changes() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("workspace_files_inside_the_code_folder_are_not_changes", "")
+    else {
+        return;
+    };
     write(&fx.code.join("a.ts"), "a");
     fx.commit_all("one");
     let inner = fx.code.join(".deepsec");
@@ -696,12 +766,135 @@ fn workspace_files_inside_the_code_folder_are_not_changes() {
     assert_eq!(unc.files, [PathBuf::from("b.ts")]);
 }
 
+// Trust-git report, still open: on a split index the reader still has the counts ahead and
+// behind. The lines show them, and say that the files cannot be listed there and why.
+#[test]
+fn a_split_index_shows_the_counts_and_why_no_files() {
+    let Some(fx) = Fx::new_or_skip("a_split_index_shows_the_counts_and_why_no_files", "") else {
+        return;
+    };
+    write(&fx.code.join("a.ts"), "a");
+    fx.commit_all("one");
+    fx.git(
+        &fx.repo,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    fx.git(
+        &fx.repo,
+        &["config", "remote.origin.url", "/nonexistent-remote"],
+    );
+    fx.git(
+        &fx.repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    fx.git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    fx.git(&fx.repo, &["config", "branch.main.remote", "origin"]);
+    fx.git(
+        &fx.repo,
+        &["config", "branch.main.merge", "refs/heads/main"],
+    );
+    write(&fx.code.join("b.ts"), "b");
+    fx.commit_all("two");
+    fx.git(&fx.repo, &["config", "core.splitIndex", "true"]);
+    fx.git(&fx.repo, &["update-index", "--split-index"]);
+    fx.trust();
+    let g = last(&fx.request(1));
+    let words: Vec<&str> = g
+        .advice
+        .reminders
+        .iter()
+        .map(|r| r.words.as_str())
+        .collect();
+    let line = words
+        .iter()
+        .find(|w| w.contains("ahead of your copy of origin/main"))
+        .unwrap_or_else(|| panic!("{words:?}"));
+    assert!(line.starts_with("1 commit ahead"), "{line}");
+    assert!(
+        line.contains("cannot list") && line.contains("split"),
+        "{line}"
+    );
+}
+
+// Real run (difference 4): the headline, the breakdown and the list of the uncommitted
+// files are one set. Files of the workspace itself (tech.json, revalidation/ under the data
+// folder, which the scaffold's .gitignore does not cover) are left out before any count, and the
+// line says that they were.
+#[test]
+fn the_uncommitted_breakdown_counts_the_listed_files_only() {
+    let Some(fx) = Fx::new_or_skip("the_uncommitted_breakdown_counts_the_listed_files_only", "")
+    else {
+        return;
+    };
+    write(&fx.code.join("db.ts"), "db");
+    write(&fx.code.join("format.ts"), "f");
+    let inner = fx.code.join(".deepsec");
+    write(
+        &inner.join("deepsec.config.ts"),
+        r#"export default { projects: [{ id: "app", root: ".." }] };"#,
+    );
+    // The scaffold's own .gitignore (deepsec 2.3.16): it covers files/,
+    // runs/, reports/, project.json and setup/ of the data folder, not
+    // tech.json or revalidation/.
+    write(
+        &inner.join(".gitignore"),
+        "node_modules/\n.deepsec-setup.lock\ndata/*/files/\ndata/*/runs/\ndata/*/reports/\ndata/*/project.json\ndata/*/setup/\n",
+    );
+    write(&inner.join("data/app/tech.json"), "{}");
+    fx.commit_all("one");
+    write_json(
+        &inner.join("data/app/project.json"),
+        &json!({"projectId": "app", "rootPath": fx.code.to_str().unwrap()}),
+    );
+    write(&inner.join("data/app/tech.json"), r#"{"changed": true}"#);
+    write(
+        &inner.join("data/app/revalidation/r1/invocation-000.json"),
+        "{}",
+    );
+    write(&fx.code.join("db.ts"), "db2");
+    write(&fx.code.join("format.ts"), "f2");
+    write(&fx.code.join("greet.ts"), "g");
+    fx.trust();
+    let mut req = fx.request(1);
+    req.workspace = Some(crate::workspace::discover_with_data_root(&inner, None).unwrap());
+    let g = last(&req);
+    let unc = g.files.uncommitted.as_ref().unwrap();
+    assert_eq!(
+        unc.files,
+        [
+            PathBuf::from("db.ts"),
+            PathBuf::from("format.ts"),
+            PathBuf::from("greet.ts")
+        ]
+    );
+    let words = &reminder(&g, REMINDER_UNCOMMITTED).unwrap().words;
+    assert!(
+        words.starts_with(
+            "3 files changed, not committed (0 staged, 2 unstaged, 1 new; 2 workspace files left out)"
+        ),
+        "{words}"
+    );
+}
+
 // The folder the list is made against is the folder deepsec reads it
 // in. A declared project's config root wins over project.json (cli.mjs 74068-74073); when the
 // folder the request names is another one, git sets are not computed and a check refuses.
 #[test]
 fn the_list_root_is_the_folder_deepsec_reads() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("the_list_root_is_the_folder_deepsec_reads", "") else {
+        return;
+    };
     let ws = crate::workspace::discover_with_data_root(&fx.ws_dir, None).unwrap();
     assert_eq!(list_root(&ws, "app").unwrap(), fx.repo);
     // project.json names another folder (inside the repository, so git can
@@ -751,7 +944,9 @@ fn the_list_root_is_the_folder_deepsec_reads() {
 // link and a deleted file are never passed.
 #[test]
 fn failed_files_pass_the_same_eligibility_check() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("failed_files_pass_the_same_eligibility_check", "") else {
+        return;
+    };
     write(&fx.code.join("ok.ts"), "a");
     write(&fx.base.join("outside.ts"), "secret");
     std::os::unix::fs::symlink(fx.base.join("outside.ts"), fx.code.join("link.ts")).unwrap();
@@ -803,7 +998,12 @@ fn phases_with(last: Option<(&str, &str)>) -> Value {
 // before the AI review (77308) and would loop.
 #[test]
 fn a_setup_stopped_in_its_ai_review_gives_the_waiting_files() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "a_setup_stopped_in_its_ai_review_gives_the_waiting_files",
+        "",
+    ) else {
+        return;
+    };
     fx.record("src/a.ts", "pending", "a");
     for (status, err) in [
         (
@@ -829,7 +1029,12 @@ fn a_setup_stopped_in_its_ai_review_gives_the_waiting_files() {
 // setup rule no longer holds the next step.
 #[test]
 fn a_paused_coverage_gate_is_free_and_ends_when_the_user_moves_on() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "a_paused_coverage_gate_is_free_and_ends_when_the_user_moves_on",
+        "",
+    ) else {
+        return;
+    };
     fx.record("src/a.ts", "pending", "a");
     setup_state_json(
         &fx,
@@ -853,7 +1058,9 @@ fn a_paused_coverage_gate_is_free_and_ends_when_the_user_moves_on() {
 // left wait (their locks are reclaimable, cli.mjs 72703-72717) and a plain review takes them.
 #[test]
 fn a_stopped_check_ends_when_its_files_are_committed() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("a_stopped_check_ends_when_its_files_are_committed", "") else {
+        return;
+    };
     write(&fx.code.join("a.ts"), "a");
     fx.commit_all("one");
     write_json(
@@ -887,7 +1094,12 @@ fn a_stopped_check_ends_when_its_files_are_committed() {
 // count either; a done scan the user ran later does.
 #[test]
 fn a_setup_killed_in_its_own_scan_still_says_continue_setup() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "a_setup_killed_in_its_own_scan_still_says_continue_setup",
+        "",
+    ) else {
+        return;
+    };
     fx.record("src/a.ts", "pending", "a");
     let mut phases = serde_json::Map::new();
     for p in ["scaffold", "install", "login", "info"] {
@@ -955,7 +1167,9 @@ fn a_setup_killed_in_its_own_scan_still_says_continue_setup() {
 // free cannot-tell step instead of a paid re-run.
 #[test]
 fn a_run_on_another_machine_is_never_called_stopped() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip("a_run_on_another_machine_is_never_called_stopped", "") else {
+        return;
+    };
     fx.reviewed("src/a.ts", "a");
     let host = "deepsec-tui-test-other-machine";
     for kind in ["revalidate", "triage"] {
@@ -1001,7 +1215,12 @@ fn a_run_on_another_machine_is_never_called_stopped() {
 // list.
 #[test]
 fn the_failed_files_list_is_made_against_the_launch_folder_or_refused() {
-    let fx = Fx::new("");
+    let Some(fx) = Fx::new_or_skip(
+        "the_failed_files_list_is_made_against_the_launch_folder_or_refused",
+        "",
+    ) else {
+        return;
+    };
     write(&fx.code.join("ok.ts"), "a");
     fx.record("ok.ts", "error", "a");
     let other = fx.base.join("other");

@@ -27,6 +27,7 @@ fn set(files: usize, not_reviewed: usize, unknown: usize) -> FileSet {
             ..ReviewTally::default()
         }),
         complete: true,
+        workspace: 0,
     }
 }
 
@@ -489,6 +490,7 @@ fn reminder_table() {
             files: 2,
             review: Fact::Unknown("records unreadable".into()),
             complete: true,
+            workspace: 0,
         },
     });
     let r = advise(&f).reminders;
@@ -597,6 +599,7 @@ fn step_never_calls_unknown_files_not_reviewed() {
                 not_checked: 0,
             }),
             complete: true,
+            workspace: 0,
         },
     };
     let a = advise(&f);
@@ -739,6 +742,20 @@ fn run_facts_from_records() {
         })
     );
     assert!(!r.has_full_scan);
+
+    // Real run: the record says error while the process lives (deepsec
+    // writes done later): running while it lives (or cannot be checked),
+    // unfinished once it is gone.
+    let runs = vec![run("p9", "process", "error", "6")];
+    for life in [Life::Alive, Life::Elsewhere] {
+        let r = run_facts(&runs, |_| life, None);
+        assert_eq!((r.running, r.interrupted.clone()), (1, None), "{life:?}");
+    }
+    for life in [Life::Dead, Life::ElsewhereOld] {
+        let r = run_facts(&runs, |_| life, None);
+        assert_eq!(r.running, 0, "{life:?}");
+        assert!(r.interrupted.is_some(), "{life:?}");
+    }
 
     // Triage is told apart from revalidate.
     let mut t = run("t1", "revalidate", "error", "5");
@@ -1070,6 +1087,7 @@ fn file_set() -> impl Strategy<Value = FileSet> {
         .prop_map(|(files, review)| FileSet {
             files,
             complete: !matches!(review, Fact::Unknown(_)) || files % 2 == 0,
+            workspace: files % 3,
             review,
         })
 }
@@ -1087,6 +1105,14 @@ fn git_summary() -> BoxedStrategy<GitSummary> {
         Just(Upstream::NoRemote),
         Just(Upstream::NoUpstream),
         reason().prop_map(Upstream::Unknown),
+        (small(), prop::option::of(small()), reason()).prop_map(|(ahead, behind, why)| {
+            Upstream::Counted {
+                name: "origin/x".into(),
+                ahead,
+                behind,
+                why,
+            }
+        }),
         (small(), prop::option::of(small()), file_set()).prop_map(|(ahead, behind, set)| {
             Upstream::Known {
                 name: "origin/x".into(),
@@ -1100,6 +1126,14 @@ fn git_summary() -> BoxedStrategy<GitSummary> {
         Just(BranchVsDefault::OnDefault),
         Just(BranchVsDefault::NoDefault),
         reason().prop_map(BranchVsDefault::Unknown),
+        (small(), prop::option::of(small()), reason()).prop_map(|(ahead, behind, why)| {
+            BranchVsDefault::Counted {
+                default_name: "origin/main".into(),
+                ahead,
+                behind,
+                why,
+            }
+        }),
         (small(), prop::option::of(small()), file_set()).prop_map(|(ahead, behind, set)| {
             BranchVsDefault::Known {
                 default_name: "origin/main".into(),
@@ -1330,6 +1364,7 @@ fn sets_at_their_limits_get_lines_that_fit() {
                 ..ReviewTally::default()
             }),
             complete: true,
+            workspace: 0,
         },
     };
     let a = advise(&f);
@@ -1348,6 +1383,7 @@ fn sets_at_their_limits_get_lines_that_fit() {
             files: 6000,
             review: Fact::Unknown("more than 5000 files; too many to check".into()),
             complete: false,
+            workspace: 0,
         },
     };
     let a = advise(&f);

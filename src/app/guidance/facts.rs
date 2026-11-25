@@ -31,14 +31,20 @@ pub(super) fn fill_list_now(
     }
 }
 
-/// The project facts and the file summary they came from; `None` when
-/// `keep_going` stopped the read.
+/// Processes the facts depend on, each with whether it lived.
+pub(super) type Lives = Vec<(u64, bool)>;
+
+/// The project facts, the file summary they came from and the processes
+/// they depend on ([super::watch::lives_of]); `None` when `keep_going`
+/// stopped the read.
 pub(super) fn project_facts(
     ws: &Workspace,
     id: &str,
     keep_going: &dyn Fn() -> bool,
-) -> Option<(ProjectFacts, Option<workspace::FileSummary>)> {
+) -> Option<(ProjectFacts, Option<workspace::FileSummary>, Lives)> {
+    let setup_pid = workspace::read_setup_lock_pid(ws);
     let runs = workspace::list_runs(ws, id).map(|l| l.runs);
+    let lives = super::watch::lives_of(runs.as_deref().unwrap_or(&[]), setup_pid);
     let summary = match workspace::summarize_files_while(ws, id, keep_going) {
         Ok(Some(s)) => Ok(s),
         Ok(None) => return None,
@@ -49,8 +55,7 @@ pub(super) fn project_facts(
         Ok(r) => r,
         Err(e) => SetupRead::Unreadable(e.to_string()),
     };
-    let setup_alive = workspace::read_setup_lock_pid(ws)
-        .is_some_and(|pid| run_life(Some(pid), None) == RunLife::Alive);
+    let setup_alive = setup_pid.is_some_and(|pid| run_life(Some(pid), None) == RunLife::Alive);
     let setup = moved_on(
         setup_fact(&setup_read, setup_alive),
         &setup_read,
@@ -88,6 +93,7 @@ pub(super) fn project_facts(
             unchecked_serious: unchecked,
         },
         summary.ok(),
+        lives,
     ))
 }
 

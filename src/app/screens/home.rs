@@ -7,7 +7,16 @@
 //! facts first, git facts only for a trusted code folder). It is gathered
 //! when Home is entered, when Home is on top again (a screen above it left,
 //! a hand-over ended) and when the project changes; an update of an older
-//! request is dropped.
+//! request is dropped. The requests come from one counter
+//! ([guidance::Gather]); a superseded gathering stops early.
+//!
+//! While Home is the top screen it also reads the facts again by itself
+//! ([guidance::watch]): every [guidance::watch::CHECK_EVERY] and when the
+//! terminal regains focus it looks for a change without reading a record
+//! or running git, and gathers only on a change (with git hints on, also
+//! at least every [guidance::watch::GIT_EVERY]). Such a gathering is quiet:
+//! the old lines stay until the new ones are ready. One look or gathering
+//! at a time; nothing while another screen (a run view) is on top.
 //!
 //! # The top block at small sizes (decision)
 //!
@@ -24,8 +33,6 @@
 
 use std::any::Any;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
@@ -39,7 +46,7 @@ use super::{
 };
 use crate::advice;
 use crate::app::ctx::Ctx;
-use crate::app::guidance::{self, GitHints, Guidance, Request, Update};
+use crate::app::guidance::{self, GitHints, Guidance, Request, Update, watch};
 use crate::app::keys::{KeyId, apply_nav, nav};
 use crate::app::screen::{Action, Msg, Screen};
 use crate::deepsec::{CommandId, ModelUse};
@@ -206,12 +213,11 @@ pub struct HomeScreen {
     loading: bool,
     load_error: Option<String>,
     page: usize,
-    /// The generation of the newest guidance request; older updates are
-    /// dropped.
-    generation: u64,
-    /// The same number, shared with every request ([Request::with_latest]):
-    /// a gathering that a newer request superseded stops early.
-    latest: Arc<AtomicU64>,
+    /// The guidance requests: an update of an older one is dropped, and a
+    /// superseded gathering stops early.
+    gather: guidance::Gather,
+    /// The refresh while Home is on top (module docs).
+    watch: watch::Watch,
     guidance: Option<Guidance>,
 }
 
@@ -232,8 +238,8 @@ impl HomeScreen {
             loading: false,
             load_error: None,
             page: 10,
-            generation: 0,
-            latest: Arc::default(),
+            gather: guidance::Gather::default(),
+            watch: watch::Watch::default(),
             guidance: None,
         }
     }
@@ -245,13 +251,10 @@ impl HomeScreen {
         ctx: &Ctx,
         project: Option<(String, Option<PathBuf>)>,
     ) -> Request {
-        self.generation += 1;
-        self.latest.store(self.generation, Ordering::SeqCst);
-        let req = match project {
-            None => Request::new(ctx, self.generation),
-            Some((id, root)) => Request::for_project(ctx, self.generation, Some(id), root),
-        };
-        req.with_latest(self.latest.clone())
+        match project {
+            None => self.gather.next(ctx),
+            Some((id, root)) => self.gather.next_for(ctx, Some(id), root),
+        }
     }
 
     /// The entry under the cursor.
@@ -266,17 +269,41 @@ impl HomeScreen {
 
     /// A new guidance request for the current project of ctx.
     fn refresh(&mut self, ctx: &Ctx) -> Action {
+        self.watch.read_now();
         guidance::job(self.request(ctx, None))
     }
 
     /// Takes a guidance update unless a newer request was made since.
     /// Returns whether it was taken.
     pub fn take_update(&mut self, u: Update) -> bool {
-        if u.generation != self.generation {
+        if !self.gather.takes(&u) {
             return false;
         }
         self.guidance = Some(u.guidance);
         true
+    }
+
+    /// The look of the refresh (module docs), on a tick or on focus.
+    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+        if self.loading {
+            // The first load gathers the guidance itself.
+            return Action::None;
+        }
+        let gather = &mut self.gather;
+        // A look reads only what the shown facts were read from; a
+        // gathering is a new request for the current project.
+        let make = |full: bool| match (full, self.guidance.as_ref()) {
+            (false, Some(g)) => {
+                Request::for_project(ctx, gather.generation(), g.project.clone(), g.root.clone())
+            }
+            _ => gather.next(ctx),
+        };
+        let a = if focus {
+            self.watch.focus(self.guidance.as_ref(), make)
+        } else {
+            self.watch.tick(self.guidance.as_ref(), make)
+        };
+        a.unwrap_or(Action::None)
     }
 
     fn open(&self, ctx: &Ctx) -> Action {
@@ -420,7 +447,16 @@ impl HomeScreen {
             }
         }
         if ctx.workspace.is_some() {
-            let root = match ctx.project_summary().and_then(|s| s.root_path.as_deref()) {
+            // The folder the guidance was read for (guidance::request_root:
+            // the one deepsec reads), else the one the project summary names.
+            let shown = self
+                .guidance
+                .as_ref()
+                .filter(|g| g.project == ctx.project)
+                .and_then(|g| g.root.as_deref());
+            let root = match shown
+                .or_else(|| ctx.project_summary().and_then(|s| s.root_path.as_deref()))
+            {
                 Some(r) => clean_line(&tilde(r), a).into_string(),
                 None if self.loading => format!("loading{}", t.g.ellipsis),
                 None => "unknown".into(),
@@ -569,6 +605,7 @@ impl Screen for HomeScreen {
     }
 
     fn on_enter(&mut self, ctx: &Ctx) -> Action {
+        self.watch.read_now();
         let req = self.request(ctx, None);
         let Some(ws) = ctx.workspace.clone() else {
             return guidance::job(req);
@@ -586,8 +623,10 @@ impl Screen for HomeScreen {
                     .and_then(|p| p.first())
                     .map(|p| p.id.clone())
             });
+            // The one root function (guidance::request_root), as every
+            // other request of Home.
             let root = match (&projects, &project) {
-                (Ok(list), Some(id)) => root_of(list, id),
+                (Ok(list), Some(id)) => guidance::request_root(&ws, id, root_of(list, id)),
                 _ => None,
             };
             if !r.send(Loaded {
@@ -609,10 +648,35 @@ impl Screen for HomeScreen {
         self.refresh(ctx)
     }
 
+    fn on_tick(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, false)
+    }
+
+    fn on_focus(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, true)
+    }
+
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
         let msg = match msg.downcast::<Update>() {
             Ok(u) => {
                 self.take_update(*u);
+                return Action::None;
+            }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<watch::Looked>() {
+            Ok(l) if self.watch.looked(&l) => {
+                let req = self.gather.next(ctx);
+                return self.watch.gather_with(req);
+            }
+            Ok(_) => return Action::None,
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<watch::Gathered>() {
+            Ok(g) => {
+                if let Some(u) = self.watch.gathered(*g) {
+                    self.take_update(u);
+                }
                 return Action::None;
             }
             Err(m) => m,
@@ -665,7 +729,12 @@ impl Screen for HomeScreen {
         };
         let id = p.0;
         self.guidance = None;
-        let req = self.request(ctx, Some((id.clone(), root_of(&ctx.projects, &id))));
+        self.watch.read_now();
+        let root = match &ctx.workspace {
+            Some(ws) => guidance::request_root(ws, &id, root_of(&ctx.projects, &id)),
+            None => root_of(&ctx.projects, &id),
+        };
+        let req = self.request(ctx, Some((id.clone(), root)));
         Action::Batch(vec![
             Action::SetProject(id.clone()),
             Action::ok(format!(

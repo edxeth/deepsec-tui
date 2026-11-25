@@ -10,6 +10,11 @@
 //! sentences what turning hints on does, and starts on the safe choice.
 //! Enter held down never turns hints on: the yes button needs a move to it
 //! first, and a repeated key press on it is ignored.
+//!
+//! While the list is on top it reads its facts again by itself, as Home
+//! does ([guidance::watch]): a cheap look on a timer and on focus, a quiet
+//! gathering on a change. Its requests come from one counter
+//! ([guidance::Gather]).
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -21,7 +26,7 @@ use ratatui::text::{Line, Span};
 
 use crate::advice::Answer;
 use crate::app::ctx::Ctx;
-use crate::app::guidance::{self, GitHints, Guidance, set_of_reminder};
+use crate::app::guidance::{self, GitHints, Guidance, set_of_reminder, watch};
 use crate::app::keys::{KeyId, apply_nav, horizontal, nav};
 use crate::app::screen::{Action, Msg, Screen};
 use crate::ui::clean::clean_line;
@@ -75,12 +80,12 @@ pub struct HintsScreen {
     g: Guidance,
     cursor: usize,
     page: usize,
-    /// The newest guidance request of this list (after hints were turned
-    /// on or off here); older updates are dropped.
-    generation: u64,
-    /// The same number, shared with the request, so a superseded
-    /// gathering stops early ([guidance::Request::with_latest]).
-    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The guidance requests of this list (after hints were turned on or
+    /// off here, or a change was seen); older updates are dropped and a
+    /// superseded gathering stops early.
+    gather: guidance::Gather,
+    /// The refresh while the list is on top (module docs).
+    watch: watch::Watch,
 }
 
 impl HintsScreen {
@@ -89,9 +94,34 @@ impl HintsScreen {
             g,
             cursor: 0,
             page: 10,
-            generation: 0,
-            latest: Default::default(),
+            gather: guidance::Gather::default(),
+            watch: watch::Watch::default(),
         }
+    }
+
+    /// A new request for the project and code folder of the list.
+    fn next_request(&mut self, ctx: &Ctx) -> guidance::Request {
+        self.gather
+            .next_for(ctx, self.g.project.clone(), self.g.root.clone())
+    }
+
+    /// The look of the refresh, on a tick or on focus.
+    fn look(&mut self, ctx: &Ctx, focus: bool) -> Action {
+        let (project, root) = (self.g.project.clone(), self.g.root.clone());
+        let gather = &mut self.gather;
+        let make = |full: bool| {
+            if full {
+                gather.next_for(ctx, project, root)
+            } else {
+                guidance::Request::for_project(ctx, gather.generation(), project, root)
+            }
+        };
+        let a = if focus {
+            self.watch.focus(Some(&self.g), make)
+        } else {
+            self.watch.tick(Some(&self.g), make)
+        };
+        a.unwrap_or(Action::None)
     }
 
     fn items(&self, ctx: &Ctx) -> Vec<Item> {
@@ -279,10 +309,43 @@ impl Screen for HintsScreen {
         }
     }
 
+    fn on_enter(&mut self, _ctx: &Ctx) -> Action {
+        // The facts it opens with were just read by Home.
+        self.watch.read_now();
+        Action::None
+    }
+
+    fn on_tick(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, false)
+    }
+
+    fn on_focus(&mut self, ctx: &Ctx) -> Action {
+        self.look(ctx, true)
+    }
+
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
         let msg = match msg.downcast::<guidance::Update>() {
             Ok(u) => {
-                if u.generation == self.generation {
+                if self.gather.takes(&u) {
+                    self.g = u.guidance;
+                }
+                return Action::None;
+            }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<watch::Looked>() {
+            Ok(l) if self.watch.looked(&l) => {
+                let req = self.next_request(ctx);
+                return self.watch.gather_with(req);
+            }
+            Ok(_) => return Action::None,
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<watch::Gathered>() {
+            Ok(g) => {
+                if let Some(u) = self.watch.gathered(*g)
+                    && self.gather.takes(&u)
+                {
                     self.g = u.guidance;
                 }
                 return Action::None;
@@ -303,16 +366,8 @@ impl Screen for HintsScreen {
         } else {
             GitHints::Off
         };
-        self.generation += 1;
-        self.latest
-            .store(self.generation, std::sync::atomic::Ordering::SeqCst);
-        let req = guidance::Request::for_project(
-            ctx,
-            self.generation,
-            self.g.project.clone(),
-            self.g.root.clone(),
-        )
-        .with_latest(self.latest.clone());
+        self.watch.read_now();
+        let req = self.next_request(ctx);
         Action::Batch(vec![note, guidance::job(req)])
     }
 
