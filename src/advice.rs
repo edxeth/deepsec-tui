@@ -378,7 +378,7 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
     if !facts.deepsec_found {
         return step(
             STEP_INSTALL_DEEPSEC,
-            "deepsec is not installed or not on your PATH: install it first".to_string(),
+            "deepsec cannot be started (not installed, not on your PATH, or not executable): fix that first".to_string(),
             false,
             Answer::Screen(SCREEN_GUIDE),
         );

@@ -21,9 +21,10 @@
 //!   (`limit`, applied after selection at 72798).
 //! - re-checks start at HIGH (`min-severity` = HIGH covers CRITICAL and
 //!   HIGH, SEVERITY_ORDER2 73050, filter 73128).
-//! - the four change checks run in direct mode, where deepsec ignores a
-//!   file limit (process2 call, 79317-79328); their bound is the exact file list the app
-//!   computed and shows.
+//! - the four change checks and the re-check of failed files run in direct
+//!   mode, where deepsec ignores a file limit and a path filter (process2
+//!   call, 79317-79328); their bound is the exact file list the app
+//!   computes and shows, cut at 50 files per run ([FAILED_LIMIT]).
 
 use std::fmt;
 

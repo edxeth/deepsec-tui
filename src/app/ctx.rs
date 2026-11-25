@@ -161,8 +161,12 @@ impl Ctx {
     pub fn program_lookup(&self) -> ProgramLookup {
         let p = std::path::Path::new(&self.program);
         if self.program.as_encoded_bytes().contains(&b'/') {
-            return if p.is_absolute() && is_executable(p) {
+            return if !p.is_absolute() {
+                ProgramLookup::Missing
+            } else if is_executable(p) {
                 ProgramLookup::Found(p.to_path_buf())
+            } else if is_plain_file(p) {
+                ProgramLookup::NotExecutable(p.to_path_buf())
             } else {
                 ProgramLookup::Missing
             };
@@ -191,6 +195,10 @@ pub enum ProgramLookup {
     /// written in PATH (`""` for an empty one), hold it when taken against
     /// one of the folders the lookup was given.
     OnlyRelative(Vec<String>),
+    /// No absolute entry has an executable one, but this absolute entry
+    /// holds a file of that name without an execute bit (the shell skips
+    /// it too).
+    NotExecutable(PathBuf),
     Missing,
 }
 
@@ -202,6 +210,11 @@ impl ProgramLookup {
             ProgramLookup::Missing => Some(
                 "deepsec is not in any folder on your PATH, so nothing was started. Install it: npm install -g deepsec.".into(),
             ),
+            ProgramLookup::NotExecutable(p) => Some(format!(
+                "deepsec at {} is not executable, so nothing was started. Make it executable (chmod +x {}) or install deepsec again: npm install -g deepsec.",
+                p.display(),
+                p.display()
+            )),
             ProgramLookup::OnlyRelative(entries) => {
                 let shown: Vec<String> = entries
                     .iter()
@@ -228,6 +241,11 @@ pub fn is_executable(path: &std::path::Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// A regular file (after symlinks), executable or not.
+fn is_plain_file(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
 /// Looks name up in the absolute entries of path_env (see
 /// [ProgramLookup]); bases are the folders a relative entry is checked
 /// against, only to report one.
@@ -240,11 +258,15 @@ pub fn find_program(
         return ProgramLookup::Missing;
     };
     let mut relative: Vec<String> = Vec::new();
+    let mut not_executable: Option<PathBuf> = None;
     for dir in std::env::split_paths(path_env) {
         if dir.is_absolute() {
             let bin = dir.join(name);
             if is_executable(&bin) {
                 return ProgramLookup::Found(bin);
+            }
+            if not_executable.is_none() && is_plain_file(&bin) {
+                not_executable = Some(bin);
             }
         } else if bases
             .iter()
@@ -256,7 +278,9 @@ pub fn find_program(
             }
         }
     }
-    if relative.is_empty() {
+    if let Some(bin) = not_executable {
+        ProgramLookup::NotExecutable(bin)
+    } else if relative.is_empty() {
         ProgramLookup::Missing
     } else {
         ProgramLookup::OnlyRelative(relative)
@@ -317,13 +341,10 @@ pub fn program_exists(program: &std::ffi::OsStr, path_env: Option<&std::ffi::OsS
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn exe(dir: &std::path::Path) {
         std::fs::create_dir_all(dir).unwrap();
-        let p = dir.join("deepsec");
-        std::fs::write(&p, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testprog::write_program(&dir.join("deepsec"), "#!/bin/sh\n");
     }
 
     // '.', empty and relative PATH entries never supply

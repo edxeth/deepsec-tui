@@ -272,7 +272,7 @@ fn full() -> (Fx, Ctx, Guidance, DiskFacts) {
     (fx, ctx, g, disk)
 }
 
-// Brief item 2 and the recipes report: every recipe (listed and re-run) opens with the table's
+// Recipes report: every recipe (listed and re-run) opens with the table's
 // fixed values plus its context values; a file-set recipe carries its link and the list the user
 // saw, never files-from; the project is set where the recipe names it.
 #[test]
@@ -298,7 +298,7 @@ fn each_recipe_opens_with_the_values_of_the_table() {
         assert_eq!(link.id, r.id);
         assert_eq!(link.file_set, r.file_list.map(|l| l.set));
         assert!(!d.values.contains_key("files-from"), "{}", r.id);
-        // Brief item 7: a file-list run names the folder its list was made
+        // A file-list run names the folder its list was made
         // against (guidance::list_root), declared project or not.
         let want_root = r.file_list.is_some().then(|| fx.repo.to_str().unwrap());
         assert_eq!(
@@ -481,7 +481,7 @@ fn rerun_ids_open_the_right_recipe() {
     ));
 }
 
-// Brief item 4: saving a named preset from a recipe form holds no value the recipe computed
+// Saving a named preset from a recipe form holds no value the recipe computed
 // for this launch (project, wave, export folder, code folder), while the fixed values stay.
 #[test]
 fn a_preset_saved_from_a_recipe_form_holds_no_recipe_value() {
@@ -536,7 +536,7 @@ fn screen_with(ctx: &Ctx, g: Option<Guidance>, disk: Option<DiskFacts>) -> Recip
     s
 }
 
-// Brief item 3 (one count): for a set of 60 files to check (more than one
+// For a set of 60 files to check (more than one
 // run takes) and one symbolic link, Home's reminder, the hints list, the
 // recipes screen and the Review all say 60 to check, 50 in this run, and
 // 1 left out with its reason.
@@ -606,7 +606,7 @@ fn the_filter_never_opens_a_hidden_row() {
     assert!(s.rows.iter().all(|r| r.listed));
 }
 
-// Brief item 3: the form of a recipe draft names the recipe, shows the read-only file count in
+// The form of a recipe draft names the recipe, shows the read-only file count in
 // place of the files group, and choosing another files option drops the link and says so.
 #[test]
 fn the_form_shows_the_recipe_and_drops_it_on_another_files_choice() {
@@ -687,6 +687,7 @@ fn hostile_guidance(ctx: &Ctx) -> Guidance {
             staged: Some(set(0)),
             unpushed: None,
             branch: Some(set(9)),
+            unlisted: Vec::new(),
         },
         at: std::time::SystemTime::now(),
         project: req.project,
@@ -779,4 +780,64 @@ fn a_new_pass_continues_an_unfinished_pass() {
     }
     let p = facts::next_pass(&ws, "app").unwrap();
     assert_eq!((p.wave, p.continues, p.left, p.records), (2, false, 5, 5));
+}
+
+// Validation 4, defect 7: deepsec ignores the file limit and the path filter in a check of chosen
+// files (process2 call, cli.mjs 79318-79329). The form of such a recipe draft does not offer
+// them, and the Review does not call the file limit a cap; a plain process draft still has both.
+#[test]
+fn a_check_of_chosen_files_offers_no_file_limit_or_path_filter() {
+    let (fx, ctx, g, disk) = full();
+    let d = prepare(ids::CHECK_UNCOMMITTED, Some(&g), Some(&disk), &ctx).unwrap();
+    let mut ctx = fx.ctx("app");
+    ctx.size = (120, 36);
+    let mut app = App::new(ctx, Box::new(FormScreen::new(d.clone(), &fx.ctx("app"))));
+    let s = text(&mut app, 120, 36);
+    assert!(s.contains("Files to read"), "{s}");
+    assert!(!s.contains("Most files to investigate"), "{s}");
+    assert!(!s.contains("Only paths starting with"), "{s}");
+    let review = crate::app::screens::review::ReviewScreen::new(d, &app.ctx);
+    app.push(Box::new(review));
+    app.wait_jobs();
+    let s = text(&mut app, 120, 36);
+    assert!(s.contains("Review"), "{s}");
+    assert!(!s.contains("simplest cap"), "{s}");
+    assert!(!s.contains("Most files to investigate"), "{s}");
+
+    let plain = Draft::new(CommandId::Process);
+    let mut app = App::new(
+        fx.ctx("app"),
+        Box::new(FormScreen::new(plain, &fx.ctx("app"))),
+    );
+    let s = text(&mut app, 120, 36);
+    assert!(s.contains("Most files to investigate"), "{s}");
+    assert!(s.contains("Only paths starting with"), "{s}");
+}
+
+// Validation 4, defect 3: a set git could not list is refused with the reason the reader gave
+// for that set: on the default branch there is nothing to compare a pull request against, and a
+// branch without upstream has nothing unpushed; never the generic "for example" guess.
+#[test]
+fn a_set_git_cannot_list_is_refused_with_its_own_reason() {
+    let fx = Fx::new();
+    fx.branch_with_upstream();
+    fx.git(&["checkout", "-q", "main"]);
+    fx.trust();
+    let ctx = fx.ctx("app");
+    let g = fx.guidance(&ctx);
+    assert_eq!(g.git, GitHints::Read, "{g:?}");
+    let disk = fx.disk(&ctx);
+    let n = refused(prepare(ids::CHECK_BRANCH, Some(&g), Some(&disk), &ctx));
+    assert!(
+        n.text
+            .contains("this is the default branch, so there is nothing to compare"),
+        "{n:?}"
+    );
+    assert!(!n.text.contains("for example"), "{n:?}");
+
+    fx.git(&["checkout", "-q", "-b", "solo"]);
+    let g = fx.guidance(&ctx);
+    let n = refused(prepare(ids::CHECK_UNPUSHED, Some(&g), Some(&disk), &ctx));
+    assert!(n.text.contains("the branch has no upstream"), "{n:?}");
+    assert!(!n.text.contains("for example"), "{n:?}");
 }

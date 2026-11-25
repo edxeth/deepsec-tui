@@ -118,56 +118,64 @@ fn recipe_flags_exist_in_help() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-// Owner decision 2026-11-25: paid recipes carry careful values. Written
-// here independently of the table: which recipes cost money, and which
-// bound each must carry (none for the direct-mode checks: deepsec ignores
-// a file limit there, the exact file list is the bound).
+// Owner decisions of the guide plan (deepsec-tui-guide-plan-20261125, revision
+// 2): paid recipes carry careful values: a file limit of 50 for process, HIGH
+// and up for revalidate, a bound on the first audit, 50 files per change
+// check. Expectations come from those decisions and `deepsec <command> --help`,
+// per command, not from the recipe table: every paid recipe must meet the rule
+// of its command, and a paid recipe whose command has no rule here fails.
 #[test]
 fn paid_recipes_carry_careful_values() {
-    let paid: &[(&str, &[(&str, &str)])] = &[
-        ("first-audit", &[("through", "coverage")]),
-        ("continue-setup", &[("through", "coverage")]),
-        ("process-waiting", &[("limit", "50")]),
-        ("process-errors", &[]),
-        ("rerun-process", &[("limit", "50")]),
-        ("rerun-revalidate", &[("min-severity", "HIGH")]),
-        ("rerun-triage", &[("limit", "50")]),
-        ("check-uncommitted", &[]),
-        ("check-staged", &[]),
-        ("check-unpushed", &[]),
-        ("check-branch", &[]),
-        ("new-pass", &[("limit", "50")]),
-        ("recheck-serious", &[("min-severity", "HIGH")]),
-        ("recheck-after-fix", &[("min-severity", "HIGH")]),
-    ];
-    let mut paid_ids: BTreeSet<&str> = paid.iter().map(|(id, _)| *id).collect();
-    let costing: BTreeSet<&str> = recipes()
-        .iter()
-        .filter(|r| r.costs_money())
-        .map(|r| r.id)
-        .collect();
-    // rerun-direct is paid but has no settings of its own: the app opens
-    // the change check that matches the stopped run instead (its list is
-    // the bound), so it is checked outside the loop below.
-    paid_ids.insert("rerun-direct");
-    assert_eq!(costing, paid_ids, "paid recipes differ from the list");
-    for (id, bounds) in paid {
-        let r = recipe(id).unwrap();
-        let s = settings_for(r, &full_context()).unwrap();
-        for (k, v) in *bounds {
-            assert_eq!(
-                s.settings.values.get(*k).map(String::as_str),
-                Some(*v),
-                "{id} must carry {k} = {v}"
-            );
+    // `deepsec init --help`: "--through <phase>  Stop after install, login,
+    // threat-model, coverage, or process"; every phase before process stops
+    // before the AI reads files one by one.
+    const BEFORE_PROCESS: [&str; 4] = ["install", "login", "threat-model", "coverage"];
+    let mut checked = 0;
+    for r in recipes().iter().filter(|r| r.costs_money()) {
+        if r.id == "rerun-direct" {
+            // No settings of its own: the app opens the change check that
+            // matches the stopped run, which carries the bound below.
+            assert!(r.values.is_empty() && r.file_list.is_none() && !r.listed);
+            continue;
         }
-        // A direct-mode check carries its exact list instead.
-        if bounds.is_empty() {
-            assert!(r.file_list.is_some(), "{id} has no bound at all");
+        let v = settings_for(r, &full_context()).unwrap().settings.values;
+        let get = |k: &str| v.get(k).map(String::as_str);
+        match r.command {
+            // A bound on the first audit; a stopped setup continues the
+            // same bounded setup (inferred: plan B "Continue a setup that
+            // stopped").
+            CommandId::Init | CommandId::Setup => assert!(
+                get("through").is_some_and(|p| BEFORE_PROCESS.contains(&p))
+                    || get("max-cost-usd").is_some(),
+                "{}: setup without a bound: {v:?}",
+                r.id
+            ),
+            // A change check (a file list, direct mode): deepsec ignores
+            // --limit there (process2 call, cli.mjs 79318-79329), so the
+            // bound is the list itself, at most 50 files per run.
+            CommandId::Process if r.file_list.is_some() => {
+                assert_eq!(get("limit"), None, "{}: a limit deepsec ignores", r.id);
+                assert_eq!(FAILED_LIMIT, 50, "files per change check");
+            }
+            CommandId::Process => assert_eq!(get("limit"), Some("50"), "{}", r.id),
+            // `deepsec revalidate --help`: --min-severity keeps that
+            // severity and the ones above it.
+            CommandId::Revalidate => {
+                assert_eq!(get("min-severity"), Some("HIGH"), "{}", r.id)
+            }
+            // Inferred (the plan names no triage value): `deepsec triage
+            // --help` offers "--limit <n> Max findings to triage"; a paid
+            // run carries some limit.
+            CommandId::Triage => assert!(
+                get("limit").is_some_and(|n| n.parse::<u64>().is_ok_and(|n| n > 0)),
+                "{}: triage without a limit: {v:?}",
+                r.id
+            ),
+            other => panic!("{}: no careful value is decided for {other:?}", r.id),
         }
+        checked += 1;
     }
-    let direct = recipe("rerun-direct").unwrap();
-    assert!(direct.values.is_empty() && direct.file_list.is_none() && !direct.listed);
+    assert!(checked > 0);
 }
 
 // Requirement: ids are unique and stable (a removed or renamed id breaks

@@ -146,12 +146,18 @@ pub fn check_files(
             }
             GitHints::Read => {}
         }
-        match g.files.get(list.set) {
-            Some(s) => s.clone(),
-            None => {
+        match (g.files.get(list.set), g.files.why_unlisted(list.set)) {
+            (Some(s), _) => s.clone(),
+            (None, Some(why)) => {
                 return Err(blocked(
                     "git cannot list",
-                    "Git could not list these files here (for example there is no upstream or no main branch). The hints list on Home says why.",
+                    format!("Git cannot list these files here: {why}."),
+                ));
+            }
+            (None, None) => {
+                return Err(blocked(
+                    "git cannot list",
+                    "Git did not list these files here, and gave no reason.",
                 ));
             }
         }

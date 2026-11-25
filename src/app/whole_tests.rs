@@ -248,9 +248,8 @@ fn world(d: Deco) -> World {
     }
     // A fake deepsec that exits at once.
     let program = root.join("bin/deepsec");
-    write(&program, "#!/bin/sh\nexit 0\n");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    crate::testprog::write_program(&program, "#!/bin/sh\nexit 0\n");
     let w = World {
         _tmp: tmp,
         repo,

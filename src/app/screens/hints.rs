@@ -296,7 +296,7 @@ impl Screen for HintsScreen {
         if done.result.is_err() {
             return note;
         }
-        // Read the list again for the new setting (GLM F2): the stale
+        // Read the list again for the new setting: the stale
         // reminders go; while git is read the list says so.
         self.g.git = if done.on {
             GitHints::Loading

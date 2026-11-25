@@ -55,9 +55,7 @@ fn fixture(script: &str) -> (Fx, Ctx) {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let program = bin.join("deepsec");
-    std::fs::write(&program, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testprog::write_program(&program, script);
     let mut ctx = Ctx::for_tests();
     ctx.start_dir = root.join("repo");
     ctx.workspace = workspace::discover_with_data_root(&root.join("repo"), None).ok();

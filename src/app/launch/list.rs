@@ -401,7 +401,7 @@ pub struct FilesChecked {
     pub path: PathBuf,
 }
 
-/// The background check of a file-set draft before its launch (GLM F4):
+/// The background check of a file-set draft before its launch:
 /// trust, git and the content check run off the interface thread; the
 /// result waits for the launch under the draft's list path, and the job
 /// answers [FilesChecked]. None for a draft without a file set or list.
@@ -659,7 +659,7 @@ pub fn sweep_lists(cache: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
-    //! Item 5: the folder the list is written against, the last check at
+    //! The folder the list is written against, the last check at
     //! the write, the comment path, the folder modes and the sweep.
     use super::*;
     use crate::app::recipe_tests::{check_draft, fixture};
@@ -903,7 +903,7 @@ mod tests {
         app
     }
 
-    // Item 6 (GLM F4): Run on the Review of a check lists the files in a
+    // Run on the Review of a check lists the files in a
     // background job: the key returns with the Review showing "checking
     // the files" and nothing started; the launch follows the job.
     #[test]
@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(log.lines().count(), 1, "{log}");
     }
 
-    // Item 6: a result for a Review that was left is dropped: nothing
+    // A result for a Review that was left is dropped: nothing
     // starts and no list file is written.
     #[test]
     fn a_check_for_a_review_that_was_left_is_dropped() {

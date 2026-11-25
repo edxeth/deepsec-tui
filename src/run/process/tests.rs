@@ -2,7 +2,6 @@
 //! deepsec.
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -16,13 +15,11 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testprog::write_program(&path, &format!("#!/bin/sh\n{body}"));
     path
 }
 
-/// A plan that runs `sh <script> <args>`. Running the script through sh
-/// avoids ETXTBSY races between parallel tests that write and exec files.
+/// A plan that runs `sh <script> <args>`.
 fn sh_plan(script: &Path, args: &[&str], cwd: &Path, mode: RunMode) -> RunPlan {
     let mut argv: Vec<OsString> = vec![script.into()];
     argv.extend(args.iter().map(OsString::from));
@@ -460,18 +457,9 @@ fn default_program_is_found_in_path() {
     );
     let plan =
         RunPlan::new(vec!["--help".into()], dir.path(), RunMode::Monitored).with_env("PATH", path);
-    // Exec of a just-written file can race with a fork in another test thread
-    // (ETXTBSY); retry that error only.
-    let mut tries = 0;
-    let handle = loop {
-        match plan.start() {
-            Ok(Started::Running(h)) => break h,
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            other => panic!("spawn failed: {other:?}"),
-        }
+    let handle = match plan.start() {
+        Ok(Started::Running(h)) => h,
+        other => panic!("spawn failed: {other:?}"),
     };
     let events = collect(&handle);
     assert_eq!(texts(&events), vec!["fake deepsec --help"]);

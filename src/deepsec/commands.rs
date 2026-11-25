@@ -828,12 +828,27 @@ const SCAN: CommandSpec = CommandSpec {
 /// (processCommand, 79148).
 const DIRECT_INPUTS: &[&str] = &["diff", "diff-staged", "diff-working", "files", "files-from"];
 
+/// Whether the values choose the files to read (direct mode of process).
+pub fn files_chosen(values: &super::Values) -> bool {
+    DIRECT_INPUTS.iter().any(|f| values.contains_key(*f))
+}
+
+/// Whether deepsec ignores this field of cmd once the files to read are
+/// chosen: the command's rules forbid it with a file choice (process:
+/// limit, filter and the rest not passed to process2, 79318-79329).
+pub fn ignored_with_chosen_files(cmd: CommandId, field: &str) -> bool {
+    cmd.spec().rules.iter().any(|r| {
+        matches!(r, Rule::Conflicts { field: f, with: Cond::AnySet(ids), .. }
+            if *f == field && ids.contains(&"files-from"))
+    })
+}
+
 const PROCESS_FIELDS: &[FieldSpec] = &[
     PROJECT_ID,
     flag(
         "run-id",
         "Resume run with id",
-        "Continues an unfinished run. Past runs (on Home) fills this in for you.",
+        "Continues an unfinished run with this id. deepsec-tui never fills it in; running the run again from Past runs is usually better.",
         Kind::Text(TextRule::Word),
         "start a new run",
         Advanced,
@@ -925,7 +940,7 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
     ),
     flag(
         "diff-working",
-        "Uncommitted and untracked files",
+        "Unstaged and untracked files",
         // git diff --name-only --diff-filter=AMRC (working folder against
         // the index) plus git ls-files --others --exclude-standard
         // (78859-78863): changes that are only staged are left out.
@@ -1011,8 +1026,8 @@ const FILES_GROUP: Group = Group {
         ),
         option(
             "diff-working",
-            "Uncommitted and untracked files",
-            "Uncommitted files",
+            "Unstaged and untracked files",
+            "Unstaged files",
             "",
         ),
         option(

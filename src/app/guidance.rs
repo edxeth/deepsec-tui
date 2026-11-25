@@ -28,7 +28,7 @@
 //! is not UTF-8). Files reviewed in their current version, files deepsec
 //! skips by default and deleted files are left out. The reminder's count is
 //! `to_check.len()`, and its words name both parts ("4 not reviewed in their
-//! current version, unknown for 1"). Passing every changed file would pay
+//! current version, 1 may have changed since its last review"). Passing every changed file would pay
 //! again for files deepsec already reviewed in this exact version.
 //!
 //! When git listed only part of a set (more files than
@@ -142,6 +142,9 @@ pub struct FileSets {
     /// Files changed on this branch since its merge base with origin's
     /// default branch (what a pull request shows).
     pub branch: Option<SetList>,
+    /// Why git could not list a set that is `None` above, as the reader
+    /// said it (empty when git was not read at all).
+    pub unlisted: Vec<(crate::deepsec::FileSet, String)>,
 }
 
 impl FileSets {
@@ -155,6 +158,20 @@ impl FileSets {
             F::Branch => self.branch.as_ref(),
             // Not a git set: read from the workspace when a recipe opens.
             F::Failed => None,
+        }
+    }
+
+    /// Why git could not list this set, when the reader said why.
+    pub fn why_unlisted(&self, set: crate::deepsec::FileSet) -> Option<&str> {
+        self.unlisted
+            .iter()
+            .find(|(s, _)| *s == set)
+            .map(|(_, why)| why.as_str())
+    }
+
+    fn unlisted(&mut self, sets: &[crate::deepsec::FileSet], why: &str) {
+        for s in sets {
+            self.unlisted.push((*s, why.to_string()));
         }
     }
 }
@@ -201,7 +218,7 @@ pub struct Request {
     pub git_env: Option<Vec<(OsString, OsString)>>,
     /// The newest generation the screen asked for. When it is set and no
     /// longer this request's generation, the job is superseded and stops
-    /// between records (review GLM F5). `None`: never superseded.
+    /// between records. `None`: never superseded.
     pub latest: Option<Arc<AtomicU64>>,
 }
 
@@ -477,13 +494,6 @@ pub fn now_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Workspace facts for a project (None: the workspace has no project).
-pub fn workspace_facts(ws: &Workspace, project: Option<&str>) -> WorkspaceFacts {
-    WorkspaceFacts {
-        project: project.and_then(|id| project_facts(ws, id, &|| true).map(|(p, _)| p)),
-    }
-}
-
 /// A stopped check of chosen files: how many files the check that makes
 /// the same kind of list would pass now (`count` gives it for a recipe's
 /// file set when it is known). The advice holds the re-run only while that
@@ -635,13 +645,20 @@ fn read_git(
         Some(env) => gitfacts::Reader::with_env(req.path_env.as_deref(), env.clone(), opts),
         None => gitfacts::Reader::new(req.path_env.as_deref(), opts),
     };
+    use crate::deepsec::FileSet as Set;
+    const ALL: [Set; 4] = [Set::Uncommitted, Set::Staged, Set::Unpushed, Set::Branch];
+    let none_listed = |why: String| {
+        let mut sets = FileSets::default();
+        sets.unlisted(&ALL, &why);
+        (Fact::Unknown(why), sets)
+    };
     let reader = match reader {
         Ok(r) => r,
-        Err(e) => return (Fact::Unknown(e.to_string()), FileSets::default()),
+        Err(e) => return none_listed(e.to_string()),
     };
     let f = reader.read(root);
     if let Err(e) = &f.repo {
-        return (Fact::Unknown(not_available(e)), FileSets::default());
+        return none_listed(not_available(e));
     }
     // One content check over every listed file of every set.
     let mut all: BTreeSet<&PathBuf> = BTreeSet::new();
@@ -783,8 +800,15 @@ fn read_git(
                 set,
             })
         }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Fact::Unknown(not_available(e)),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            let why = not_available(e);
+            sets.unlisted(&[Set::Uncommitted, Set::Staged], &why);
+            Fact::Unknown(why)
+        }
     };
+    if let Err(e) = &f.upstream {
+        sets.unlisted(&[Set::Unpushed], &not_available(e));
+    }
     let upstream = match &f.upstream {
         Err(NotAvailable::NoUpstream) => Upstream::NoUpstream,
         Err(e) => Upstream::Unknown(not_available(e)),
@@ -799,7 +823,10 @@ fn read_git(
                     set,
                 }
             }
-            (Err(e), _) | (_, Err(e)) => Upstream::Unknown(not_available(e)),
+            (Err(e), _) | (_, Err(e)) => {
+                sets.unlisted(&[Set::Unpushed], &not_available(e));
+                Upstream::Unknown(not_available(e))
+            }
         },
     };
     let on_default = |t: &gitfacts::Tracking| match &f.head {
@@ -808,10 +835,22 @@ fn read_git(
             .is_some_and(|d| d.as_bytes() == name.as_encoded_bytes()),
         _ => false,
     };
+    if let Err(e) = &f.default_branch {
+        sets.unlisted(&[Set::Branch], &not_available(e));
+    }
     let branch = match &f.default_branch {
         Err(NotAvailable::NoOrigin | NotAvailable::NoOriginHead) => BranchVsDefault::NoDefault,
         Err(e) => BranchVsDefault::Unknown(not_available(e)),
-        Ok(t) if on_default(t) => BranchVsDefault::OnDefault,
+        Ok(t) if on_default(t) => {
+            sets.unlisted(
+                &[Set::Branch],
+                &format!(
+                    "this is the default branch, so there is nothing to compare (a pull request compares a branch with {})",
+                    refname_short(&t.refname)
+                ),
+            );
+            BranchVsDefault::OnDefault
+        }
         Ok(t) => match (&t.counts, &f.since_default_base) {
             (Ok(ab), Ok(s)) => {
                 let (list, set) = build(s.files.clone(), s.more, s.deleted);
@@ -823,7 +862,10 @@ fn read_git(
                     set,
                 }
             }
-            (Err(e), _) | (_, Err(e)) => BranchVsDefault::Unknown(not_available(e)),
+            (Err(e), _) | (_, Err(e)) => {
+                sets.unlisted(&[Set::Branch], &not_available(e));
+                BranchVsDefault::Unknown(not_available(e))
+            }
         },
     };
     (
@@ -964,8 +1006,8 @@ fn checked_root<'a>(ws: &Workspace, id: &str, root: &'a Path) -> Result<&'a Path
 /// file record with status `error` (its own `filePath`, relative to the
 /// project root), sorted by path and without repeats; `to_check` the first
 /// [crate::deepsec::FAILED_LIMIT] of those that may go on a list. A record's
-/// `filePath` is data, so each one passes the same check as a git set
-/// (Astra F1): a plain path below [list_root], a regular file, no symbolic
+/// `filePath` is data, so each one passes the same check as a git set:
+/// a plain path below [list_root], a regular file, no symbolic
 /// link, not too large; others are in `left_out` with the reason, and
 /// deleted ones are counted in `deleted`. `more` is 0: the cut is the
 /// recipe's own careful limit, not a list git left unfinished. The recipes

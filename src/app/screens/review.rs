@@ -590,7 +590,7 @@ impl ReviewScreen {
                     }
                     // A file-set recipe: its files are listed again off
                     // the interface thread (trust, git, hashing); the
-                    // launch follows when that ends (GLM F4).
+                    // launch follows when that ends.
                     if let Some(job) = launch::list::check_job(&d, ctx) {
                         self.checking = Some(d);
                         return Action::spawn(move |r| {
@@ -916,6 +916,15 @@ impl ReviewScreen {
                 format!(
                     "deepsec stops at about ${} (spending cap).",
                     clean_line(v, a)
+                )
+            } else if self.draft.files_chosen()
+                && crate::deepsec::ignored_with_chosen_files(spec.id, "limit")
+            {
+                // deepsec passes no file limit to a check of chosen files
+                // (process2 call, cli.mjs 79318-79329).
+                format!(
+                    "deepsec has no spending cap for {}. A check of chosen files reads exactly those files; the file limit does not apply to it.",
+                    spec.name
                 )
             } else if let (Some(f), Some(v)) = (spec.field("limit"), self.draft.values.get("limit"))
             {

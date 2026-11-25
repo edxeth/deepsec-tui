@@ -54,9 +54,8 @@ pub enum KeyId {
     Newest,
     Scroll,
     Findings,
-    Resume,
     Cont,
-    /// No-workspace error: enter opens the init flow.
+    /// No-workspace error: enter opens the first-audit recipe.
     OpenInit,
     /// Filters panel: enter closes it, the filters stay.
     Close,
@@ -268,7 +267,7 @@ impl KeyId {
                 "esc",
                 "esc",
                 "stop run…",
-                "Stop the run, after asking. ctrl+c does the same. Finished batches are kept and the run can be resumed.",
+                "Stop the run, after asking. ctrl+c does the same.",
             ),
             KeyId::Newest => d(
                 "G",
@@ -288,12 +287,6 @@ impl KeyId {
                 "open findings",
                 "Open the findings of this run.",
             ),
-            KeyId::Resume => d(
-                "r",
-                "r",
-                "resume",
-                "Prepare a resume of this run on the review screen.",
-            ),
             KeyId::Cont => d(
                 "enter",
                 "enter",
@@ -309,8 +302,8 @@ impl KeyId {
             KeyId::OpenInit => d(
                 "enter",
                 "enter",
-                "open init",
-                "Open init, which sets up a workspace here, starting with its model step. Nothing runs before you confirm on its review screen.",
+                "first audit",
+                "Open the recipe First audit of this repository: init, which sets up a workspace here and stops after its coverage step, starting with its model step. Nothing runs before you confirm on its review screen.",
             ),
             KeyId::Retry => d(
                 "r",
@@ -445,7 +438,7 @@ impl KeyId {
             KeyId::ResetAll | KeyId::Remove => ch('x'),
             KeyId::Advanced => ch('a'),
             KeyId::Presets => ch('s'),
-            KeyId::Run | KeyId::Resume | KeyId::Retry => ch('r'),
+            KeyId::Run | KeyId::Retry => ch('r'),
             KeyId::Buttons => lr || matches!(ev.code, KeyCode::Tab | KeyCode::BackTab),
             KeyId::Filters => ch('f'),
             KeyId::Errors => ch('e'),
@@ -531,7 +524,7 @@ pub fn horizontal(ev: &KeyEvent) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [KeyId; 53] = [
+    const ALL: [KeyId; 52] = [
         KeyId::Search,
         KeyId::NextMatch,
         KeyId::Contents,
@@ -574,7 +567,6 @@ mod tests {
         KeyId::Newest,
         KeyId::Scroll,
         KeyId::Findings,
-        KeyId::Resume,
         KeyId::Cont,
         KeyId::OpenInit,
         KeyId::Close,

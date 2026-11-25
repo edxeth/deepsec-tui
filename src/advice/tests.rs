@@ -170,7 +170,7 @@ fn rule_table() {
             },
             STEP_SETUP_PAUSED,
             false,
-            // Brief item 4: the guide at its setup section.
+            // The guide at its setup section.
             Answer::Screen(SCREEN_GUIDE_SETUP),
         ),
         // Review F1 (a): a setup that stopped inside its AI review (limit,
@@ -683,7 +683,7 @@ fn run(id: &str, kind: &str, phase: &str, created: &str) -> crate::workspace::Ru
     }
 }
 
-// Revision point 4: a run still alive is not "interrupted"; only the newest
+// A run still alive is not "interrupted"; only the newest
 // run of a kind counts; a direct run keeps its source; ctrl+c leaves
 // phase "error" (cli.mjs flushActiveRuns).
 #[test]
@@ -1221,7 +1221,7 @@ fn every_recipe_the_advice_names_is_in_the_table() {
     }
 }
 
-// Brief item 3: a stopped direct run is run again by the check that makes
+// A stopped direct run is run again by the check that makes
 // the same kind of list now; a list nobody kept is lost. Labels from
 // deepsec's resolveFiles (78852-78869).
 #[test]

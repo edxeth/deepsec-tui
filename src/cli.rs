@@ -203,6 +203,18 @@ Modes:
   help         -h or --help: print this text and exit.
   version      --version: print the version and exit.
 
+On Home:
+  The top block names the next step. Recipes are ready-made checks for
+  everyday cases (a first audit that stops before the AI reads files one by
+  one, your uncommitted changes, what you are about to push); each opens with
+  its settings filled in, and nothing runs before you confirm on its review.
+  The guide explains how deepsec works, step by step.
+  Git hints (reminders about changed files deepsec has not reviewed, and the
+  recipes that check them) are off until you trust a project's code folder
+  with t on Home. The trust list is trusted.json in the presets folder. Only
+  then does deepsec-tui run read-only git commands there; it needs
+  git {git_major}.{git_minor} or newer.
+
 Options:
 {options}
 Commands for --for: {commands}.
@@ -227,8 +239,12 @@ Environment:
                        else ~/.pi/agent.
   DEEPSEC_DATA_ROOT    deepsec's data folder, relative to the workspace; else data.
   DEEPSEC_DATA_BRANCH  Branch that enrich pushes, shown on its review; else main.
-  XDG_CONFIG_HOME      Presets live in $XDG_CONFIG_HOME/deepsec-tui (an absolute
-                       path), else ~/.config/deepsec-tui.
+  XDG_CONFIG_HOME      Presets and trusted.json live in $XDG_CONFIG_HOME/deepsec-tui
+                       (an absolute path), else ~/.config/deepsec-tui.
+  XDG_CACHE_HOME       The file lists that recipes pass to deepsec are written to
+                       $XDG_CACHE_HOME/deepsec-tui/lists (an absolute path),
+                       else ~/.cache/deepsec-tui/lists; each is removed after
+                       its run.
   NO_COLOR             Set and not empty: draw without colour, like --no-color.
   DEEPSEC_TUI_ASCII    1: draw with ASCII, like --ascii. ASCII is also used with
                        TERM=linux or dumb, a locale that is not UTF-8, or a zh,
@@ -260,6 +276,8 @@ Examples:
         version = env!("CARGO_PKG_VERSION"),
         usage = usage(),
         commands = command_names().replace('|', ", "),
+        git_major = crate::gitfacts::MIN_VERSION.0,
+        git_minor = crate::gitfacts::MIN_VERSION.1,
     )
 }
 
@@ -425,6 +443,25 @@ mod tests {
                     "help names unknown option {word}"
                 );
             }
+        }
+    }
+
+    // The help names what the app reads besides deepsec: git (off until a code folder is trusted,
+    // with the git version the reader needs), the recipes and the guide, and the folders and
+    // variables of its own files (trust list, cache).
+    #[test]
+    fn help_names_git_hints_recipes_and_the_cache() {
+        let help = help_text();
+        let (major, minor) = crate::gitfacts::MIN_VERSION;
+        for words in [
+            "Git hints",
+            "trusted.json",
+            "recipes",
+            "guide",
+            "XDG_CACHE_HOME",
+            &format!("git {major}.{minor} or newer"),
+        ] {
+            assert!(help.contains(words), "{words} missing:\n{help}");
         }
     }
 

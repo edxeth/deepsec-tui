@@ -1321,7 +1321,7 @@ mod tests {
         app.wait_jobs();
         assert_ne!(app.titles().last().unwrap(), "Review");
 
-        // Item 5: the new check carries the re-run recipe's link (so it is
+        // The new check carries the re-run recipe's link (so it is
         // never saved as the last-used settings) and, as --root, the folder
         // deepsec reads the project in (the config's declared root here,
         // not project.json's rootPath "/x").
@@ -1351,11 +1351,11 @@ mod tests {
         load(&ws, "web-store", false).unwrap().0
     }
 
-    // DESIGN.md §8.11: on a resume the Review's [ Back to settings ] opens the
+    // DESIGN.md §8.11: on the Review of a run-again the [ Back to settings ] opens the
     // settings of the run, and its context line says so without claiming the user came from there;
     // esc goes back one screen, to Past runs (DESIGN.md §5).
     #[test]
-    fn resume_review_back_tells_where_it_leads() {
+    fn rerun_review_back_tells_where_it_leads() {
         let (fx, ctx) = fixture();
         standard(&fx);
         let mut app = open(ctx);
@@ -1375,9 +1375,9 @@ mod tests {
         assert_eq!(app.titles(), vec!["Past runs", "Settings"]);
     }
 
-    // A record that says running but whose pid is gone is unfinished and can be resumed.
+    // A record that says running but whose pid is gone is unfinished and can be run again.
     #[test]
-    fn running_record_with_dead_pid_is_unfinished_and_resumable() {
+    fn running_record_with_dead_pid_is_unfinished_and_can_run_again() {
         let (fx, ctx) = fixture();
         let v = record(
             PROC_ID,
@@ -1394,9 +1394,9 @@ mod tests {
         assert_eq!(app.titles(), vec!["Past runs", "Review"]);
     }
 
-    // A running record whose pid is alive and is a deepsec process (this test binary, deepsec_tui-*) is not resumable.
+    // A running record whose pid is alive and is a deepsec process (this test binary, deepsec_tui-*) is not run again.
     #[test]
-    fn running_record_with_live_deepsec_pid_is_not_resumable() {
+    fn running_record_with_live_deepsec_pid_is_not_run_again() {
         let (fx, ctx) = fixture();
         let v = record(
             PROC_ID,
@@ -1440,10 +1440,11 @@ mod tests {
         assert!(screen.contains("unfinished"), "{screen}");
     }
 
-    // A run recorded on another host cannot be checked here, so it is not resumed from here.
+    // A run recorded on another host cannot be checked here: it is not run again from here
+    // while it may still be running there.
     #[test]
-    fn running_record_from_another_host_is_not_resumable() {
-        // Item 6: while the run holds a file lock younger than an hour
+    fn running_record_from_another_host_is_not_run_again_while_it_may_run() {
+        // While the run holds a file lock younger than an hour
         // (here one not yet passed) it counts as running there; once its
         // locks are an hour old, deepsec takes its files back
         // (isReclaimableLock, cli.mjs 72702-72718) and it is unfinished,
@@ -1539,7 +1540,7 @@ mod tests {
         assert!(!hints.contains("? help"), "{hints}");
     }
 
-    // DESIGN.md §5 hint priority, Past runs: help, move, resume / runs again, back, filter, quit.
+    // DESIGN.md §5 hint priority, Past runs: help, move, runs again, back, filter, quit.
     #[test]
     fn hints_follow_the_priority_table() {
         let (fx, ctx) = fixture();

@@ -11,13 +11,15 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "../src/testprog.rs"]
+mod testprog;
 
 const BIN: &str = env!("CARGO_BIN_EXE_deepsec-tui");
 
@@ -153,8 +155,7 @@ fn fixture(fake: &str) -> Fx {
     .unwrap();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("deepsec"), fake).unwrap();
-    std::fs::set_permissions(bin.join("deepsec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    testprog::write_program(&bin.join("deepsec"), fake);
     Fx { _tmp: tmp, root }
 }
 

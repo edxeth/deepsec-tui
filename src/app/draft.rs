@@ -171,6 +171,17 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// Whether a recipe computes this draft's file list (passed at launch).
+    pub fn recipe_lists_files(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|r| r.file_set.is_some())
+    }
+
+    /// Whether the files to read are chosen: by the recipe's list or by a
+    /// file option in the values (process in direct mode).
+    pub fn files_chosen(&self) -> bool {
+        self.recipe_lists_files() || crate::deepsec::files_chosen(&self.values)
+    }
+
     pub fn new(command: CommandId) -> Self {
         Draft {
             command,

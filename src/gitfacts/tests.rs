@@ -618,7 +618,7 @@ impl Markers {
     /// filter would still work).
     fn prog(&self, name: &str) -> String {
         let p = self.bin.join(format!("{name}.sh"));
-        super::testgit::write_program(
+        crate::testprog::write_program(
             &p,
             &format!(
                 "#!/bin/sh\ntouch '{}/{name}'\nexec cat\n",
@@ -794,7 +794,7 @@ fn hostile(fx: &Fx, m: &Markers) -> PathBuf {
     w
 }
 
-// Item 4 (review F7): a change to HEAD or the index during a reading is
+// A change to HEAD or the index during a reading is
 // noticed: one change reads again (the facts are those of the new state),
 // a change on every attempt gives no facts rather than mixed ones.
 #[test]
@@ -852,7 +852,7 @@ fn a_repository_changing_during_the_reading() {
     assert!(f.repo.is_ok());
 }
 
-// Item 1: git must read the repository the trust binding names: another
+// Git must read the repository the trust binding names: another
 // git folder than the bound one is refused; a linked work tree reads with
 // the main git folder as its common folder, as bound.
 #[test]
@@ -894,7 +894,7 @@ fn snapshot_bytes(dir: &Path) -> Vec<(PathBuf, u64, u64, SystemTime)> {
         .collect()
 }
 
-// Item 3 (review F6): a full reading of a repository with a split index,
+// A full reading of a repository with a split index,
 // an untracked cache and an fsmonitor setting leaves every file under .git
 // byte-identical, with the same times; the facts that need the index say
 // why they are not available, the others are read.
@@ -1104,7 +1104,7 @@ fn caller_git_variables_are_dropped() {
     assert!(!trace.exists(), "GIT_TRACE reached git");
 }
 
-// Item 2: a git older than the floor (here a fake that says 2.44.0) is
+// A git older than the floor (here a fake that says 2.44.0) is
 // refused with one line that names the version needed; the floor itself is
 // accepted.
 #[test]
@@ -1114,7 +1114,7 @@ fn git_below_the_floor_is_refused_in_one_line() {
     };
     let bin = fx.base().join("oldbin");
     std::fs::create_dir_all(&bin).unwrap();
-    super::testgit::write_program(&bin.join("git"), "#!/bin/sh\necho 'git version 2.44.0'\n");
+    crate::testprog::write_program(&bin.join("git"), "#!/bin/sh\necho 'git version 2.44.0'\n");
     let e = Reader::with_env(Some(bin.as_os_str()), [], Options::default()).unwrap_err();
     assert!(matches!(e, LocateError::TooOld { .. }), "{e:?}");
     let line = e.to_string();
@@ -1125,11 +1125,11 @@ fn git_below_the_floor_is_refused_in_one_line() {
     assert!(line.contains("2.44.0") && !line.contains('\n'), "{line}");
     let ok = fx.base().join("okbin");
     std::fs::create_dir_all(&ok).unwrap();
-    super::testgit::write_program(&ok.join("git"), "#!/bin/sh\necho 'git version 2.45.0'\n");
+    crate::testprog::write_program(&ok.join("git"), "#!/bin/sh\necho 'git version 2.45.0'\n");
     assert!(Reader::with_env(Some(ok.as_os_str()), [], Options::default()).is_ok());
 }
 
-// Item 4: every protection reaches every command. A fake git records the
+// Every protection reaches every command. A fake git records the
 // arguments and the environment of the first command of a reading; the
 // expected settings are the list in the module docs, written out here, so
 // removing any one of them (also those another layer backs up, which no
@@ -1142,7 +1142,7 @@ fn every_command_gets_every_protection() {
     let bin = fx.base().join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = fx.base().join("fake.log");
-    super::testgit::write_program(
+    crate::testprog::write_program(
         &bin.join("git"),
         &format!(
             "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = version ] && {{ echo 'git version 2.56.1'; exit 0; }}; done\n{{ printf 'ARGS:'; for a in \"$@\"; do printf ' %s' \"$a\"; done; echo; env; }} > '{}'\necho 'fatal: not a git repository' >&2\nexit 128\n",
@@ -1219,7 +1219,7 @@ fn every_command_gets_every_protection() {
     assert!(!env.contains_key("GIT_DIR"), "{env:?}");
 }
 
-// Item 4: replacement refs (refs/replace) do not swap the commits read:
+// Replacement refs (refs/replace) do not swap the commits read:
 // HEAD's commit is the real one.
 #[test]
 fn replacement_refs_are_ignored() {
@@ -1244,7 +1244,7 @@ fn replacement_refs_are_ignored() {
     assert!(set(&f.staged).files.is_empty(), "{:?}", f.staged);
 }
 
-// Item 4: a project that is a submodule reads the submodule's own
+// A project that is a submodule reads the submodule's own
 // repository (not the superproject's) and says whose submodule it is.
 #[test]
 fn a_submodule_as_the_project() {

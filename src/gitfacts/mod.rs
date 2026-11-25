@@ -441,11 +441,6 @@ impl Reader {
         Ok(Reader { git, opts })
     }
 
-    /// The absolute path of the git that is run.
-    pub fn git_program(&self) -> &Path {
-        self.git.program()
-    }
-
     /// Read every fact about project_root. Blocks for the git commands (some
     /// tens of milliseconds on a small repository; never longer than
     /// [Options::total_budget] plus one command's grace); run it off the

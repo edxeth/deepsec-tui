@@ -49,7 +49,7 @@ fn run_json(id: &str, extra: Value) -> Value {
 
 // ---- run records ----
 
-// Revision point 4: "never scanned" means no full scan; a full scan has no
+// "never scanned" means no full scan; a full scan has no
 // scannerConfig.mode (cli.mjs scan), the scan inside a direct process run
 // has mode "files" (cli.mjs scanFiles).
 #[test]
@@ -169,7 +169,7 @@ const BEFORE_PROCESS: [&str; 6] = [
     "coverage",
 ];
 
-// Setup state (GLM F6, Opus F3): every stop deepsec records maps to a reason.
+// Setup state: every stop deepsec records maps to a reason.
 #[test]
 fn setup_progress_from_checkpoints() {
     let (_t, ws) = workspace();
@@ -559,7 +559,7 @@ fn version(content: &[u8], status: &str, review_at: Option<&str>) -> RecordVersi
     }
 }
 
-// Revision point 1: "not reviewed in its current version" from the record's
+// "not reviewed in its current version" from the record's
 // hash, status and times (review F1: a scan never resets analyzed).
 #[test]
 fn reviewed_in_current_version_cases() {
@@ -611,7 +611,7 @@ fn reviewed_in_current_version_cases() {
         ),
         Reviewed::Skipped
     );
-    // Brief item 3 (a): a name that is not a plain path inside the project
+    // A name that is not a plain path inside the project
     // may not go on a list at all: refused, not "unknown".
     for bad in [
         "../code/src/a.ts",
@@ -645,8 +645,8 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
             matches!(&got, Reviewed::Refused(w) if w.contains("symbolic link")),
             "{rel}: {got:?}"
         );
-        // Also without a record: such a file is never passed (Astra F1:
-        // deepsec follows the link, 78883-78885).
+        // Also without a record: such a file is never passed
+        // (deepsec follows the link, 78883-78885).
         let got = reviewed_in_current_version(&root, rel, None);
         assert!(matches!(&got, Reviewed::Refused(_)), "{rel}: {got:?}");
     }
@@ -678,7 +678,7 @@ fn content_check_does_not_follow_links_or_read_special_or_huge_files() {
     write(&root.join("big-new.ts"), &[b'a'; 100]);
     let names = ["big.ts".to_string(), "big-new.ts".to_string()];
     let got = check_paths(&ws, "demo", &root, &names, limits);
-    // Brief item 3: too large is refused, with or without a record (it can
+    // Too large is refused, with or without a record (it can
     // never be judged, so it must not come back on every run).
     assert!(got.unknown.is_empty(), "{got:?}");
     assert_eq!(got.refused.len(), 2, "{got:?}");

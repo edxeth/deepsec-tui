@@ -890,7 +890,6 @@ pub fn prepare(draft: &Draft, ctx: &Ctx) -> Result<(LaunchPlan, Option<RunLock>)
 pub(crate) mod tests {
     use super::*;
     use crate::deepsec::CommandId;
-    use std::os::unix::fs::PermissionsExt;
 
     // Two spaces, a tab and a trailing space survive in
     // the shown command line, and the shell reads it back to the same argv (validation D1).
@@ -995,8 +994,7 @@ pub(crate) mod tests {
 
     fn exe(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testprog::write_program(path, "#!/bin/sh\n");
     }
 
     /// A workspace with project web-store and one process run record.

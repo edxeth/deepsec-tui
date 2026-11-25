@@ -93,9 +93,7 @@ fn fixture_with(n: usize, remote: bool) -> (Fx, Ctx) {
     }
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("deepsec"), FAKE).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("deepsec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testprog::write_program(&bin.join("deepsec"), FAKE);
     let mut ctx = Ctx::for_tests();
     ctx.start_dir = repo.clone();
     ctx.agent_dir = agent.clone();
@@ -1722,7 +1720,7 @@ fn process_files_to_investigate_is_one_group() {
     for o in [
         "( ) Files changed since a git ref",
         "( ) Staged changes (git index)",
-        "( ) Uncommitted and untracked files",
+        "( ) Unstaged and untracked files",
         "( ) Only these files",
         "( ) Files listed in a text file",
     ] {
@@ -1957,7 +1955,7 @@ fn review_paths_break_after_a_slash() {
 fn resume_lock_lives_as_long_as_the_child() {
     let (fx, ctx) = fixture();
     write_run(&fx, "f1", "process", "2026-01-01T00:00:00.000Z", "{}");
-    std::fs::write(fx.root.join("bin/deepsec"), "#!/bin/sh\nsleep 1\n").unwrap();
+    crate::testprog::write_program(&fx.root.join("bin/deepsec"), "#!/bin/sh\nsleep 1\n");
     let mut app = home(ctx);
     let mut d = process_draft();
     d.values.insert("run-id".into(), "f1".into());
@@ -1980,11 +1978,10 @@ fn resume_lock_lives_as_long_as_the_child() {
 fn resume_lock_goes_when_the_child_never_starts() {
     let (fx, ctx) = fixture();
     write_run(&fx, "f1", "process", "2026-01-01T00:00:00.000Z", "{}");
-    std::fs::write(
-        fx.root.join("bin/deepsec"),
+    crate::testprog::write_program(
+        &fx.root.join("bin/deepsec"),
         "#!/nonexistent/interpreter\nexit 0\n",
-    )
-    .unwrap();
+    );
     let mut app = home(ctx);
     let mut d = process_draft();
     d.values.insert("run-id".into(), "f1".into());
@@ -2072,7 +2069,7 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
 }
 
-// Item 4: the advice ids added for setup and records are routed from Home:
+// The advice ids added for setup and records are routed from Home:
 // with no file records, w opens the scan command; paused at the coverage
 // check, w opens the guide at its setup section.
 #[test]
@@ -2132,7 +2129,7 @@ fn home_routes_the_scan_step_and_the_setup_pause() {
     assert!(first < 6, "{}", s.join("\n"));
 }
 
-// Brief item 1: Home gathers its guidance again when it is on top again (a screen above it
+// Home gathers its guidance again when it is on top again (a screen above it
 // left) and after a hand-over ended (a run ends), so the next step follows the workspace.
 #[test]
 fn home_reads_the_guidance_again_on_return_and_after_a_run() {

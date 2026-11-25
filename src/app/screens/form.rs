@@ -254,12 +254,7 @@ impl FormScreen {
     /// Whether this group's row stands for the file list of the recipe the
     /// draft came from: a read-only row in place of the group's choices.
     fn recipe_owns(&self, g: &Group) -> bool {
-        g.id == RECIPE_FILES_GROUP
-            && self
-                .draft
-                .recipe
-                .as_ref()
-                .is_some_and(|r| r.file_set.is_some())
+        g.id == RECIPE_FILES_GROUP && self.draft.recipe_lists_files()
     }
 
     /// Drop the recipe link: the draft is a plain one from now on.
@@ -372,10 +367,21 @@ impl FormScreen {
 
     /// The fields of a level that have a row of their own (not group
     /// options).
+    /// The fields of a level outside the groups. A recipe that lists the
+    /// files leaves out the fields deepsec ignores with a file list (the
+    /// file limit, the path filter…), unless one holds a value: that one
+    /// stays, with its error.
     fn fields(&self, level: Level) -> impl Iterator<Item = &'static FieldSpec> {
         let groups = self.groups();
-        self.draft.command.spec().fields.iter().filter(move |f| {
-            f.level == level && !groups.iter().any(|g| g.fields().any(|x| x == f.id))
+        let cmd = self.draft.command;
+        let listed = self.draft.recipe_lists_files();
+        let values = &self.draft.values;
+        cmd.spec().fields.iter().filter(move |f| {
+            f.level == level
+                && !groups.iter().any(|g| g.fields().any(|x| x == f.id))
+                && !(listed
+                    && !values.contains_key(f.id)
+                    && deepsec::ignored_with_chosen_files(cmd, f.id))
         })
     }
 

@@ -430,7 +430,6 @@ pub fn recheck(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn git_ok(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -465,11 +464,10 @@ mod tests {
 
     fn exe(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testprog::write_program(path, "#!/bin/sh\n");
     }
 
-    // Item 10: the checks are bounded: a value git prints beyond the cap
+    // The checks are bounded: a value git prints beyond the cap
     // is a refusal, not a setting that is absent or harmless.
     #[test]
     fn output_beyond_the_cap_refuses() {

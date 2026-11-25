@@ -82,28 +82,13 @@ fn probe(program: &std::ffi::OsStr) -> bool {
 #[cfg(unix)]
 #[test]
 fn availability_probe_only_asks_for_help() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::TempDir::new().unwrap();
     let fake = tmp.path().join("deepsec");
     let log = tmp.path().join("argv");
-    std::fs::write(
+    crate::testprog::write_program(
         &fake,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Another test thread may fork while this script is still open for
-    // writing here; the kernel then refuses to run it ("text file busy")
-    // until that child has exec'ed. Wait for that, then probe once.
-    for _ in 0..200 {
-        match Command::new(&fake).arg("--help").output() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            _ => break,
-        }
-    }
-    std::fs::remove_file(&log).ok();
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+    );
     assert!(probe(fake.as_os_str()));
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "--help\n");
 }

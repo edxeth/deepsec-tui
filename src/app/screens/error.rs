@@ -9,11 +9,10 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use crate::app::ctx::{Ctx, PiState, ProgramLookup, program_exists};
-use crate::app::draft::Draft;
 use crate::app::keys::KeyId;
 use crate::app::screen::{Action, Msg, Screen};
 use crate::config;
-use crate::deepsec::CommandId;
+use crate::deepsec::recipe_ids;
 use crate::ui::clean::{CleanText, clean, clean_line};
 use crate::ui::widgets::{draw_error_scrolled, tilde};
 
@@ -35,6 +34,10 @@ pub enum ErrorKind {
     /// through relative or empty PATH entries (their names, as written).
     NoDeepsec {
         only_relative: Option<Vec<String>>,
+    },
+    /// deepsec is on PATH at this path but has no execute bit.
+    DeepsecNotExecutable {
+        path: PathBuf,
     },
 }
 
@@ -105,6 +108,7 @@ impl ErrorScreen {
             ProgramLookup::OnlyRelative(entries) => ErrorKind::NoDeepsec {
                 only_relative: Some(entries),
             },
+            ProgramLookup::NotExecutable(path) => ErrorKind::DeepsecNotExecutable { path },
             _ => ErrorKind::NoDeepsec {
                 only_relative: None,
             },
@@ -163,7 +167,7 @@ impl ErrorScreen {
                 ),
                 vec![
                     "Start deepsec-tui inside a folder that has a .deepsec workspace, or one of its parents.".into(),
-                    "Or set one up here with init (uses AI, costs money): enter opens init, starting with its model step.".into(),
+                    "Or set one up here with the recipe First audit of this repository (init, stopping after its coverage step; uses AI, costs money): enter opens it, starting with its model step.".into(),
                 ],
             ),
             ErrorKind::NoDeepsec {
@@ -192,6 +196,18 @@ impl ErrorScreen {
                     ],
                 )
             }
+            ErrorKind::DeepsecNotExecutable { path } => (
+                "deepsec is not executable",
+                format!(
+                    "deepsec is on your PATH at {}, but that file is not executable, so nothing can run. Nothing was started.",
+                    tilde(path)
+                ),
+                vec![
+                    format!("Make it executable: chmod +x {}", tilde(path)),
+                    "Or install deepsec again: npm install -g deepsec".into(),
+                    "Then press r to check again, or restart deepsec-tui.".into(),
+                ],
+            ),
             ErrorKind::NoDeepsec { only_relative: None } => (
                 "deepsec is not installed",
                 "The command deepsec is not on your PATH, so nothing can run. Nothing was started.".into(),
@@ -214,7 +230,9 @@ impl ErrorScreen {
                 vec![KeyId::Cont, KeyId::Retry, KeyId::Quit]
             }
             ErrorKind::NoWorkspace { .. } => vec![KeyId::OpenInit, KeyId::Back, KeyId::Quit],
-            ErrorKind::NoDeepsec { .. } => vec![KeyId::Retry, KeyId::Quit],
+            ErrorKind::NoDeepsec { .. } | ErrorKind::DeepsecNotExecutable { .. } => {
+                vec![KeyId::Retry, KeyId::Quit]
+            }
         }
     }
 
@@ -224,14 +242,27 @@ impl ErrorScreen {
                 Action::Pop
             }
             (KeyId::OpenInit, ErrorKind::NoWorkspace { .. }) => {
-                Action::Replace(super::first_step(Draft::new(CommandId::Init), ctx))
+                match super::recipes::prepare(recipe_ids::FIRST_AUDIT, None, None, ctx) {
+                    Ok(draft) => Action::Replace(super::first_step(draft, ctx)),
+                    Err(a) => a,
+                }
             }
-            (KeyId::Retry, ErrorKind::NoDeepsec { .. }) => {
+            (
+                KeyId::Retry,
+                ErrorKind::NoDeepsec { .. } | ErrorKind::DeepsecNotExecutable { .. },
+            ) => {
                 if program_exists(&ctx.program, ctx.path_env.as_deref()) {
                     Action::Batch(vec![Action::Pop, Action::ok("deepsec found.")])
                 } else {
                     self.kind = Self::deepsec_kind(ctx);
-                    Action::err("deepsec is still not in an absolute folder on your PATH.")
+                    match self.kind {
+                        ErrorKind::DeepsecNotExecutable { .. } => {
+                            Action::err("deepsec is still not executable.")
+                        }
+                        _ => {
+                            Action::err("deepsec is still not in an absolute folder on your PATH.")
+                        }
+                    }
                 }
             }
             (KeyId::Retry, ErrorKind::Pi { .. } | ErrorKind::NoModels { .. }) if !self.checking => {
@@ -376,12 +407,9 @@ mod tests {
     // claiming deepsec is not installed.
     #[test]
     fn relative_path_entry_is_explained() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dir = std::fs::canonicalize(tmp.path()).unwrap();
-        let exe = dir.join("deepsec");
-        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testprog::write_program(&dir.join("deepsec"), "#!/bin/sh\n");
         let mut ctx = Ctx::for_tests();
         ctx.start_dir = dir;
         ctx.path_env = Some(".".into());
@@ -437,9 +465,9 @@ mod tests {
         app.push(Box::new(e));
         let r = rows(&mut app, 80, 24);
         assert!(r[0].contains("No deepsec workspace here"), "{}", r[0]);
-        assert!(r[23].contains("enter open init"), "{}", r[23]);
+        assert!(r[23].contains("enter first audit"), "{}", r[23]);
         let fixes = ErrorScreen::no_workspace(&app.ctx, true).texts().2;
-        assert!(fixes[1].contains("enter opens init"), "{fixes:?}");
+        assert!(fixes[1].contains("enter opens it"), "{fixes:?}");
         app.handle_key(crossterm::event::KeyEvent::new(
             KeyCode::Esc,
             KeyModifiers::NONE,
@@ -449,6 +477,67 @@ mod tests {
         // Home's top block says what to do first (DESIGN.md §8.1): here deepsec
         // itself is missing, which the advice names before the workspace.
         let home = rows(&mut app, 80, 24).join("\n");
-        assert!(home.contains("Next: deepsec is not installed"), "{home}");
+        assert!(home.contains("Next: deepsec cannot be started"), "{home}");
+    }
+    // Validation 4, info (a): enter on the no-workspace screen opens the first-audit recipe,
+    // bounded to stop after the coverage step like Home's next step, not a plain init.
+    #[test]
+    fn no_workspace_enter_opens_the_bounded_first_audit() {
+        use crate::app::App;
+        use crate::app::screens::home::HomeScreen;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = tmp.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(
+            agent.join("models.json"),
+            r#"{"providers": {"alpha": {"baseUrl": "http://x.invalid", "api": "openai-completions", "models": [
+                {"id": "a1", "reasoning": true}]}}}"#,
+        )
+        .unwrap();
+        let mut ctx = Ctx::for_tests();
+        ctx.workspace = None;
+        ctx.start_dir = tmp.path().to_path_buf();
+        ctx.agent_dir = agent.clone();
+        ctx.pi = PiState::from_load(&agent, config::load(&agent, &config::Baseline::None));
+        ctx.size = (120, 36);
+        let mut app = App::new(ctx, Box::new(HomeScreen::new()));
+        let e = ErrorScreen::no_workspace(&app.ctx, true);
+        app.push(Box::new(e));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ));
+        }
+        app.wait_jobs();
+        assert_eq!(
+            app.titles().last().map(String::as_str),
+            Some("Settings"),
+            "{:?}",
+            app.titles()
+        );
+        let s = rows(&mut app, 120, 36).join("\n");
+        assert!(s.contains("Recipe First audit of this repository"), "{s}");
+        assert!(s.contains("coverage"), "{s}");
+    }
+
+    // Validation 4, info (c): a deepsec on PATH that is not executable is reported as such, with
+    // its path and the fix, and not as a missing program.
+    #[test]
+    fn a_deepsec_that_is_not_executable_is_named_as_such() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(dir.join("deepsec"), "#!/bin/sh\n").unwrap();
+        let mut ctx = Ctx::for_tests();
+        ctx.start_dir = dir.clone();
+        ctx.path_env = Some(dir.clone().into_os_string());
+        let (title, cause, fixes) = ErrorScreen::no_deepsec(&ctx).texts();
+        assert_ne!(title, "deepsec is not installed");
+        assert!(title.contains("not executable"), "{title}");
+        assert!(cause.contains(&tilde(&dir.join("deepsec"))), "{cause}");
+        assert!(fixes.iter().any(|f| f.contains("chmod +x")), "{fixes:?}");
+        let problem = ctx.program_lookup().problem().unwrap();
+        assert!(problem.contains("not executable"), "{problem}");
     }
 }

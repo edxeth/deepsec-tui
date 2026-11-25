@@ -2,7 +2,6 @@
 //! repositories (no network; config folders in temp folders).
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,7 +94,7 @@ impl Fx {
         let bin = base.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let marker = base.join("git-ran");
-        write(
+        crate::testprog::write_program(
             &bin.join("git"),
             &format!(
                 "#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n",
@@ -103,7 +102,6 @@ impl Fx {
                 real_git().display()
             ),
         );
-        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let fx = Fx {
             _tmp: tmp,
             config: base.join("config"),
@@ -228,8 +226,7 @@ fn reminder<'a>(g: &'a Guidance, id: &str) -> Option<&'a advice::Reminder> {
 fn hostile(fx: &Fx) -> PathBuf {
     let marker = fx.base.join("fsmonitor-ran");
     let prog = fx.base.join("fsmonitor.sh");
-    write(&prog, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
-    std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testprog::write_program(&prog, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
     fx.git(
         &fx.repo,
         &["config", "core.fsmonitor", prog.to_str().unwrap()],
@@ -269,7 +266,7 @@ fn untrusted_project_runs_no_git() {
     assert!(!fsmonitor.exists());
 }
 
-// Revision point 1 and 3: the count a reminder shows is the exact set a recipe passes
+// The count a reminder shows is the exact set a recipe passes
 // (SetList::to_check): files not reviewed in their current version, plus those that cannot be
 // judged; a file reviewed in this content is left out of both.
 #[test]
@@ -340,7 +337,7 @@ fn trusted_reminders_count_the_file_sets() {
     assert_eq!(names(g.files.staged.as_ref().unwrap()), ["staged.ts"]);
 }
 
-// Revision point 3 (GLM F7): a project in a sub-folder of the repository counts only its own
+// A project in a sub-folder of the repository counts only its own
 // files, with paths relative to its folder.
 #[test]
 fn subfolder_project_counts_only_its_own_files() {
@@ -386,7 +383,7 @@ const THROUGH_COVERAGE: [&str; 6] = [
     "coverage",
 ];
 
-// Brief rule 5 (recipes report note 6): a first audit stopped on purpose after the coverage
+// Recipes report note 6: a first audit stopped on purpose after the coverage
 // phase (--through coverage; cli.mjs 77308 returns before the process checkpoint) reads as
 // "setup done, files wait", not as "continue setup" forever.
 #[test]
@@ -456,7 +453,7 @@ impl Drop for FakeDeepsec {
     }
 }
 
-// Brief rule 5: a run of another copy of the tool or of a plain shell counts as running: a
+// A run of another copy of the tool or of a plain shell counts as running: a
 // run record whose pid is a live deepsec process gives "wait", as does a setup lock held by one.
 #[test]
 fn a_live_run_or_setup_elsewhere_gives_wait() {
@@ -487,7 +484,7 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
     );
 }
 
-// Item 6 (GLM F3): a run recorded as running on another machine holds the
+// A run recorded as running on another machine holds the
 // advice on "wait" only as long as deepsec would: once the newest file lock
 // it holds is an hour old, deepsec takes its files back (isReclaimableLock,
 // STALE_LOCK_MS, cli.mjs 72702-72718) and the advice runs it again. Both
@@ -572,7 +569,7 @@ fn to_check_names(s: &SetList) -> Vec<String> {
         .collect()
 }
 
-// Brief item 3 (Opus F3, Astra F1): a path that may not go on a list (a symbolic link, whose
+// A path that may not go on a list (a symbolic link, whose
 // target deepsec would read, cli.mjs 78883-78885; a name deepsec trims, 78875) is never passed,
 // is counted as left out with its reason, and the reminder counts only what a check passes.
 #[test]
@@ -610,7 +607,7 @@ fn refused_paths_are_left_out_with_their_reason() {
     assert!(r.words.contains("2 left out"), "{}", r.words);
 }
 
-// Brief item 3 (b): a file scanned again after its review is "unknown", offered to the check
+// A file scanned again after its review is "unknown", offered to the check
 // (deepsec's direct mode reviews every given file again, inForceMode 72809), and its words never
 // say "not reviewed".
 #[test]
@@ -668,7 +665,7 @@ fn a_check_passes_at_most_50_and_the_next_run_takes_the_next() {
     assert_eq!(to_check_names(unc), names[50..100]);
 }
 
-// Opus P2 (F8): the workspace's own files inside the code folder (its config, lockfile, package
+// The workspace's own files inside the code folder (its config, lockfile, package
 // files) are not code changes: no set lists them.
 #[test]
 fn workspace_files_inside_the_code_folder_are_not_changes() {
@@ -696,7 +693,7 @@ fn workspace_files_inside_the_code_folder_are_not_changes() {
     assert_eq!(unc.files, [PathBuf::from("b.ts")]);
 }
 
-// Brief item 7 (Astra F2): the folder the list is made against is the folder deepsec reads it
+// The folder the list is made against is the folder deepsec reads it
 // in. A declared project's config root wins over project.json (cli.mjs 74068-74073); when the
 // folder the request names is another one, git sets are not computed and a check refuses.
 #[test]
@@ -746,7 +743,7 @@ fn the_list_root_is_the_folder_deepsec_reads() {
     );
 }
 
-// Astra F1: the failed-files set comes from the records' own filePath, so each name passes the
+// The failed-files set comes from the records' own filePath, so each name passes the
 // same check as a git set before it may go on a list: a name that leaves the project, a symbolic
 // link and a deleted file are never passed.
 #[test]

@@ -12,6 +12,10 @@ pub mod privfile;
 pub mod run;
 pub mod script;
 pub mod startup;
+#[cfg(test)]
+pub(crate) mod testprog;
+#[cfg(test)]
+mod testprog_stress;
 pub mod trust;
 pub mod tui;
 pub mod ui;

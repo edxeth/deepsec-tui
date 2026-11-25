@@ -22,7 +22,7 @@
 //! last review, deepsec does not record which version was reviewed; the
 //! answer is then [`Reviewed::Unknown`].
 //!
-//! # Two questions (review of the guidance build, Opus F3 and Astra F1)
+//! # Two questions
 //!
 //! 1. May this path go on a list at all? No ([`Reviewed::Refused`]) when the
 //!    name is not a plain path inside the project, the path is or passes a
@@ -86,7 +86,7 @@ pub struct FileSummary {
     /// The version fields of every record, by the record's path below
     /// `files/` without `.json` (cli.mjs fileRecordPath), or why they
     /// cannot be used. Lets [`check_paths_in`] judge files without reading
-    /// the records again (one parse per gathering, review GLM F5).
+    /// the records again (one parse per gathering).
     pub versions: BTreeMap<String, Result<RecordVersion, String>>,
 }
 
@@ -453,16 +453,6 @@ pub enum Reviewed {
     /// The path may not go on a list (see the module docs); the text says
     /// why.
     Refused(String),
-}
-
-impl Reviewed {
-    /// Counts as "not reviewed in its current version".
-    pub fn is_not_reviewed(&self) -> bool {
-        matches!(
-            self,
-            Reviewed::Changed | Reviewed::NotReviewed | Reviewed::NoRecord
-        )
-    }
 }
 
 /// Largest source file the content check reads by default (8 MiB).

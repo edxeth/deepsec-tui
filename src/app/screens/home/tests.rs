@@ -120,7 +120,7 @@ fn long_root() -> String {
     )
 }
 
-// Brief item 2 and the 80x24 rule (module docs): the block shows the next step first (with
+// The 80x24 rule (module docs): the block shows the next step first (with
 // the cost mark and its key), then the reminders in order; when they do not fit in four rows
 // the last row says how many more there are with m; the code folder is the first to go.
 #[test]
@@ -167,7 +167,7 @@ fn top_block_order_and_overflow() {
     assert!(rows[1].contains("4 more lines"), "{rows:#?}");
 }
 
-// Brief item 2: while git facts load one line says so; when hints are off one line offers
+// While git facts load one line says so; when hints are off one line offers
 // them with a key; nothing offers git hints without a code folder.
 #[test]
 fn loading_and_offer_lines() {
@@ -194,7 +194,7 @@ fn loading_and_offer_lines() {
     assert!(rows[1].contains("t turn on"), "{rows:#?}");
 }
 
-// Brief item 1: a later result for an older request is dropped: after the project changes,
+// A later result for an older request is dropped: after the project changes,
 // the update gathered for the old project does not reach the block.
 #[test]
 fn stale_update_is_dropped_when_the_project_changes() {
@@ -238,7 +238,7 @@ fn trusted(ctx: &Ctx, root: &Path) -> bool {
         .unwrap()
 }
 
-// Brief item 3: the trust dialog names the folder and the repository, says what turning
+// The trust dialog names the folder and the repository, says what turning
 // hints on does, starts on the safe choice, and Enter held down never turns hints on; only a
 // move to the yes button and a fresh press stores trust.
 #[test]
@@ -286,7 +286,7 @@ fn trust_dialog_starts_safe_and_held_enter_never_trusts() {
     assert!(trusted(&app.ctx, &code));
 }
 
-// Item 1: the dialog shows the repository it found when it opened (and the
+// The dialog shows the repository it found when it opened (and the
 // shared git folder of a linked work tree); when another repository is in
 // the folder at the moment the user confirms, nothing is stored and the
 // note says so.
@@ -357,7 +357,7 @@ fn hints_app(code: &Path, mut g: Guidance) -> App {
     app
 }
 
-// Item 7 (GLM F2, validation defect 8): turning git hints off in the hints
+// Turning git hints off in the hints
 // list reads the list again at once: the reminders computed from git go,
 // and so does the "on" line.
 #[test]
@@ -381,7 +381,7 @@ fn hints_list_refreshes_when_hints_go_off() {
     );
 }
 
-// Item 7: turning git hints on from the hints list reads the list again:
+// Turning git hints on from the hints list reads the list again:
 // the "hints are off" reminder goes, and no loading line stays once the
 // reading ended.
 #[test]
@@ -473,7 +473,7 @@ fn save_loading_renderings() {
     }
 }
 
-// Item 4 (GLM F5): Home shares one request counter with its gatherings
+// Home shares one request counter with its gatherings
 // (Request::with_latest): a newer request stops an older one before it
 // reads the file records, so nothing of the older one arrives.
 #[test]

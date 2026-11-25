@@ -23,7 +23,8 @@ use std::collections::BTreeMap;
 
 pub use argv::{argv, display, quote};
 pub use commands::{
-    CommandId, CommandSpec, ModelUse, NOT_SAVED, NotSaved, not_saved, not_saved_ids, savable,
+    CommandId, CommandSpec, ModelUse, NOT_SAVED, NotSaved, files_chosen, ignored_with_chosen_files,
+    not_saved, not_saved_ids, savable,
 };
 pub use fields::{Arg, FieldSpec, Kind, Level, LineRule, ListItem, MAX_SAFE_INTEGER, TextRule};
 pub use recipes::{

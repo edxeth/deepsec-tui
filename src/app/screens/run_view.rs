@@ -728,14 +728,14 @@ impl Screen for RunViewScreen {
         self.start(ctx)
     }
 
-    /// The key table's texts of esc and r speak of a resume; here a stopped
-    /// run is run again as a new run (DESIGN.md §8.7).
+    /// esc says what a stop keeps when the run works in batches, and r
+    /// what running it again from here does: a stopped run is run again as
+    /// a new run (DESIGN.md §8.7).
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
         match key {
             KeyId::Stop if self.batched() => Some(
                 "Stop the run, after asking. ctrl+c does the same. Finished batches are kept; running it again continues with what is left, except a change check, which reads all its files again.",
             ),
-            KeyId::Stop => Some("Stop the run, after asking. ctrl+c does the same."),
             KeyId::Run => Some(
                 "Go to the review screen; nothing runs before you confirm there. After a process, re-check or triage run that did not finish: a new run that takes what is left, as Past runs offers. After a change check: the matching check, with its files listed again. Otherwise: the same settings again.",
             ),

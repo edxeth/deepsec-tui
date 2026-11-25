@@ -37,7 +37,7 @@ use ratatui::text::Line;
 
 pub use facts::{DiskFacts, failed_set};
 pub(crate) use open::rerun_check_draft;
-pub use open::{Blocked, check_base, check_files};
+pub use open::{Blocked, check_base, check_files, prepare};
 
 use super::models::smart_match;
 use crate::app::ctx::Ctx;
@@ -83,7 +83,7 @@ pub struct RecipesScreen {
     guidance: Option<Guidance>,
     disk: Option<DiskFacts>,
     /// The newest generation, shared with the guidance job so that a
-    /// superseded one stops early (review GLM F5).
+    /// superseded one stops early.
     latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 

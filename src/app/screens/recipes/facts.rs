@@ -21,8 +21,8 @@ pub struct DiskFacts {
     pub stopped_check: Result<Option<Option<String>>, String>,
 }
 
-/// Reads every fact of [DiskFacts], parsing each file record once
-/// (review GLM F5). Blocking: call it from a job.
+/// Reads every fact of [DiskFacts], parsing each file record once.
+/// Blocking: call it from a job.
 pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
     let summary = workspace::summarize_files(ws, project).map_err(|e| e.to_string());
     DiskFacts {

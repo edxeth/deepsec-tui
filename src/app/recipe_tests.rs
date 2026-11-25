@@ -3,7 +3,6 @@
 //! and is never saved as the last-used settings. Synthetic workspaces in
 //! disposable git repositories; the fake deepsec only logs.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use ratatui::Terminal;
@@ -98,8 +97,7 @@ pub(crate) fn fixture() -> (Fx, Ctx) {
     git(&repo, &["commit", "-q", "-m", "one"]);
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("deepsec"), FAKE).unwrap();
-    std::fs::set_permissions(bin.join("deepsec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testprog::write_program(&bin.join("deepsec"), FAKE);
     let mut ctx = Ctx::for_tests();
     ctx.start_dir = repo.clone();
     ctx.agent_dir = agent.clone();
@@ -217,7 +215,7 @@ fn a_check_passes_its_exact_list_and_removes_it_after_the_run() {
 fn a_failed_start_removes_the_list() {
     let (fx, ctx) = fixture();
     change(&fx);
-    std::fs::write(fx.root.join("bin/deepsec"), "#!/nonexistent/interpreter\n").unwrap();
+    crate::testprog::write_program(&fx.root.join("bin/deepsec"), "#!/nonexistent/interpreter\n");
     let mut app = home(ctx);
     let d = check_draft(
         recipe_ids::CHECK_UNCOMMITTED,
@@ -378,7 +376,10 @@ fn a_recipe_launch_is_not_saved_as_last_used() {
         let (fx, ctx) = fixture();
         change(&fx);
         if broken {
-            std::fs::write(fx.root.join("bin/deepsec"), "#!/nonexistent/interpreter\n").unwrap();
+            crate::testprog::write_program(
+                &fx.root.join("bin/deepsec"),
+                "#!/nonexistent/interpreter\n",
+            );
         }
         let store = fx.root.join("config/presets.json");
         let before = std::fs::read(&store).ok();
