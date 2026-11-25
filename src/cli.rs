@@ -219,9 +219,11 @@ On Home:
 Stopping a run:
   esc or ctrl+c in the run view asks first. The stop sends SIGINT (deepsec
   marks its run as ended) and SIGKILL 2 seconds later, because deepsec goes
-  on with its batches after an interrupt. The batch in progress is lost and
-  paid for. A SIGTERM or SIGHUP to deepsec-tui during a run ends it the same
-  way.
+  on with its batches after an interrupt. A batch that finishes before the
+  SIGKILL is kept; a batch still running then is lost, also one deepsec
+  started in those 2 seconds. deepsec records no cost for a lost batch; the
+  provider may still charge for the part it did. A SIGTERM or SIGHUP to
+  deepsec-tui during a run ends it the same way.
 
 Options:
 {options}

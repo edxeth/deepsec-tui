@@ -111,7 +111,16 @@ pub struct ReviewScreen {
     /// listed again in the background (launch::list::check_job); the draft
     /// launches when that ends. Run is blocked meanwhile.
     checking: Option<Draft>,
+    /// Checks of the pressed draft that came back too old and were asked
+    /// again ([STALE_CHECKS] at most).
+    stale_checks: u8,
 }
+
+/// How many times a background file check that came back too old to pass
+/// on (launch::list::CHECK_FRESH) is asked again before the Review stops
+/// and says so (GLM final review F20: a reading that always takes longer
+/// would otherwise say "checking the files" for ever).
+const STALE_CHECKS: u8 = 2;
 
 use crate::app::git_scope::{self, GitFacts, GitRead, env_file_additions};
 pub use crate::app::git_scope::{data_branch, env_file_keys, strip_credentials};
@@ -434,11 +443,25 @@ fn unchecked_argv(draft: &Draft) -> Vec<OsString> {
     out
 }
 
+/// A file-set recipe's pull-request comment under a generated name that a
+/// run already wrote (or that cannot be checked) is asked for again without
+/// a path, so [launch::with_recipe_list] makes a fresh name for the next run
+/// (GLM final review F14). The written file is left where it is (the launch
+/// never removes one, [launch::list::clear_old_comment]); a path the user
+/// chose is kept.
+fn fresh_comment(mut draft: Draft, ctx: &Ctx) -> Draft {
+    let file_set = draft.recipe.as_ref().is_some_and(|r| r.file_set.is_some());
+    if file_set && launch::list::clear_old_comment(&draft, ctx).is_err() {
+        draft.values.insert("comment-out".into(), String::new());
+    }
+    draft
+}
+
 impl ReviewScreen {
     pub fn new(draft: Draft, ctx: &Ctx) -> Self {
         // A file-set recipe names the list file it will write; the command
         // line shows that path (the launch writes it there).
-        let draft = launch::with_recipe_list(&draft, ctx);
+        let draft = launch::with_recipe_list(&fresh_comment(draft, ctx), ctx);
         let spec = draft.command.spec();
         let invalid = !draft.errors().is_empty();
         let focus = if ctx.script.is_some() {
@@ -474,6 +497,7 @@ impl ReviewScreen {
             last_cost: None,
             from_form: false,
             checking: None,
+            stale_checks: 0,
         }
     }
 
@@ -1160,6 +1184,16 @@ impl Screen for ReviewScreen {
         "Review".into()
     }
 
+    /// Back from a run started here: a comment it wrote under the
+    /// generated name gets a fresh name for the next run (fresh_comment).
+    fn on_resume(&mut self, ctx: &Ctx) -> Action {
+        let d = fresh_comment(self.draft.clone(), ctx);
+        if d.values.get("comment-out") != self.draft.values.get("comment-out") {
+            self.draft = launch::with_recipe_list(&d, ctx);
+        }
+        Action::None
+    }
+
     fn heading(&self) -> String {
         format!("Review of {}", self.draft.command.name())
     }
@@ -1271,18 +1305,32 @@ impl Screen for ReviewScreen {
                         if d.values.get("files-from").map(std::path::PathBuf::from)
                             == Some(done.path.clone()) =>
                     {
-                        // Too old to pass on (the message waited, as
-                        // across a suspend): check again in the
-                        // background; the Review keeps saying "checking
-                        // the files" (review F8).
-                        if done.stale()
-                            && let Some(job) = launch::list::check_job(&d, ctx)
-                        {
-                            self.checking = Some(d);
-                            return Action::spawn(move |r| {
-                                r.send(job());
-                            });
+                        // Too old to pass on: the check took, or its
+                        // message waited, longer than CHECK_FRESH of
+                        // running time (a monotonic clock, which does not
+                        // count a suspend; the launch checks each file
+                        // again at the write anyway). Checked again in the
+                        // background a few times, the Review saying
+                        // "checking the files" (review F8); then it stops
+                        // and says so.
+                        if done.stale() {
+                            if self.stale_checks >= STALE_CHECKS {
+                                self.stale_checks = 0;
+                                return Action::warn(format!(
+                                    "The files were checked {} times, and each check took longer than {} s, too long to pass on. Nothing was started; press Run to try again.",
+                                    STALE_CHECKS + 1,
+                                    launch::list::CHECK_FRESH.as_secs()
+                                ));
+                            }
+                            if let Some(job) = launch::list::check_job(&d, ctx) {
+                                self.stale_checks += 1;
+                                self.checking = Some(d);
+                                return Action::spawn(move |r| {
+                                    r.send(job());
+                                });
+                            }
                         }
+                        self.stale_checks = 0;
                         let mut d = d;
                         d.files_checked = Some(done);
                         Action::Launch(Box::new(d))
@@ -1630,6 +1678,109 @@ mod tests {
         app.push(Box::new(r));
         app.wait_jobs();
         render(&mut app, 120, 36)
+    }
+
+    // GLM final review F14 (repro_run_again_after_a_comment_keeps_the_written_name):
+    // after a run wrote its pull-request comment under a generated name,
+    // a new Review of the same draft (the run view's r) and the Review the
+    // user goes back to both get a fresh generated name, so the launch's
+    // check (clear_old_comment, which refuses an existing generated file and
+    // never removes it) passes; the first comment stays where it is.
+    #[test]
+    fn a_written_comment_gets_a_fresh_name_for_the_next_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = std::fs::canonicalize(tmp.path()).unwrap().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut ctx = Ctx::for_tests();
+        ctx.cache_dir = Some(cache.clone());
+        ctx.project = Some("web-store".into());
+        let mut d = Draft::new(CommandId::Process);
+        d.recipe = Some(crate::app::draft::RecipeRef {
+            id: crate::deepsec::recipe_ids::CHECK_UNCOMMITTED.into(),
+            file_set: Some(crate::deepsec::FileSet::Uncommitted),
+        });
+        d.values.insert("comment-out".into(), String::new());
+        let mut first = ReviewScreen::new(d, &ctx);
+        let name = |s: &ReviewScreen| s.draft.values.get("comment-out").cloned().unwrap();
+        let written = name(&first);
+        assert!(written.starts_with(cache.to_str().unwrap()), "{written}");
+        assert!(launch::list::clear_old_comment(&first.draft, &ctx).is_ok());
+        // The first run wrote its comment.
+        std::fs::write(&written, "the first run's comment\n").unwrap();
+        // r on the run view: a new Review of the launched draft.
+        let again = ReviewScreen::new(first.draft.clone(), &ctx);
+        assert_ne!(name(&again), written);
+        assert!(name(&again).starts_with(cache.to_str().unwrap()));
+        assert!(
+            launch::list::clear_old_comment(&again.draft, &ctx).is_ok(),
+            "{:?}",
+            launch::list::clear_old_comment(&again.draft, &ctx)
+                .err()
+                .map(|e| e.to_string())
+        );
+        // Back from the run view to the Review it was started from.
+        first.on_resume(&ctx);
+        assert_ne!(name(&first), written);
+        assert!(launch::list::clear_old_comment(&first.draft, &ctx).is_ok());
+        // The never-delete rule: the first comment is still there.
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "the first run's comment\n"
+        );
+        // A path the user chose is kept as it is, written or not.
+        let own = cache.join("my-comment.md");
+        std::fs::write(&own, "mine\n").unwrap();
+        let mut d = first.draft.clone();
+        d.values
+            .insert("comment-out".into(), own.display().to_string());
+        let mine = ReviewScreen::new(d, &ctx);
+        assert_eq!(name(&mine), own.display().to_string());
+    }
+
+    // GLM final review F20: a background file check that comes back too old
+    // to pass on (CHECK_FRESH) is asked again a bounded number of times;
+    // then the Review stops checking, says so and offers to try again (Run),
+    // instead of saying "checking the files" for ever.
+    #[test]
+    fn a_check_that_keeps_coming_back_stale_is_asked_again_a_bounded_number_of_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::for_tests();
+        ctx.cache_dir = Some(std::fs::canonicalize(tmp.path()).unwrap());
+        ctx.project = Some("web-store".into());
+        let mut d = Draft::new(CommandId::Process);
+        d.recipe = Some(crate::app::draft::RecipeRef {
+            id: crate::deepsec::recipe_ids::CHECK_UNCOMMITTED.into(),
+            file_set: Some(crate::deepsec::FileSet::Uncommitted),
+        });
+        let mut r = ReviewScreen::new(d, &ctx);
+        let path = std::path::PathBuf::from(r.draft.values.get("files-from").unwrap());
+        let old = std::time::Instant::now()
+            .checked_sub(launch::list::CHECK_FRESH + std::time::Duration::from_secs(1))
+            .unwrap();
+        let stale = || -> Msg {
+            Box::new(launch::list::FilesChecked {
+                path: path.clone(),
+                root: std::path::PathBuf::new(),
+                at: old,
+                set: Err("old".into()),
+            })
+        };
+        for round in 0..2 {
+            r.checking = Some(r.draft.clone());
+            for _ in 0..STALE_CHECKS {
+                let a = r.on_message(stale(), &ctx);
+                assert!(matches!(a, Action::Spawn(_)), "round {round}: {a:?}");
+                assert!(r.checking.is_some());
+            }
+            match r.on_message(stale(), &ctx) {
+                Action::Note(n) => {
+                    assert!(n.text.contains("Nothing was started"), "{}", n.text);
+                    assert!(n.text.contains("press Run"), "{}", n.text);
+                }
+                other => panic!("round {round}: expected a note, got {other:?}"),
+            }
+            assert!(r.checking.is_none(), "still checking after the bound");
+        }
     }
 
     // Two spaces, a tab and a trailing space are shown as

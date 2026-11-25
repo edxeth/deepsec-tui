@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-use super::{MAX_LINE_BYTES, PI_AGENT_DIR_ENV, RunHandle, RunMode, RunPlan, Started, StdoutCopy};
+use super::{
+    MAX_LINE_BYTES, PI_AGENT_DIR_ENV, RunHandle, RunMode, RunPlan, Started, StdoutCopy, end_groups,
+};
 use crate::run::event::{
     BatchCounts, CopyEnd, ExitMeaning, ExitOutcome, Progress, RunCommand, RunEvent,
 };
@@ -653,6 +655,134 @@ fn terminate_reaches_grandchildren() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!pid_alive(gc), "grandchild {gc} survived terminate()");
+}
+
+/// Whether the process runs (exists and is not a zombie).
+fn running(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => !s[s.rfind(')').unwrap() + 1..]
+            .trim_start()
+            .starts_with(['Z', 'X']),
+        Err(_) => false,
+    }
+}
+
+/// The pid a script wrote into `name` in `dir`.
+fn pid_file(dir: &Path, name: &str) -> u32 {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(p) = std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "no {name} file");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// Astra post-run review F16: the stop ends the whole process group, not
+// only its leader. Here the leader exits on SIGINT at once while a member
+// of its group ignores SIGINT: the stop must still send SIGKILL to the
+// group (the old wait ended with the leader and sent none), confirm that
+// no member runs, and keep the leader unreaped until then, so the group
+// id it signals cannot have been reused.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stop_ends_a_member_that_outlives_its_leader() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        "group.sh",
+        "sh -c 'trap \"\" INT; echo $$ > member; exec sleep 30' &\ntrap 'exit 0' INT\nwhile :; do sleep 0.1; done\n",
+    );
+    let handle = monitored(&sh_plan(&script, &[], dir.path(), RunMode::Monitored));
+    let member = pid_file(dir.path(), "member");
+    let c = handle.control();
+    let start = Instant::now();
+    let (killed, left) = end_groups(
+        std::slice::from_ref(&c),
+        Duration::from_secs(2),
+        false,
+        &|| false,
+    );
+    assert!(killed, "no SIGKILL for the member that ignored SIGINT");
+    assert!(
+        start.elapsed() >= Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!running(member), "member {member} survived the stop");
+    assert_eq!(left.len(), 1);
+    assert!(
+        left[0].running.is_empty() && !left[0].unchecked,
+        "{:?}",
+        left[0]
+    );
+    assert_eq!(left[0].words(), None);
+    assert!(c.ended());
+}
+
+// Astra post-run review F16: the exited leader is kept unreaped while a
+// member of its group runs (its pid, the group id, cannot be reused while
+// the group is signalled) and reaped once the group is empty.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_leader_stays_unreaped_while_its_group_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        "bg.sh",
+        "sleep 30 &\necho $! > member\nexit 0\n",
+    );
+    let handle = monitored(&sh_plan(&script, &[], dir.path(), RunMode::Monitored));
+    let member = pid_file(dir.path(), "member");
+    let pid = handle.pid();
+    assert_eq!(handle.wait().code, Some(0));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(
+        pid_alive(pid),
+        "the leader {pid} was reaped while its group runs"
+    );
+    assert!(!handle.control().ended());
+    handle.kill().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pid_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!running(member));
+    assert!(
+        !pid_alive(pid),
+        "the leader {pid} was not reaped after its group ended"
+    );
+}
+
+// Astra post-run review F16: a process that left the group (setsid) cannot
+// be reached by a group signal; the stop names it instead of claiming the
+// run ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stop_names_a_process_that_left_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        "away.sh",
+        "setsid sh -c 'echo $$ > away; exec sleep 30' &\ntrap 'exit 0' INT\nwhile :; do sleep 0.1; done\n",
+    );
+    let handle = monitored(&sh_plan(&script, &[], dir.path(), RunMode::Monitored));
+    let away = pid_file(dir.path(), "away");
+    let (_, left) = end_groups(&[handle.control()], Duration::from_secs(2), false, &|| {
+        false
+    });
+    let words = left[0].words().unwrap_or_default();
+    // SAFETY: kill only sends a signal, to the test's own grandchild.
+    unsafe {
+        libc::kill(away as libc::pid_t, libc::SIGKILL);
+    }
+    assert_eq!(left[0].outside, vec![away], "{:?}", left[0]);
+    assert!(words.contains("left its process group"), "{words}");
+    assert!(words.contains(&away.to_string()), "{words}");
 }
 
 // Requirement: Exit arrives (and the receiver ends) even when a grandchild

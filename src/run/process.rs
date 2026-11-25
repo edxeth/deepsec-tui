@@ -248,26 +248,25 @@ impl RunPlan {
         };
         tree.signal(sig);
         tree.signal(libc::SIGCONT);
+        // The child stays unreaped until the group was signalled for the
+        // last time, so its id cannot name a reused group (see Shared).
+        let gone = |tree: &handoff::Tree| -> io::Result<bool> {
+            Ok(tree.exited_unreaped()?
+                && group::members(tree.pid() as u32).is_some_and(|m| m.is_empty()))
+        };
         let deadline = Instant::now() + grace;
-        let mut exit = None;
-        while Instant::now() < deadline {
-            if exit.is_none() {
-                exit = tree.try_reap()?;
-            }
-            if exit.is_some() && tree.group_gone() {
-                break;
-            }
+        let mut ended = gone(&tree)?;
+        while !ended && Instant::now() < deadline {
             thread::sleep(poll);
+            ended = gone(&tree)?;
         }
-        // SIGKILL to what is left of the group (nothing, or a member that
-        // ignored the signal), then reap the child.
-        if !tree.group_gone() {
+        // SIGKILL to what is left of the group (a member that ignored the
+        // signal; where the group cannot be listed, whatever is left), then
+        // reap the child.
+        if !ended {
             tree.signal(libc::SIGKILL);
         }
-        match exit {
-            Some(out) => Ok(out),
-            None => tree.reap(),
-        }
+        tree.reap()
     }
 
     fn spawn_monitored(&self) -> io::Result<RunHandle> {
@@ -287,7 +286,8 @@ impl RunPlan {
         let pid = child.id();
 
         let shared = Arc::new(Shared {
-            exit: Mutex::new(None),
+            pid,
+            state: Mutex::new(Child::default()),
             exited: Condvar::new(),
         });
         let (internal_tx, internal_rx) = mpsc::channel::<Internal>();
@@ -316,19 +316,25 @@ impl RunPlan {
         thread::Builder::new()
             .name(format!("deepsec-{pid}-waiter"))
             .spawn(move || {
-                let mut child = child;
-                let out = match child.wait() {
-                    Ok(status) => outcome(status),
-                    // wait() fails only if the child was already reaped,
-                    // which nothing else here does; report a failure.
-                    Err(_) => ExitOutcome {
-                        code: None,
-                        signal: None,
-                    },
-                };
-                *lock(&waiter_shared.exit) = Some(out);
+                // The std handle holds no pipes (the Command's ends were
+                // dropped, the readers own ours); from here on only this
+                // thread and Shared wait for the child, by pid.
+                drop(child);
+                // The exit, without reaping: the zombie keeps the pid, and
+                // with it the group id, from being reused (see Shared).
+                let out = wait_unreaped(pid).unwrap_or(ExitOutcome {
+                    code: None,
+                    signal: None,
+                });
+                lock(&waiter_shared.state).exit = Some(out);
+                // Most often nothing of the group is left: reaped before
+                // the exit is reported, so no zombie outlives the Exit event.
+                if group::members(pid).is_some_and(|m| m.is_empty()) {
+                    waiter_shared.reap();
+                }
                 waiter_shared.exited.notify_all();
                 let _ = internal_tx.send(Internal::Exited(out));
+                reap_when_alone(&waiter_shared);
             })?;
 
         thread::Builder::new()
@@ -400,10 +406,212 @@ pub struct RunControl {
     shared: Arc<Shared>,
 }
 
+/// The child's state, shared by the waiter and every [RunControl].
+///
+/// Why the leader stays unreaped (Astra post-run review F16): the group id
+/// is the leader's pid, and a pid number stays taken while its process
+/// exists, also as a zombie. So while the leader is unreaped, a signal to
+/// the group reaches this group (or nobody), never a group that reused the
+/// number. A pidfd would not do: it keeps no pid number from reuse and
+/// signals one process, not a group. The waiter therefore only notes the
+/// exit (waitid with WNOWAIT) and reaps under the same lock that every
+/// group signal takes, once no member of the group runs any more (Linux,
+/// where the group can be listed) or once nothing can signal it any more
+/// (every RunControl dropped). A stop (end_groups) signals before either.
 #[derive(Debug)]
 struct Shared {
-    exit: Mutex<Option<ExitOutcome>>,
+    pid: u32,
+    state: Mutex<Child>,
     exited: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Child {
+    /// The leader's exit, once it ended (it may be unreaped still).
+    exit: Option<ExitOutcome>,
+    /// The leader was reaped: its pid may belong to another process now.
+    reaped: bool,
+}
+
+/// How often the waiter looks whether the exited leader can be reaped.
+const REAP_POLL: Duration = Duration::from_millis(250);
+
+/// Blocks until the child `pid` ends; leaves it unreaped.
+fn wait_unreaped(pid: u32) -> io::Result<ExitOutcome> {
+    let id = libc::id_t::try_from(pid).map_err(|_| io::Error::other("pid out of range"))?;
+    loop {
+        // SAFETY: siginfo_t is plain data for which all-zero is valid;
+        // waitid writes only into it. The pid is our own unreaped child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; WNOWAIT leaves the child waitable.
+        let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if rc == 0 {
+            // SAFETY: a successful waitid for an exited child fills the
+            // status field.
+            let status = unsafe { info.si_status() };
+            return Ok(match info.si_code {
+                libc::CLD_EXITED => ExitOutcome {
+                    code: Some(status),
+                    signal: None,
+                },
+                _ => ExitOutcome {
+                    code: None,
+                    signal: Some(status),
+                },
+            });
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// The waiter, after the exit: reaps the leader once no member of its group
+/// runs (Linux) or no RunControl is left to signal it.
+fn reap_when_alone(shared: &Arc<Shared>) {
+    loop {
+        let alone = Arc::strong_count(shared) == 1;
+        if alone || group::members(shared.pid).is_some_and(|m| m.is_empty()) {
+            shared.reap();
+            return;
+        }
+        thread::sleep(REAP_POLL);
+    }
+}
+
+impl Shared {
+    /// Reaps the exited leader, under the lock the group signals take.
+    fn reap(&self) {
+        let mut st = lock(&self.state);
+        if st.reaped || st.exit.is_none() {
+            return;
+        }
+        let Ok(pid) = libc::pid_t::try_from(self.pid) else {
+            return;
+        };
+        let mut status = 0;
+        // SAFETY: waitpid on our own exited child; status is a valid int.
+        unsafe {
+            libc::waitpid(pid, &mut status, libc::WNOHANG);
+        }
+        st.reaped = true;
+    }
+}
+
+impl Drop for Shared {
+    /// Nothing can signal the group any more: the zombie may go.
+    fn drop(&mut self) {
+        self.reap();
+    }
+}
+
+/// What a stop left of a monitored child's process group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leftover {
+    /// The child's pid (the group id).
+    pub pid: u32,
+    /// Members of the group still running after the SIGKILL.
+    pub running: Vec<u32>,
+    /// Processes started under the child that had left its group (setsid
+    /// or setpgid) when the stop began: a group signal does not reach them.
+    pub outside: Vec<u32>,
+    /// The group cannot be listed on this system (only Linux can): whether
+    /// every member ended is not known.
+    pub unchecked: bool,
+}
+
+impl Leftover {
+    /// What the user must know, or None when every member ended.
+    pub fn words(&self) -> Option<String> {
+        let pids = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        let mut out = Vec::new();
+        if !self.running.is_empty() {
+            out.push(format!(
+                "{} process(es) of deepsec's process group still run after SIGKILL (pid {}). Look at them with ps.",
+                self.running.len(),
+                pids(&self.running)
+            ));
+        }
+        if !self.outside.is_empty() {
+            out.push(format!(
+                "{} process(es) started by deepsec had left its process group, so the stop could not reach them (pid {}). Look at them with ps.",
+                self.outside.len(),
+                pids(&self.outside)
+            ));
+        }
+        if self.unchecked {
+            out.push(
+                "deepsec-tui cannot list deepsec's process group on this system, so it cannot confirm that every process of it ended.".to_string(),
+            );
+        }
+        (!out.is_empty()).then(|| out.join(" "))
+    }
+}
+
+/// How long the members get to die after the SIGKILL.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+
+/// The stop's sequence for monitored children (DESIGN.md §5 "Stopping a
+/// run"), for the run view and the app's own end: SIGINT to each group
+/// (unless `interrupted` says the caller sent it), so deepsec writes its
+/// `error` mark; up to `grace` (or until `hurry`) for each group to empty,
+/// not only its leader to exit (a member that ignores SIGINT outlives a
+/// leader that exits on it); then SIGKILL to each group with a member
+/// left, and a last short wait. The leaders stay unreaped all along (see
+/// Shared), so no signal can reach a reused group id. Returns whether a
+/// SIGKILL was sent, and what is left of each group.
+pub fn end_groups(
+    controls: &[RunControl],
+    grace: Duration,
+    interrupted: bool,
+    hurry: &dyn Fn() -> bool,
+) -> (bool, Vec<Leftover>) {
+    // Before the signals: a process that left the group is found through
+    // its parent, which an ended leader no longer is.
+    let outside: Vec<Vec<u32>> = controls
+        .iter()
+        .map(|c| group::outside(c.pid).unwrap_or_default())
+        .collect();
+    if !interrupted {
+        for c in controls {
+            if !c.ended() {
+                let _ = c.interrupt();
+            }
+        }
+    }
+    let wait_all = |limit: Duration, hurry: &dyn Fn() -> bool| {
+        let until = Instant::now() + limit;
+        while !controls.iter().all(RunControl::ended) && Instant::now() < until && !hurry() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_all(grace, hurry);
+    let mut killed = false;
+    for c in controls {
+        if !c.ended() {
+            let _ = c.kill();
+            killed = true;
+        } else if group::members(c.pid).is_none() {
+            // The group cannot be listed: whatever is left of it goes.
+            let _ = c.kill();
+        }
+    }
+    wait_all(KILL_WAIT, &|| false);
+    let left = controls
+        .iter()
+        .zip(outside)
+        .map(|(c, outside)| {
+            let running = group::members(c.pid);
+            Leftover {
+                pid: c.pid,
+                unchecked: running.is_none(),
+                running: running.unwrap_or_default(),
+                outside,
+            }
+        })
+        .collect();
+    (killed, left)
 }
 
 impl RunControl {
@@ -424,30 +632,38 @@ impl RunControl {
     }
 
     pub fn wait(&self) -> ExitOutcome {
-        let mut exit = lock(&self.shared.exit);
+        let mut st = lock(&self.shared.state);
         loop {
-            if let Some(out) = *exit {
+            if let Some(out) = st.exit {
                 return out;
             }
-            exit = self
+            st = self
                 .shared
                 .exited
-                .wait(exit)
+                .wait(st)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
 
+    /// The leader's outcome once it ended. Members of its group may still
+    /// run (see [RunControl::ended]).
     pub fn try_wait(&self) -> Option<ExitOutcome> {
-        *lock(&self.shared.exit)
+        lock(&self.shared.state).exit
+    }
+
+    /// The leader ended and no member of its group runs. Where the group
+    /// cannot be listed (not Linux), the leader's end alone.
+    pub fn ended(&self) -> bool {
+        self.try_wait().is_some() && group::members(self.pid).is_none_or(|m| m.is_empty())
     }
 
     /// Sends `sig` to the process group led by the child. Does nothing once
-    /// the child has been reaped, so a reused pid is never signalled. The lock
-    /// is held across `kill`; the waiter takes it right after reaping, which
-    /// leaves only the instant between `waitpid` and that lock open.
+    /// the leader was reaped, so a reused group id is never signalled; the
+    /// waiter reaps under the same lock, which is held across `kill` (see
+    /// Shared: until then the leader, live or a zombie, keeps the id).
     fn signal_group(&self, sig: libc::c_int) -> io::Result<()> {
-        let exit = lock(&self.shared.exit);
-        if exit.is_some() {
+        let st = lock(&self.shared.state);
+        if st.reaped {
             return Ok(());
         }
         let pgid = libc::pid_t::try_from(self.pid).map_err(|_| {
@@ -484,9 +700,11 @@ impl RunControl {
 /// mark their run record `error` on SIGTERM (flushActiveRuns, cli.mjs
 /// 48130-48152) and, with the Pi agent loaded, go on with their remaining
 /// batches to the end (they exit only when no other listener for the signal
-/// is installed, 48146; real run 2026-11-25), unseen and paid for. SIGKILL
-/// leaves the record saying `running` with a dead pid, which Past runs
-/// shows as killed and the next `process` takes back.
+/// is installed, 48146; real run 2026-11-25), unseen, while the provider
+/// charges for what they do. SIGKILL leaves the record saying `running`
+/// with a dead pid, which Past runs shows as killed and the next `process`
+/// takes back; the batch running then is lost, deepsec records no cost for
+/// it, and the provider may still charge for the part it did.
 ///
 /// A hand-over child (init, setup) gets SIGTERM: it owns the terminal, so
 /// it stays in view, and SIGTERM lets it clean up (its setup lock). Its
@@ -498,6 +716,13 @@ impl RunControl {
 /// spawns from its main thread (the event loop), which lives as long as the
 /// process. A test that spawns from its own thread sees the child signalled
 /// when that thread ends, which is the cleanup it wants anyway.
+///
+/// The signal goes to the child itself, by the kernel, not to a group id,
+/// so no reused id can be hit on this path. It reaches the child only: a
+/// member of its group (a helper deepsec started) is not ended by it and
+/// may go on after the app was killed with SIGKILL. Linux has no way to
+/// tie a whole group to a parent's death short of a watcher process, which
+/// deepsec-tui does not start.
 ///
 /// macOS has no parent-death signal: kqueue's EVFILT_PROC NOTE_EXIT tells
 /// a process about another's exit, but the child execs deepsec and cannot
@@ -837,6 +1062,7 @@ impl Drop for TerminalSignalGuard {
     }
 }
 
+mod group;
 mod handoff;
 #[cfg(test)]
 mod tests;

@@ -42,6 +42,7 @@ fn blocked(short: &str, long: impl Into<String>) -> Blocked {
 /// Whether the recipe reads workspace facts beyond the guidance.
 pub fn needs_disk(r: &Recipe) -> bool {
     r.id == ids::RERUN_DIRECT
+        || r.id == ids::RERUN_PROCESS
         || r.inputs.contains(&Input::Wave)
         || r.file_list.is_some_and(|l| l.set == FileSet::Failed)
 }
@@ -204,7 +205,20 @@ pub fn check_files(
 /// Opens a recipe (see the module docs of the recipes screen).
 pub fn open_with(id: &str, g: Option<&Guidance>, disk: Option<&DiskFacts>, ctx: &Ctx) -> Action {
     match prepare(id, g, disk, ctx) {
-        Ok(draft) => Action::Push(first_step(draft, ctx)),
+        Ok(draft) => {
+            let open = Action::Push(first_step(draft, ctx));
+            // A stopped AI review whose pass cannot be told: the review is
+            // plain, and the note says so (runs::rerun_process).
+            match disk.map(|d| &d.stopped_pass) {
+                Some(Ok(Some(crate::workspace::RunPass::Unknown))) if id == ids::RERUN_PROCESS => {
+                    Action::Batch(vec![
+                        open,
+                        Action::warn(crate::app::screens::runs::PASS_NOT_KNOWN),
+                    ])
+                }
+                _ => open,
+            }
+        }
         Err(a) => a,
     }
 }
@@ -254,7 +268,22 @@ pub fn prepare(
         file_set: recipe.file_list.map(|l| l.set),
     };
     let files = set.as_ref().map(RecipeFiles::of);
-    load(&settings, context_values, link, files, ctx).map_err(Action::err)
+    let mut draft = load(&settings, context_values, link, files, ctx).map_err(Action::err)?;
+    if recipe.id == ids::RERUN_PROCESS {
+        // The run that stopped, as its history entries tell (Opus final
+        // review F20): a new-pass run is run again as that pass.
+        match disk.map(|d| &d.stopped_pass) {
+            Some(Ok(Some(pass))) => {
+                crate::app::screens::runs::rerun_process(&mut draft, None, *pass);
+            }
+            Some(Ok(None)) => {}
+            Some(Err(e)) => {
+                return Err(Action::warn(format!("The run records cannot be read: {e}")));
+            }
+            None => return Err(Action::err("The stopped review was not read.")),
+        }
+    }
+    Ok(draft)
 }
 
 /// Loads the settings the same way a preset is loaded

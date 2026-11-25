@@ -328,9 +328,11 @@ impl Facts {
                 partial: false,
             };
         }
-        // A total of 0 in the run record is not proof of a free run.
+        // A total of 0 in the run record is not proof of a free run; it is
+        // drawn as no cost reported (ui::money), as a zero sum of the file
+        // records is.
         match self.run_record.as_ref().and_then(|r| r.total_cost_usd) {
-            Some(usd) if usd > 0.0 => Cost::Known {
+            Some(usd) if usd >= 0.0 => Cost::Known {
                 usd,
                 partial: false,
             },
@@ -563,6 +565,13 @@ pub enum Again {
     /// A re-check with `--force`: its re-run keeps the setting and checks
     /// its findings again, also those the stopped run checked (73127).
     All,
+    /// `process --reinvestigate N`: its re-run is the same pass, which
+    /// skips the files done in it (72737-72746) and takes back the ones the
+    /// stopped run held (force mode, 72803).
+    Pass(u64),
+    /// `process --reinvestigate` without a number: its re-run reads every
+    /// file again (72747-72748), also those the stopped run finished.
+    Every,
     /// A change check: the matching check, by how its list comes back.
     Check(CheckAgain),
 }
@@ -597,9 +606,19 @@ impl CheckAgain {
 impl Again {
     /// The sentence about the finished batches and what running it again
     /// does; empty for Same.
-    pub fn kept(self) -> &'static str {
+    pub fn kept(self) -> String {
         match self {
-            Again::Same => "",
+            Again::Pass(n) => format!(
+                "Finished batches are kept; running it again continues the same pass ({n}) with what is left in it."
+            ),
+            Again::Every => "Finished batches are kept, but running it again with the same settings reads every file again, also those it finished.".to_string(),
+            other => other.fixed_kept().to_string(),
+        }
+    }
+
+    fn fixed_kept(self) -> &'static str {
+        match self {
+            Again::Same | Again::Pass(_) | Again::Every => "",
             Again::Rest => {
                 "Finished batches are kept; running it again continues with what is left."
             }
@@ -619,9 +638,19 @@ impl Again {
     }
 
     /// What is kept and what r opens, for the end state.
-    fn r_does(self) -> &'static str {
+    fn r_does(self) -> String {
         match self {
-            Again::Same => "r runs it again.",
+            Again::Pass(n) => format!(
+                "Finished batches are kept; r opens a new run of the same pass ({n}), which continues with what is left in it."
+            ),
+            Again::Every => "Finished batches are kept, but a new run with the same settings reads every file again, also those it finished; r opens it.".to_string(),
+            other => other.fixed_r_does().to_string(),
+        }
+    }
+
+    fn fixed_r_does(self) -> &'static str {
+        match self {
+            Again::Same | Again::Pass(_) | Again::Every => "r runs it again.",
             Again::Rest => {
                 "Finished batches are kept; r opens a new run that continues with what is left."
             }
@@ -656,7 +685,7 @@ impl SentenceCtx<'_> {
         Some(format!("{} of {total}", self.facts.stats.batches_done))
     }
 
-    fn again(&self) -> &'static str {
+    fn again(&self) -> String {
         self.again.r_does()
     }
 
@@ -838,7 +867,7 @@ impl SentenceCtx<'_> {
                     ));
                 }
                 s.push(' ');
-                s.push_str(self.again());
+                s.push_str(&self.again());
                 s
             }
             End::Signal(sig) => format!(

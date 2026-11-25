@@ -197,12 +197,37 @@ impl Tree {
         }
     }
 
-    /// True when no process of the child's group is left (zombies count as
-    /// left until they are reaped).
-    pub(super) fn group_gone(&self) -> bool {
-        // SAFETY: signal 0 only checks that the group exists.
-        let rc = unsafe { libc::killpg(self.pid, 0) };
-        rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    pub(super) fn pid(&self) -> libc::pid_t {
+        self.pid
+    }
+
+    /// Whether the child ended, without reaping it (WNOWAIT): while it is
+    /// unreaped, its pid and the group id stay its own.
+    pub(super) fn exited_unreaped(&self) -> io::Result<bool> {
+        let id = libc::id_t::try_from(self.pid).map_err(|_| io::Error::other("negative pid"))?;
+        loop {
+            // SAFETY: siginfo_t is plain data for which all-zero is valid;
+            // waitid writes only into it, and leaves si_pid zero when the
+            // child has not ended.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: as above; the pid is our own unreaped child.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    id,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                // SAFETY: filled by a successful waitid.
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(self.wait_error(e));
+            }
+        }
     }
 }
 

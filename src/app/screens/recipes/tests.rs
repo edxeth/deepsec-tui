@@ -14,7 +14,7 @@ use std::process::Command;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 
-use super::open::prepare;
+use super::open::{open_with, prepare};
 use super::*;
 use crate::advice::{Advice, Rerun};
 use crate::app::App;
@@ -826,6 +826,48 @@ fn a_new_pass_continues_an_unfinished_pass() {
     }
     let p = facts::next_pass(&ws, "app").unwrap();
     assert_eq!((p.wave, p.continues, p.left, p.records), (2, false, 5, 5));
+}
+
+// Opus final review F20: Home's step for a stopped AI review (rerun-process) opens the run that
+// stopped: a new-pass run (its own history entries carry marker N, cli.mjs 72935) again as pass
+// N, so the files it held are reviewed in that pass and not paid for again by the next pass run;
+// a plain one as a plain review; one with no finished file with a note that the tool cannot tell.
+#[test]
+fn a_stopped_pass_from_home_runs_again_as_that_pass() {
+    let Some(fx) = Fx::new_or_skip("a_stopped_pass_from_home_runs_again_as_that_pass") else {
+        return;
+    };
+    const RUN: &str = "20261121100000-a1b2c3d4e5f60718";
+    write(
+        &fx.ws_dir.join(format!("data/app/runs/{RUN}.json")),
+        &json!({"runId": RUN, "projectId": "app", "type": "process",
+            "phase": "error", "createdAt": "2026-11-21T10:00:00.000Z", "stats": {},
+            "processorConfig": {"agentType": "pi", "model": "m", "modelConfig": {},
+                "invocationMode": "scan"}})
+        .to_string(),
+    );
+    let mut e = entry(3, 10, "pi", "process");
+    e["runId"] = json!(RUN);
+    history(&fx, "a.ts", json!([e.clone()]));
+    let ctx = fx.ctx("app");
+    let d = prepare(ids::RERUN_PROCESS, None, Some(&fx.disk(&ctx)), &ctx).unwrap();
+    assert_eq!(d.recipe.as_ref().unwrap().id, ids::RERUN_PROCESS);
+    assert_eq!(d.values.get("reinvestigate").map(String::as_str), Some("3"));
+    // A plain review.
+    e.as_object_mut().unwrap().remove("reinvestigateMarker");
+    history(&fx, "a.ts", json!([e]));
+    let d = prepare(ids::RERUN_PROCESS, None, Some(&fx.disk(&ctx)), &ctx).unwrap();
+    assert_eq!(d.values.get("reinvestigate"), None);
+    // Nothing of the run finished: the plain review, with the note.
+    history(&fx, "a.ts", json!([]));
+    match open_with(ids::RERUN_PROCESS, None, Some(&fx.disk(&ctx)), &ctx) {
+        Action::Batch(v) => {
+            assert!(matches!(v[0], Action::Push(_)), "{v:?}");
+            let n = note_of(v.into_iter().nth(1).unwrap());
+            assert!(n.text.contains("cannot tell whether"), "{}", n.text);
+        }
+        other => panic!("expected the Review and a note, got {other:?}"),
+    }
 }
 
 // Validation 4, defect 7: deepsec ignores the file limit and the path filter in a check of chosen

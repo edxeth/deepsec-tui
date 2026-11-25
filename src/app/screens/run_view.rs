@@ -49,6 +49,8 @@ enum RunMsg {
     Disk(DiskEvent),
     /// The stop's SIGKILL was sent (deepsec did not end on the SIGINT).
     Killed,
+    /// What the stop could not end (run::Leftover::words).
+    Left(String),
 }
 
 /// What on_enter starts.
@@ -215,6 +217,16 @@ impl RunViewScreen {
             {
                 model::Again::All
             }
+            // A new-pass run keeps its pass (runs::rerun_process): a
+            // number continues the pass, none reads every file again
+            // (cli.mjs 72737-72748).
+            Offer::Rerun(_) if self.command == CommandId::Process => {
+                match self.draft.values.get("reinvestigate").map(|v| v.trim()) {
+                    None => model::Again::Rest,
+                    Some("") => model::Again::Every,
+                    Some(n) => n.parse().map_or(model::Again::Rest, model::Again::Pass),
+                }
+            }
             Offer::Rerun(_) => model::Again::Rest,
             Offer::Check(r) => model::Again::Check(model::CheckAgain::of(&r)),
             _ => model::Again::Same,
@@ -225,7 +237,8 @@ impl RunViewScreen {
     /// (`--comment-out`): where it is, or that none was written. deepsec
     /// writes it only when the run found something and no batch failed
     /// (cli.mjs 79336-79364); the file counts only when it changed after
-    /// the start (the launch removed an old one in the cache folder).
+    /// the start (a name the app makes is new for each run, and a path the
+    /// user chose may hold an older comment).
     fn comment_words(&self) -> Option<String> {
         let path = self
             .draft
@@ -437,20 +450,15 @@ impl RunViewScreen {
         let cancel = Arc::clone(&self.cancel);
         let now = Arc::clone(&self.kill_now);
         Action::spawn(move |rep| {
-            let deadline = Instant::now() + wait;
-            loop {
-                if c.try_wait().is_some() {
-                    return;
-                }
-                if Instant::now() >= deadline
-                    || now.load(Ordering::SeqCst)
-                    || cancel.load(Ordering::SeqCst)
-                {
-                    let _ = c.kill();
-                    rep.send(RunMsg::Killed);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            // The whole group, not only deepsec: see run::end_groups.
+            let hurry = || now.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst);
+            let (killed, left) =
+                crate::run::end_groups(std::slice::from_ref(&c), wait, true, &hurry);
+            if killed {
+                rep.send(RunMsg::Killed);
+            }
+            for w in left.iter().filter_map(crate::run::Leftover::words) {
+                rep.send(RunMsg::Left(w));
             }
         })
     }
@@ -546,6 +554,7 @@ impl RunViewScreen {
                     model: self.model.clone(),
                     thinking: self.draft.thinking.map(|t| t.as_str().to_string()),
                     settings: Some(self.draft.values.clone()),
+                    pass: Default::default(),
                 };
                 self.rerun.open(offer, &project, &prev, ctx)
             }
@@ -626,23 +635,16 @@ impl Drop for RunViewScreen {
     }
 }
 
+/// The stop's sequence for the whole group (run::end_groups); what it
+/// could not end is said on stderr after the terminal is restored.
 fn end_child(c: &RunControl, grace: Duration) {
-    let wait = |d: Duration| {
-        let until = Instant::now() + d;
-        while c.try_wait().is_none() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        c.try_wait().is_some()
-    };
-    if c.try_wait().is_some() {
+    if c.ended() {
         return;
     }
-    let _ = c.interrupt();
-    if wait(grace) {
-        return;
+    let (_, left) = crate::run::end_groups(std::slice::from_ref(c), grace, false, &|| false);
+    for w in left.iter().filter_map(crate::run::Leftover::words) {
+        crate::tui::keep_leftover(w);
     }
-    let _ = c.kill();
-    wait(Duration::from_secs(2));
 }
 
 impl Screen for RunViewScreen {
@@ -792,6 +794,14 @@ impl Screen for RunViewScreen {
                     dim: false,
                 });
                 Action::None
+            }
+            RunMsg::Left(words) => {
+                self.log.push(model::LogLine {
+                    gutter: model::Gutter::Warn,
+                    text: clean_line(&words, self.ascii),
+                    dim: false,
+                });
+                Action::warn(words)
             }
         }
     }

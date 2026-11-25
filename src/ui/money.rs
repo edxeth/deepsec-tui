@@ -12,10 +12,17 @@ pub const UNDER: &str = "<$0.0001";
 /// A cost that was not recorded (or is not a usable number).
 pub const UNKNOWN: &str = "unknown";
 
+/// A recorded cost of exactly zero. deepsec records 0 when the model
+/// reports no price (cli.mjs 70411-70415, 72900), so a zero does not say
+/// the run was free (Opus final review F22).
+pub const NONE_REPORTED: &str = "no cost reported";
+
+/// [NONE_REPORTED] in a table column.
+pub const NONE_REPORTED_SHORT: &str = "unreported";
+
 /// The rule:
 /// - none, not a number, infinite or negative: `unknown`;
-/// - exactly zero: `$0.00` (callers decide whether a recorded zero means
-///   free; deepsec writes 0 when its agent reported no cost);
+/// - exactly zero: `no cost reported` ([NONE_REPORTED]), never `$0.00`;
 /// - from one cent: cents, `$0.75`, `$12.30`;
 /// - below one cent: two significant digits without trailing zeros,
 ///   `$0.0036`, `$0.0017`, `$0.002`;
@@ -25,7 +32,7 @@ pub fn usd(amount: Option<f64>) -> String {
         return UNKNOWN.to_string();
     };
     if x == 0.0 {
-        return "$0.00".to_string();
+        return NONE_REPORTED.to_string();
     }
     if x < FLOOR {
         return UNDER.to_string();
@@ -55,7 +62,7 @@ mod tests {
         assert_eq!(usd(None), "unknown");
         assert_eq!(usd(Some(f64::NAN)), "unknown");
         assert_eq!(usd(Some(-0.5)), "unknown");
-        assert_eq!(usd(Some(0.0)), "$0.00");
+        assert_eq!(usd(Some(0.0)), "no cost reported");
         assert_eq!(usd(Some(0.0035469100000000003)), "$0.0035");
         assert_eq!(usd(Some(0.0017243249999999999)), "$0.0017");
         assert_eq!(usd(Some(0.0036)), "$0.0036");
@@ -67,21 +74,60 @@ mod tests {
         assert_eq!(usd(Some(6.3)), "$6.30");
     }
 
+    /// Positive amounts across the magnitudes the formatter exists for
+    /// (Opus final review F21: a uniform draw from 1e-12..1e6 almost never
+    /// reached a sub-cent amount): a log scale from 1e-7 to 1e4, plus
+    /// amounts just around one cent and around the smallest shown amount.
+    fn amount() -> impl Strategy<Value = f64> {
+        let near = |b: f64| (-1e-3f64..1e-3).prop_map(move |d| b * (1.0 + d));
+        prop_oneof![
+            4 => (-7.0f64..4.0).prop_map(|e| 10f64.powf(e)),
+            1 => near(0.01),
+            1 => near(0.00995),
+            1 => near(FLOOR),
+            1 => near(0.0001),
+        ]
+    }
+
+    /// A drawn amount as an ordered value: under the floor ranks below
+    /// every amount drawn with digits.
+    fn read_back(s: &str) -> (u8, f64) {
+        if s == UNDER {
+            return (0, 0.0);
+        }
+        let v: f64 = s
+            .strip_prefix('$')
+            .and_then(|d| d.parse().ok())
+            .unwrap_or_else(|| panic!("not an amount: {s}"));
+        (1, v)
+    }
+
     proptest! {
-        // A positive amount is never drawn as zero: its digits read back
-        // as a positive number within 5 % of it (two significant digits),
-        // or it is said to be under the floor.
+        // A positive amount is never drawn as zero (nor as no cost): its
+        // digits read back as a positive number within 5 % of it (two
+        // significant digits) or half a cent, or it is said to be under
+        // the floor.
         #[test]
-        fn positive_is_never_zero(x in 1e-12f64..1e6) {
+        fn positive_is_never_zero(x in amount()) {
             let s = usd(Some(x));
+            prop_assert!(s != NONE_REPORTED, "{} -> {}", x, s);
             if x < FLOOR {
                 prop_assert_eq!(s, UNDER);
             } else {
-                let v: f64 = s.trim_start_matches('$').parse().unwrap();
+                let (_, v) = read_back(&s);
                 prop_assert!(v > 0.0, "{} -> {}", x, s);
                 let tol = if x < 0.01 { 0.05 * x } else { 0.005 + 1e-9 };
                 prop_assert!((v - x).abs() <= tol, "{} -> {}", x, s);
             }
+        }
+
+        // A larger amount is never drawn as a smaller one, also across
+        // the floor and the cent.
+        #[test]
+        fn drawing_keeps_the_order(a in amount(), b in amount()) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            let (sl, sh) = (usd(Some(lo)), usd(Some(hi)));
+            prop_assert!(read_back(&sl) <= read_back(&sh), "{} -> {}, {} -> {}", lo, sl, hi, sh);
         }
     }
 }

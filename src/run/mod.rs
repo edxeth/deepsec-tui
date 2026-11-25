@@ -27,7 +27,7 @@ pub use event::{
 };
 pub use parse::parse_line;
 pub use process::{
-    DEFAULT_PROGRAM, MAX_LINE_BYTES, PI_AGENT_DIR_ENV, RunControl, RunHandle, RunMode, RunPlan,
-    STOP_GRACE, Started, StdoutCopy,
+    DEFAULT_PROGRAM, Leftover, MAX_LINE_BYTES, PI_AGENT_DIR_ENV, RunControl, RunHandle, RunMode,
+    RunPlan, STOP_GRACE, Started, StdoutCopy, end_groups,
 };
 pub use stats::RunStats;

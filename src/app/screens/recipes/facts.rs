@@ -1,6 +1,7 @@
 //! Workspace facts some recipes need beyond the guidance, read off the
 //! interface thread: the files whose AI review failed, the wave number of a
-//! new pass and the file source of a stopped change check.
+//! new pass, the file source of a stopped change check and the pass of a
+//! stopped AI review.
 
 use crate::advice::{self, Interrupted};
 use crate::app::guidance::SetList;
@@ -19,6 +20,10 @@ pub struct DiskFacts {
     /// source label (`None` inside when deepsec recorded none). The outer
     /// `None`: no such run.
     pub stopped_check: Result<Option<Option<String>>, String>,
+    /// The newest stopped run, when it is a full AI review: the pass its
+    /// own history entries name ([workspace::RecordedSoFar::pass]). The
+    /// outer `None`: no such run.
+    pub stopped_pass: Result<Option<workspace::RunPass>, String>,
 }
 
 /// Reads every fact of [DiskFacts], parsing each file record once.
@@ -36,6 +41,7 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
             .map(|s| s.passes.next())
             .map_err(Clone::clone),
         stopped_check: stopped_check(ws, project, summary.as_ref().ok()),
+        stopped_pass: stopped_pass(ws, project, summary.as_ref().ok()),
     }
 }
 
@@ -59,13 +65,38 @@ pub fn stopped_check(
     project: &str,
     summary: Option<&workspace::FileSummary>,
 ) -> Result<Option<Option<String>>, String> {
+    Ok(match interrupted(ws, project, summary)? {
+        Some(Interrupted::Direct { source, .. }) => Some(source),
+        _ => None,
+    })
+}
+
+/// The pass of the newest stopped run when it is a full AI review (the run
+/// the advice's rerun-process step names).
+pub fn stopped_pass(
+    ws: &Workspace,
+    project: &str,
+    summary: Option<&workspace::FileSummary>,
+) -> Result<Option<workspace::RunPass>, String> {
+    let Some(Interrupted::Process { run_id }) = interrupted(ws, project, summary)? else {
+        return Ok(None);
+    };
+    let ids = std::collections::BTreeSet::from([run_id.clone()]);
+    let recorded = workspace::recorded_so_far(ws, project, &ids).map_err(|e| e.to_string())?;
+    Ok(Some(recorded.get(&run_id).map_or(
+        workspace::RunPass::Unknown,
+        workspace::RecordedSoFar::pass,
+    )))
+}
+
+/// The newest stopped run, as Home's advice names it.
+fn interrupted(
+    ws: &Workspace,
+    project: &str,
+    summary: Option<&workspace::FileSummary>,
+) -> Result<Option<Interrupted>, String> {
     let list = workspace::list_runs(ws, project).map_err(|e| e.to_string())?;
     let now = crate::app::guidance::now_secs();
     let life = |r: &workspace::RunRecord| crate::app::guidance::life_of(r, summary, now);
-    Ok(
-        match advice::run_facts(&list.runs, life, summary).interrupted {
-            Some(Interrupted::Direct { source, .. }) => Some(source),
-            _ => None,
-        },
-    )
+    Ok(advice::run_facts(&list.runs, life, summary).interrupted)
 }

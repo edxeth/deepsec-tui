@@ -185,6 +185,8 @@ fn cost_text(s: &RunViewScreen, running: bool) -> String {
     match s.facts.cost() {
         Cost::Unknown if running => "not known yet".into(),
         Cost::Unknown => "unknown".into(),
+        // A recorded zero: the model reported no price (ui::money).
+        Cost::Known { usd: 0.0, .. } => crate::ui::money::NONE_REPORTED.into(),
         Cost::Known { usd, partial } => {
             let mut t = crate::ui::money::usd(Some(usd));
             if partial {
@@ -598,25 +600,25 @@ fn draw_log(s: &mut RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
 /// about its cost, what is kept, and the way to let the run finish
 /// instead. The dialog does not pause the run (stop run of 2026-11-25: the
 /// batch running when it opened finished before the confirm and was kept).
-fn dialog_texts(s: &RunViewScreen) -> Vec<&'static str> {
+fn dialog_texts(s: &RunViewScreen) -> Vec<String> {
     if s.batched() {
         let mut t = vec![
-            "deepsec cannot stop between batches, so it is ended when you confirm. A batch still running then is lost; a batch that finishes before that is kept.",
-            "deepsec records no cost for a lost batch; the provider may still charge for the part it did.",
+            "deepsec cannot stop between batches, so it is ended when you confirm. A batch still running then is lost; a batch that finishes before that is kept.".to_string(),
+            "deepsec records no cost for a lost batch; the provider may still charge for the part it did.".to_string(),
         ];
         let kept = s.again().kept();
         if !kept.is_empty() {
             t.push(kept);
         }
-        t.push("To keep a running batch, choose Keep running.");
+        t.push("To keep a running batch, choose Keep running.".to_string());
         t
     } else if s.costs_money() {
         vec![
-            "deepsec is ended when you confirm: the work in progress is lost, and the provider may still charge for the part it did.",
-            "To keep it, choose Keep running.",
+            "deepsec is ended when you confirm: the work in progress is lost, and the provider may still charge for the part it did.".to_string(),
+            "To keep it, choose Keep running.".to_string(),
         ]
     } else {
-        vec!["deepsec is ended when you confirm."]
+        vec!["deepsec is ended when you confirm.".to_string()]
     }
 }
 
@@ -638,7 +640,7 @@ fn draw_dialog(s: &RunViewScreen, f: &mut Frame, area: Rect, theme: &Theme) {
     let texts = dialog_texts(s);
     let mut lines = vec![Line::default()];
     for t in texts {
-        lines.extend(wrap(t, cells, 0).into_iter().map(Line::raw));
+        lines.extend(wrap(&t, cells, 0).into_iter().map(Line::raw));
     }
     if let Some(now) = dialog_batches(s, theme) {
         lines.push(Line::default());

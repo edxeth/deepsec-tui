@@ -378,10 +378,14 @@ fn describe_run(r: &RunRecord) -> String {
         .map(crate::ui::time::iso_short_local)
         .unwrap_or_else(|| "unknown time".into());
     // The words of Past runs and Home's advice, by the same rule. The picker
-    // reads no file records, so a run on another machine counts as running
-    // there (deepsec's hour is measured on its file locks).
+    // reads no file summary, so for a run on another machine deepsec's hour
+    // is measured from the record's createdAt, which life_of uses for a run
+    // that holds no files (deepsec stamps a run's locks once, at its start,
+    // cli.mjs 72801-72827): "not known" after the hour, as in Past runs,
+    // never "running" for ever (Opus final review F25).
+    let no_locks = workspace::FileSummary::default();
     let state = crate::advice::RunState::of(r.phase.as_ref(), || {
-        crate::app::guidance::life_of(r, None, crate::app::guidance::now_secs())
+        crate::app::guidance::life_of(r, Some(&no_locks), crate::app::guidance::now_secs())
     });
     format!("{kind}, {when}, {}", state.word())
 }
@@ -1133,6 +1137,29 @@ mod tests {
         assert!(gone.contains(", ended early"), "{gone}");
         let killed = last(&fx, "running", pid);
         assert!(killed.contains(", killed"), "{killed}");
+    }
+
+    // Opus final review F25: a run recorded as running on another machine is "running" within
+    // deepsec's hour and "not known" after it, the words of Past runs; the picker reads no file
+    // records, so the hour is measured from the record's createdAt (deepsec stamps a run's file
+    // locks once, when it starts).
+    #[test]
+    fn a_run_on_another_machine_is_not_running_for_ever() {
+        let fx = three();
+        let last = |created: &str| {
+            fx.run_with(
+                "web-store",
+                "r2",
+                "running",
+                serde_json::json!({"pid": 1, "hostname": "other-host.invalid", "createdAt": created}),
+            );
+            let mut app = picker(fx.ctx(Some("web-store")));
+            context(&render(&mut app, 200, 36))
+        };
+        let old = last("2026-11-24T13:15:02.000Z");
+        assert!(old.contains(", not known"), "{old}");
+        let now = last("2999-01-01T00:00:00.000Z");
+        assert!(now.contains(", running"), "{now}");
     }
 
     // DESIGN.md §8.2: counts load off the UI thread: files, findings, last run, runs, findings by state.

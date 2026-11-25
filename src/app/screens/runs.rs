@@ -85,6 +85,9 @@ struct RunRow {
     model: Option<String>,
     /// processorConfig.modelConfig.thinkingLevel, cleaned.
     thinking: Option<String>,
+    /// The pass of a stopped full process run, from its own history
+    /// entries (read only for such a run).
+    pass: workspace::RunPass,
 }
 
 struct Loaded {
@@ -211,8 +214,9 @@ impl RunsScreen {
             model: row.model.clone(),
             thinking: row.thinking.clone(),
             // deepsec records neither the severity, the force setting nor
-            // the filter of a re-check.
+            // the filter of a re-check, nor any setting of a process run.
             settings: None,
+            pass: row.pass,
         };
         self.rerun.open(offer, &project, &prev, ctx)
     }
@@ -227,6 +231,58 @@ const RECHECK_KEEPS: [&str; 3] = ["min-severity", "force", "filter"];
 /// What the note says when a re-check whose settings deepsec did not
 /// record is run again.
 const RECHECK_NOT_KEPT: &str = "deepsec does not record the severity, the force setting or the path filter of a re-check, so this one re-checks HIGH and up that have no verdict yet. Change the settings if the stopped one checked more.";
+
+/// What made a stopped full process run that run and is kept by its re-run
+/// when the run's settings are known (the run view): the pass
+/// (`--reinvestigate`: without it the held files are reviewed outside the
+/// pass and the next pass run pays for them again, Opus final review F20),
+/// which files it takes (path filter, types, code folder) and its file
+/// limit. The recipe's limit stays when the stopped run had none.
+const PROCESS_KEEPS: [&str; 5] = [
+    "reinvestigate",
+    "filter",
+    "only-slugs",
+    "skip-slugs",
+    "root",
+];
+
+/// What the note says when a stopped process run is run again and no file
+/// of it finished, so its entries cannot tell whether it was a new pass.
+pub(crate) const PASS_NOT_KNOWN: &str = "No file of the stopped AI review finished, so deepsec-tui cannot tell whether it was a new pass (--reinvestigate): deepsec does not record that in its run record. This runs it as a plain review. If it was a pass, go back and open 'Look at everything again with a new pass' instead: files reviewed outside the pass are paid for again when the pass reaches them.";
+
+/// Makes a re-run draft of a full process run (rerun-process) the run that
+/// stopped: with its settings when they are known, else with the pass its
+/// history entries name. Returns the note to show when the pass cannot be
+/// told. Home (recipes::open) and Past runs and the run view use it.
+pub(crate) fn rerun_process(
+    d: &mut Draft,
+    settings: Option<&crate::deepsec::Values>,
+    pass: workspace::RunPass,
+) -> Option<&'static str> {
+    if let Some(stopped) = settings {
+        for k in PROCESS_KEEPS {
+            match stopped.get(k) {
+                Some(v) => d.values.insert(k.to_string(), v.clone()),
+                None => d.values.remove(k),
+            };
+        }
+        if let Some(l) = stopped.get("limit") {
+            d.values.insert("limit".to_string(), l.clone());
+        }
+        return None;
+    }
+    match pass {
+        workspace::RunPass::Pass(n) => {
+            d.values.insert("reinvestigate".to_string(), n.to_string());
+            None
+        }
+        workspace::RunPass::Plain => None,
+        workspace::RunPass::Unknown => Some(PASS_NOT_KNOWN),
+    }
+}
+
+/// What a recorded cost of 0 means (Opus final review F22).
+const ZERO_MEANS: &str = "deepsec records 0 when the model reports no price, so the run may still have cost money, and --max-cost-usd cannot stop such a model";
 
 /// What the note says when a change check is run again.
 const LIST_NOT_KEPT: &str =
@@ -244,6 +300,9 @@ pub(crate) struct Previous {
     /// The stopped run's settings, when they are known (the run view);
     /// `None` from a run record, which does not hold them.
     pub settings: Option<crate::deepsec::Values>,
+    /// The pass of a stopped full process run by its history entries
+    /// (used when `settings` is None).
+    pub pass: workspace::RunPass,
 }
 
 /// Opens the new run of an [Offer]: Past runs and the run view use it, so
@@ -286,6 +345,14 @@ impl Rerunner {
                         Action::note(RECHECK_NOT_KEPT),
                     ]),
                 },
+                Ok(mut d) if d.command == CommandId::Process => {
+                    match rerun_process(&mut d, prev.settings.as_ref(), prev.pass) {
+                        None => open_draft(d, prev, ctx, true),
+                        Some(note) => {
+                            Action::Batch(vec![open_draft(d, prev, ctx, true), Action::warn(note)])
+                        }
+                    }
+                }
                 Ok(d) => open_draft(d, prev, ctx, true),
                 Err(e) => Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
             },
@@ -496,7 +563,7 @@ impl RunsScreen {
             s.push(h(right("Files", 9, t)));
         }
         s.push(h(right("Outcome", 12, t)));
-        s.push(h(right("Cost", 9, t)));
+        s.push(h(right("Cost", COST_W, t)));
         if wide {
             s.push(Piece::raw("  "));
             s.push(h(left("Model", MODEL_W, t)));
@@ -533,7 +600,7 @@ impl RunsScreen {
             Some(_) => more(cost_text(r, dash)),
             None => cost_text(r, dash),
         };
-        s.push(cl(right(&cost, 9, t)));
+        s.push(cl(right(&cost, COST_W, t)));
         if wide {
             let model = r.model.as_deref().unwrap_or(dash);
             s.push(Piece::raw("  "));
@@ -546,8 +613,10 @@ impl RunsScreen {
 }
 
 const MODEL_W: usize = 22;
+/// Fits "unreported" (ui::money::NONE_REPORTED_SHORT) and "$1234.56+".
+const COST_W: usize = 11;
 /// Started + Command + State + Files + Outcome + Cost + 2 gaps + Model + gap.
-const WIDE_FIXED: usize = 14 + 12 + 15 + 9 + 12 + 9 + 2 + MODEL_W + 2;
+const WIDE_FIXED: usize = 14 + 12 + 15 + 9 + 12 + COST_W + 2 + MODEL_W + 2;
 
 fn left(text: &str, cells: usize, t: &Theme) -> String {
     let v = fit(text, cells.saturating_sub(2), Fit::End, t);
@@ -587,6 +656,7 @@ fn count(n: Option<f64>, dash: &str) -> String {
 fn cost_text(r: &RunRow, dash: &str) -> String {
     match r.cost {
         None if r.kind == Some(RunKind::Scan) => dash.to_string(),
+        Some(0.0) => crate::ui::money::NONE_REPORTED_SHORT.to_string(),
         c => crate::ui::money::usd(c),
     }
 }
@@ -685,6 +755,7 @@ fn to_row(
         outcome,
         cost: r.cost_usd(),
         so_far: false,
+        pass: workspace::RunPass::Unknown,
         model: r.model.as_deref().map(c),
         raw_model: r.model.clone(),
         thinking: thinking_of(data_root, &r.record_path).map(|t| c(&t)),
@@ -713,16 +784,20 @@ fn load(
         .collect();
     // A run that ended before deepsec wrote its totals: what its file
     // records hold (one more pass over them, only when such a run exists).
+    // A stopped full process run is run again as the pass it was, which
+    // only its history entries tell.
     let want: std::collections::BTreeSet<String> = rows
         .iter()
-        .filter(|(_, r)| lacks_totals(r))
+        .filter(|(_, r)| lacks_totals(r) || stopped_full_process(r))
         .map(|(id, _)| id.clone())
         .collect();
     if !want.is_empty() {
         // Not readable: the rows stay as the run records say (unknown).
         let recorded = workspace::recorded_so_far(ws, project, &want).unwrap_or_default();
         for (id, row) in &mut rows {
-            if let Some(s) = recorded.get(id).filter(|s| !s.is_empty()) {
+            let Some(s) = recorded.get(id) else { continue };
+            row.pass = s.pass();
+            if lacks_totals(row) && !s.is_empty() {
                 row.files = Some(s.files_analyzed as f64);
                 row.outcome = Some(format!("{} new", s.findings));
                 row.cost = s.cost_usd;
@@ -741,6 +816,16 @@ fn lacks_totals(r: &RunRow) -> bool {
         && r.files.is_none()
         && r.outcome.is_none()
         && r.cost.is_none()
+}
+
+/// A full process run that Past runs offers to run again.
+fn stopped_full_process(r: &RunRow) -> bool {
+    r.kind == Some(RunKind::Process)
+        && r.scope == workspace::RunScope::Full
+        && matches!(
+            r.state,
+            State::EndedEarly | State::Killed | State::ElsewhereOld
+        )
 }
 
 /// The context part of a run with figures recorded so far.
@@ -1061,6 +1146,9 @@ impl Screen for RunsScreen {
         } else if !wide && let Some(n) = r.files {
             parts.push(format!("{} files", count(Some(n), "?")));
         }
+        if r.cost == Some(0.0) {
+            parts.push(format!("{}: {ZERO_MEANS}", crate::ui::money::NONE_REPORTED));
+        }
         if let (Some(a), Some(b)) = (r.started, r.ended) {
             parts.push(format!("took {}", duration_text(b - a)));
         }
@@ -1109,6 +1197,9 @@ impl Screen for RunsScreen {
                     "$".to_string(),
                     "The total deepsec recorded for the run. unknown: deepsec recorded none."
                         .to_string(),
+                ), (
+                    crate::ui::money::NONE_REPORTED_SHORT.to_string(),
+                    format!("deepsec recorded a cost of 0: {ZERO_MEANS}"),
                 ), (
                     "+".to_string(),
                     "The run ended before deepsec wrote its totals: files, new findings and cost are what its file records hold so far. A batch lost at the stop is not in them; deepsec records no cost for it."
@@ -1458,6 +1549,9 @@ mod tests {
     fn rerun_review_back_tells_where_it_leads() {
         let (fx, ctx) = fixture();
         standard(&fx);
+        // The killed run reviewed a file without a pass marker: a plain
+        // review, so no note about its pass covers the context line.
+        file_record(&fx, "src/a.ts", json!([history_entry(PROC_ID, None)]), None);
         let mut app = open(ctx);
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Char('r'));
@@ -1693,6 +1787,33 @@ mod tests {
         assert!(screen.contains("$0.0035"), "{screen}");
         assert!(screen.contains("$0.0017"), "{screen}");
         assert!(!screen.contains("$0.00 "), "{screen}");
+    }
+
+    // Opus final review F22: a recorded total of 0 (what deepsec writes for
+    // a model that reports no price) is not drawn as $0.00; the row says
+    // it was not reported and the context line says what that means.
+    #[test]
+    fn a_recorded_zero_cost_is_not_drawn_as_free() {
+        let (fx, ctx) = fixture();
+        let mut v = record(
+            PROC_ID,
+            "process",
+            "done",
+            "2026-11-25T16:29:31.957Z",
+            Some(1),
+        );
+        v["stats"] = json!({"filesProcessed": 3, "totalCostUsd": 0});
+        write(&fx, &v);
+        let mut app = open(ctx);
+        let screen = render(&mut app, 120, 36).join("\n");
+        assert!(!screen.contains("$0.00"), "{screen}");
+        let row = screen
+            .lines()
+            .find(|l| l.contains("process"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(row.contains("unreported"), "{row}");
+        let line = context(&mut app, 120, 36);
+        assert!(line.contains("no cost reported"), "{line}");
     }
 
     // The brief: a cost deepsec did not record is unknown, never $0.
@@ -1974,7 +2095,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("{screen}"))
                 .to_string()
         };
-        let stopped = row("d5e87464c4");
+        // The run id column shows the last 9 characters at this width.
+        let stopped = row("5e87464c4");
         assert!(stopped.contains("ended early"), "{stopped}");
         assert!(stopped.contains(" 1+ "), "{stopped}");
         assert!(stopped.contains("5 new+"), "{stopped}");
@@ -1985,9 +2107,128 @@ mod tests {
             line.contains("so far recorded: 1 file, 5 new findings, $0.0023"),
             "{line}"
         );
-        let killed = row("d4e5f60718");
+        let killed = row("4e5f60718");
         assert!(killed.contains("killed"), "{killed}");
         assert!(killed.contains("unknown"), "{killed}");
         assert!(!killed.contains('+'), "{killed}");
+    }
+
+    /// A file record of project web-store with these history entries and
+    /// optionally held by a run.
+    fn file_record(fx: &Fx, rel: &str, entries: Value, held_by: Option<&str>) {
+        let files = fx.runs.parent().unwrap().join("files");
+        let path = files.join(format!("{rel}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut v = json!({
+            "filePath": rel, "projectId": "web-store", "status": "analyzed",
+            "analysisHistory": entries, "findings": [],
+        });
+        if let Some(run) = held_by {
+            v["status"] = json!("processing");
+            v["lockedByRunId"] = json!(run);
+            v["lockedAt"] = json!("2026-11-25T18:03:18.966Z");
+        }
+        std::fs::write(path, v.to_string()).unwrap();
+    }
+
+    /// One history entry of a run, shaped as deepsec 2.3.16 writes it
+    /// (cli.mjs 72921-72940; real stop run of 2026-11-25).
+    fn history_entry(run: &str, marker: Option<u64>) -> Value {
+        let mut e = json!({
+            "runId": run, "agentType": "pi", "phase": "process", "costUsd": 0.002252125,
+            "usage": {"inputTokens": 6, "outputTokens": 2216},
+        });
+        if let Some(m) = marker {
+            e["reinvestigateMarker"] = json!(m);
+        }
+        e
+    }
+
+    // Opus final review F20 (repro R9): the real stop of a new-pass run
+    // (`process --reinvestigate 7 --limit 3`, run e86429d5e87464c4) kept
+    // one file with marker 7 and held two more. deepsec's run record does
+    // not say it was a pass (it holds no setting of the run), but the run's
+    // own history entries do. Past runs runs it again as pass 7, so the held
+    // files are reviewed in the pass and not paid for again by the next one.
+    // A run whose entries carry no marker is a plain review; a run with no
+    // entry cannot be told, and the Review says so.
+    #[test]
+    fn a_stopped_pass_runs_again_as_the_same_pass() {
+        const STOPPED: &str = "20261125180318-e86429d5e87464c4";
+        let stop = |fx: &Fx| {
+            let mut v = record(
+                STOPPED,
+                "process",
+                "error",
+                "2026-11-25T18:03:18.960Z",
+                Some(dead_pid()),
+            );
+            v["completedAt"] = json!("2026-11-25T18:03:33.322Z");
+            write(fx, &v);
+        };
+        // The pass: one entry with marker 7, two held files.
+        let (fx, ctx) = fixture();
+        stop(&fx);
+        file_record(
+            &fx,
+            "src/backup.ts",
+            json!([
+                history_entry("older", None),
+                history_entry(STOPPED, Some(7))
+            ]),
+            None,
+        );
+        file_record(
+            &fx,
+            "src/users.ts",
+            json!([history_entry("older", None)]),
+            Some(STOPPED),
+        );
+        file_record(&fx, "src/config.ts", json!([]), Some(STOPPED));
+        let mut app = open(ctx);
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+        let s = render(&mut app, 200, 50).join("\n");
+        assert!(s.contains("--reinvestigate 7"), "{s}");
+        assert!(!s.contains("--run-id"), "{s}");
+        // A plain review: its entries carry no marker.
+        let (fx, ctx) = fixture();
+        stop(&fx);
+        file_record(
+            &fx,
+            "src/backup.ts",
+            json!([history_entry(STOPPED, None)]),
+            None,
+        );
+        file_record(&fx, "src/users.ts", json!([]), Some(STOPPED));
+        let mut app = open(ctx);
+        key(&mut app, KeyCode::Char('r'));
+        let s = render(&mut app, 200, 50).join("\n");
+        assert!(s.contains("Finish an AI review that stopped"), "{s}");
+        assert!(!s.contains("--reinvestigate"), "{s}");
+        assert!(
+            app.note().is_none_or(|n| !n.text.contains("pass")),
+            "{:?}",
+            app.note()
+        );
+        // Nothing of the run finished: it cannot be told; the Review says so.
+        let (fx, ctx) = fixture();
+        stop(&fx);
+        file_record(&fx, "src/users.ts", json!([]), Some(STOPPED));
+        let mut app = open(ctx);
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+        let s = render(&mut app, 200, 50).join("\n");
+        let line = s
+            .lines()
+            .find(|l| l.contains("deepsec process"))
+            .unwrap_or_else(|| panic!("{s}"));
+        assert!(!line.contains("--reinvestigate"), "{line}");
+        let note = app.note().expect("a note on the re-run").text.clone();
+        assert!(note.contains("cannot tell whether"), "{note}");
+        assert!(
+            note.contains("Look at everything again with a new pass"),
+            "{note}"
+        );
     }
 }

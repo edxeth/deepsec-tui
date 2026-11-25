@@ -194,8 +194,10 @@ pub struct RecipeContext {
     pub project: Option<String>,
     /// Absolute path for the pull-request comment, only when the user asked
     /// for one. deepsec writes it only when the run found something and no
-    /// batch failed, creating parent folders (79353-79364). It does not delete an older
-    /// file at that path, so the app removes it before the run.
+    /// batch failed, creating parent folders (79353-79364); when it writes
+    /// none, an older file at that path stays. The app never removes one: a name it makes in
+    /// the cache folder is new for each run, and the launch refuses when a
+    /// file is already there; a path the user chose is left as it is.
     pub comment_file: Option<String>,
     /// The project's code folder (rootPath of project.json), for a project
     /// that is not declared in the workspace config. In direct mode deepsec

@@ -192,6 +192,7 @@ fn start_watchdog() {
                         if at.elapsed() >= Duration::from_secs(1) {
                             end_watched_children();
                             restore();
+                            report_leftovers();
                             std::process::exit(128 + sig);
                         }
                     }
@@ -346,12 +347,18 @@ pub fn watch_child(control: RunControl) -> ChildWatch {
     ChildWatch { id }
 }
 
+/// What the app's end could not stop, said on stderr once the terminal
+/// is restored ([report_leftovers]).
+static LEFTOVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Ends every watched monitored child with the stop's sequence (DESIGN.md
-/// §5 "Stopping a run"): SIGINT to its process group, so deepsec writes its
-/// `error` mark, up to STOP_GRACE for it to end, then SIGKILL and a last
-/// short wait. Not the app's own signal: deepsec answers SIGTERM as it
-/// answers SIGINT and then, with the Pi agent, goes on with every remaining
-/// batch, so a longer wait would only run (and pay for) more batches.
+/// §5 "Stopping a run", run::end_groups): SIGINT to its process group, so
+/// deepsec writes its `error` mark, up to STOP_GRACE for the whole group
+/// to end, then SIGKILL to what is left of it and a check that no member
+/// runs. Not the app's own signal: deepsec answers SIGTERM as it answers
+/// SIGINT and then, with the Pi agent, goes on with every remaining batch,
+/// so a longer wait would only run (and pay for) more batches. What could
+/// not be stopped is kept for [report_leftovers].
 pub fn end_watched_children() {
     let list: Vec<RunControl> = WATCHED
         .lock()
@@ -359,30 +366,29 @@ pub fn end_watched_children() {
         .iter()
         .map(|(_, c)| c.clone())
         .collect();
-    for c in &list {
-        if c.try_wait().is_none()
-            && let Ok(pgid) = libc::pid_t::try_from(c.pid())
-        {
-            // SAFETY: killpg only sends a signal; the group is the child's own
-            // (it was started with process_group(0)) and it has not been reaped.
-            unsafe {
-                libc::killpg(pgid, libc::SIGINT);
-            }
-        }
+    let (_, left) = crate::run::end_groups(&list, STOP_GRACE, false, &|| false);
+    LEFTOVERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extend(left.iter().filter_map(crate::run::Leftover::words));
+}
+
+/// Keeps a sentence about what a stop could not end, for [report_leftovers]
+/// (the run view's end when the app quits).
+pub fn keep_leftover(words: String) {
+    LEFTOVERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(words);
+}
+
+/// Writes on stderr what [end_watched_children] could not stop. Call it
+/// after the terminal was restored.
+pub fn report_leftovers() {
+    let words = std::mem::take(&mut *LEFTOVERS.lock().unwrap_or_else(|p| p.into_inner()));
+    for w in words {
+        eprintln!("deepsec-tui: {w}");
     }
-    let wait_all = |limit: Duration| {
-        let start = Instant::now();
-        while start.elapsed() < limit && list.iter().any(|c| c.try_wait().is_none()) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    wait_all(STOP_GRACE);
-    for c in &list {
-        if c.try_wait().is_none() {
-            let _ = c.kill();
-        }
-    }
-    wait_all(Duration::from_secs(1));
 }
 
 /// How long a hand-over child may take to end after the app passed it a
@@ -452,6 +458,7 @@ pub fn run(app: App) -> io::Result<Exit> {
     if result.is_err() {
         end_watched_children();
     }
+    report_leftovers();
     result
 }
 

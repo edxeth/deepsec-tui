@@ -301,6 +301,30 @@ fn unknown_cost_is_not_shown_as_zero() {
     assert!(!t.contains("$0.00"), "{t}");
 }
 
+// Opus final review F22: deepsec records a cost of 0 for a model that reports
+// no price (cli.mjs 70411-70415, 72900), so a recorded zero is not drawn as
+// $0.00, as if the run were known to be free; the file records' sum and the
+// run record's total say the same.
+#[test]
+fn a_recorded_zero_cost_says_no_cost_reported() {
+    let zero = r#","costUsd":0"#;
+    let script = process_script(&records(zero, zero), &format!("{}\nexit 0", done_record()));
+    let (fx, ctx) = fixture(&script);
+    let mut app = start(&fx, ctx, CommandId::Process);
+    app.wait_jobs();
+    let t = text(&mut app);
+    assert!(t.contains("Cost      no cost reported"), "{t}");
+    assert!(!t.contains("$0.00"), "{t}");
+    let record = done_record().replace(r#""totalCostUsd":0.75"#, r#""totalCostUsd":0"#);
+    let script = process_script("mkdir -p data/web-store/runs", &format!("{record}\nexit 0"));
+    let (fx, ctx) = fixture(&script);
+    let mut app = start(&fx, ctx, CommandId::Process);
+    app.wait_jobs();
+    let t = text(&mut app);
+    assert!(t.contains("Cost      no cost reported"), "{t}");
+    assert!(!t.contains("$0.00"), "{t}");
+}
+
 // §8.11 "Before the first batch": no bar, zero counts, cost not known yet.
 #[test]
 fn start_state_waits_for_the_first_batch() {
@@ -1676,6 +1700,43 @@ while :; do sleep 0.1; done
     assert!(s.contains("--model alpha/a1"), "{s}");
     assert!(s.contains("--thinking-level high"), "{s}");
     assert!(s.contains("Finish an AI review that stopped"), "{s}");
+}
+
+// Opus final review F20 (repro R9b): a stopped new-pass run (`process
+// --reinvestigate 7`) is run again as that pass. A plain `process` would
+// review the files the pass held without marker 7 (cli.mjs 72935), so they
+// stay in pass 7 (72737-72746) and the next pass run pays for them again.
+// The re-run keeps the pass number, the file limit and the path filter.
+#[test]
+fn a_stopped_pass_runs_again_as_the_same_pass() {
+    let (_fx, mut app) = ended_with(
+        FAILED_WITH_RUN_ID,
+        CommandId::Process,
+        &[("reinvestigate", "7"), ("limit", "3"), ("filter", "src/")],
+    );
+    let t = flat(&mut app);
+    assert!(t.contains("the same pass (7)"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.titles().last().unwrap(), "Review");
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("--reinvestigate 7"), "{s}");
+    assert!(s.contains("--limit 3"), "{s}");
+    assert!(s.contains("--filter src/"), "{s}");
+    assert!(!s.contains("--run-id"), "{s}");
+    // `--reinvestigate` without a number reads every file again: its re-run
+    // keeps that and says so, never "what is left".
+    let (_fx, mut app) = ended_with(
+        FAILED_WITH_RUN_ID,
+        CommandId::Process,
+        &[("reinvestigate", "")],
+    );
+    let t = flat(&mut app);
+    assert!(!t.contains("continues with what is left"), "{t}");
+    assert!(t.contains("reads every file again"), "{t}");
+    key(&mut app, KeyCode::Char('r'));
+    let s = screen(&mut app, 200, 50).join("\n");
+    assert!(s.contains("--reinvestigate"), "{s}");
+    assert!(!s.contains("--reinvestigate 7"), "{s}");
 }
 
 // F7: after an out-of-credits stop the words say what to do first (add

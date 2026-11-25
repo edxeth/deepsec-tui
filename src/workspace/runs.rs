@@ -189,12 +189,46 @@ pub struct RecordedSoFar {
     pub cost_usd: Option<f64>,
     /// Entries of the run without a cost (the real total is higher).
     pub entries_without_cost: u64,
+    /// The `reinvestigateMarker` values of the run's entries (deepsec
+    /// writes one on each entry of `process --reinvestigate N`, cli.mjs
+    /// 72935, and none otherwise).
+    pub markers: BTreeSet<u64>,
+    /// Entries of the run without a marker.
+    pub unmarked: u64,
+}
+
+/// Which pass a `process` run was, from its own history entries: deepsec's
+/// run record holds none of the run's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunPass {
+    /// Its entries carry no marker: a plain review (or `--reinvestigate`
+    /// without a number, which writes none either).
+    Plain,
+    /// Its entries carry marker N: `--reinvestigate N`.
+    Pass(u64),
+    /// No entry of the run (nothing of it finished), or entries that
+    /// disagree: the records cannot tell.
+    #[default]
+    Unknown,
 }
 
 impl RecordedSoFar {
     /// Nothing of the run is in the file records.
     pub fn is_empty(&self) -> bool {
         self.files_analyzed == 0 && self.findings == 0 && self.cost_usd.is_none()
+    }
+
+    /// The pass the run was, by its entries.
+    pub fn pass(&self) -> RunPass {
+        match (self.markers.len(), self.unmarked) {
+            (0, 0) => RunPass::Unknown,
+            (0, _) => RunPass::Plain,
+            (1, 0) => self
+                .markers
+                .first()
+                .map_or(RunPass::Unknown, |&m| RunPass::Pass(m)),
+            _ => RunPass::Unknown,
+        }
     }
 }
 
@@ -249,6 +283,14 @@ fn add_record(rec: &serde_json::Map<String, Value>, out: &mut BTreeMap<String, R
         let Some(sum) = out.get_mut(id) else { continue };
         if analyzed.insert(id) {
             sum.files_analyzed += 1;
+        }
+        if entry.get("phase").and_then(Value::as_str) != Some("revalidate") {
+            match entry.get("reinvestigateMarker").and_then(Value::as_u64) {
+                Some(m) => {
+                    sum.markers.insert(m);
+                }
+                None => sum.unmarked += 1,
+            }
         }
         match entry
             .get("costUsd")
