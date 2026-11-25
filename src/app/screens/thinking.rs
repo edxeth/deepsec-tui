@@ -108,6 +108,9 @@ impl Screen for ThinkingScreen {
             // Keep the settings made in the form; the level stays this screen's.
             self.draft.values = back.0.values;
             self.draft.pin = back.0.pin;
+            // A recipe link the user dropped in the form stays dropped.
+            self.draft.recipe = back.0.recipe;
+            self.draft.recipe_files = back.0.recipe_files;
         }
         Action::None
     }

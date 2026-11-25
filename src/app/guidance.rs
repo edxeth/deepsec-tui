@@ -605,6 +605,77 @@ fn read_git(req: &Request, ws: &Workspace, id: &str, root: &Path) -> (Fact<GitSu
     )
 }
 
+/// The failed-files set of the process-errors recipe: `files` holds every
+/// file record with status `error` (its own `filePath`, relative to the
+/// project root), sorted by path and without repeats; `to_check` the first
+/// [crate::deepsec::FAILED_LIMIT] of them. `more` is 0: the cut is the
+/// recipe's own careful limit, not a list git left unfinished. The recipes
+/// screen and the launch both use this, so they agree on the cut.
+pub fn failed_set(ws: &Workspace, project: &str) -> Result<SetList, String> {
+    let load = workspace::load_findings(ws, project).map_err(|e| e.to_string())?;
+    let names: BTreeSet<String> = load
+        .error_records
+        .into_iter()
+        .map(|r| r.file_path)
+        .collect();
+    let files: Vec<PathBuf> = names.into_iter().map(PathBuf::from).collect();
+    let to_check = files
+        .iter()
+        .take(crate::deepsec::FAILED_LIMIT)
+        .cloned()
+        .collect();
+    Ok(SetList {
+        files,
+        to_check,
+        more: 0,
+        deleted: 0,
+    })
+}
+
+/// The file set of a recipe, read again now (at launch): the failed files
+/// from the workspace, or a git set from a fresh git read. Git is read only
+/// for a code folder the user trusts whose repository kept its identity
+/// (the same rule as [gather]); otherwise this says why not. Blocking.
+pub fn set_now(req: &Request, set: crate::deepsec::FileSet) -> Result<SetList, String> {
+    use crate::deepsec::FileSet as F;
+    let ws = req
+        .workspace
+        .as_ref()
+        .ok_or("there is no deepsec workspace")?;
+    let id = req.project.as_deref().ok_or("no project is chosen")?;
+    if set == F::Failed {
+        return failed_set(ws, id);
+    }
+    let root = req
+        .root
+        .as_deref()
+        .ok_or("the project has no code folder")?;
+    match trust_of(req, root).0 {
+        GitHints::Loading => {}
+        GitHints::NoFolder => return Err("the code folder of the project is missing".into()),
+        GitHints::Off => {
+            return Err("git hints are off for this project; turn them on with t on Home".into());
+        }
+        GitHints::Changed => {
+            return Err(
+                "the repository in the code folder changed since you trusted it; turn git hints on again with t on Home".into(),
+            );
+        }
+        GitHints::Failed(e) => {
+            return Err(format!("the list of trusted folders cannot be used ({e})"));
+        }
+        GitHints::Read => {}
+    }
+    let (git, sets) = read_git(req, ws, id, root);
+    match sets.get(set) {
+        Some(s) => Ok(s.clone()),
+        None => Err(match git {
+            Fact::Unknown(e) => format!("git could not list these files ({e})"),
+            Fact::Known(_) => "git could not list these files".to_string(),
+        }),
+    }
+}
+
 enum Judged {
     NotReviewed,
     Unknown,

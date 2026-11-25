@@ -15,6 +15,9 @@ use crate::ui::clean::clean_line;
 use crate::ui::text::width;
 use crate::workspace::{self, RunPhase};
 
+pub mod list;
+pub use list::{ListFile, fit_names, sweep_lists, with_recipe_list};
+
 /// Everything needed to start one deepsec command.
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
@@ -27,6 +30,10 @@ pub struct LaunchPlan {
     pub run: RunPlan,
     /// deepsec plus the shell-quoted arguments, for display.
     pub command_line: String,
+    /// The list file of a file-set recipe (`--files-from`): removed when
+    /// the last copy of the plan drops, which the run view and the
+    /// hand-over do once the child has exited or did not start.
+    pub list: Option<std::sync::Arc<ListFile>>,
 }
 
 /// How the app should run a plan.
@@ -56,6 +63,20 @@ pub enum LaunchError {
     /// enrich: the git facts differ from those the user confirmed, or were
     /// not confirmed (review F3); cleaned text.
     GitChanged(String),
+    /// A file-set recipe: the set differs from the one the Review showed.
+    /// files is the set now (raw names, relative to the project root), for
+    /// the Review to show.
+    FilesChanged {
+        added: usize,
+        gone: usize,
+        files: Vec<Vec<u8>>,
+    },
+    /// A file-set recipe cannot pass its list (empty, incomplete, not
+    /// listable, not writable); cleaned text.
+    ListRefused(String),
+    /// The export recipe's folder holds files deepsec would delete, or
+    /// cannot be made; cleaned text.
+    FolderRefused(String),
 }
 
 impl fmt::Display for LaunchError {
@@ -79,7 +100,27 @@ impl fmt::Display for LaunchError {
                 problem,
                 command_line,
             } => write!(f, "{problem} Command: {command_line}"),
-            LaunchError::RunBlocked(why) | LaunchError::GitChanged(why) => f.write_str(why),
+            LaunchError::RunBlocked(why)
+            | LaunchError::GitChanged(why)
+            | LaunchError::ListRefused(why)
+            | LaunchError::FolderRefused(why) => f.write_str(why),
+            LaunchError::FilesChanged { added, gone, files } => {
+                let (fit, left_out) = fit_names(files.iter().map(Vec::as_slice));
+                let n = |k: usize, one: &str, many: &str| {
+                    format!("{k} {}", if k == 1 { one } else { many })
+                };
+                let mut s = format!(
+                    "The files changed since the review: {} added, {} gone. Nothing was started. The review now shows the new list: {} to read",
+                    n(*added, "file", "files"),
+                    n(*gone, "file", "files"),
+                    n(fit.len(), "file", "files"),
+                );
+                if left_out > 0 {
+                    s.push_str(&format!(", {left_out} left out"));
+                }
+                s.push('.');
+                f.write_str(&s)
+            }
         }
     }
 }
@@ -704,6 +745,129 @@ fn check_git(draft: &Draft, ctx: &Ctx) -> Result<(), LaunchError> {
         .map_err(|e| LaunchError::GitChanged(clean_line(&e, a).into_string()))
 }
 
+/// Whether a file name is one `export --format md-dir` writes for this
+/// project: `<project>-<slug>-<10 hex>.md`, project and slug with every
+/// character other than A-Z, a-z, 0-9 and '-' made '-' (findingFilename,
+/// deepsec 2.3.16 cli.mjs 74296-74302).
+pub fn export_file_name(name: &str, project: &str) -> bool {
+    let safe: String = project
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let Some(rest) = name
+        .strip_prefix(&format!("{safe}-"))
+        .and_then(|r| r.strip_suffix(".md"))
+    else {
+        return false;
+    };
+    let Some((slug, hash)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    !slug.is_empty()
+        && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && hash.len() == 10
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The export recipe's folder (DESIGN.md §8.6): created when missing;
+/// refused when it holds anything but severity folders of markdown files
+/// this export of this project wrote. `export --format md-dir` deletes
+/// every `.md` file in `<out>/<SEVERITY>/` that the export does not write
+/// (writeMdDir, cli.mjs 74316-74340, severities CRITICAL, HIGH, HIGH_BUG,
+/// MEDIUM, BUG, LOW at 74148-74155), including another project's files.
+/// A severity deepsec does not know gets its own folder (74343-74346), so
+/// any folder named in capitals and '_' is taken as a severity folder.
+fn check_export_folder(draft: &Draft, ctx: &Ctx, cwd: &Path) -> Result<(), LaunchError> {
+    use crate::deepsec::recipe_ids;
+    if ctx.script.is_some()
+        || draft.recipe.as_ref().map(|r| r.id.as_str()) != Some(recipe_ids::EXPORT_MARKDOWN)
+    {
+        return Ok(());
+    }
+    let a = ctx.theme.ascii;
+    let resolved = resolve_paths(draft, &ctx.start_dir, cwd);
+    let Some(out) = resolved.values.get("out").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let dir = cwd.join(out);
+    let shown = clean_line(&dir.display().to_string(), a);
+    let refuse = |why: String| {
+        Err(LaunchError::FolderRefused(
+            clean_line(&why, a).into_string(),
+        ))
+    };
+    let project = draft.values.get("project-id").cloned().unwrap_or_default();
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return std::fs::create_dir_all(&dir).or_else(|e| {
+                refuse(format!(
+                    "The folder {shown} could not be made ({e}). Nothing was started."
+                ))
+            });
+        }
+        Err(e) => {
+            return refuse(format!(
+                "The folder {shown} cannot be read ({e}). Nothing was started."
+            ));
+        }
+        Ok(m) if !m.is_dir() => {
+            return refuse(format!("{shown} is not a folder. Nothing was started."));
+        }
+        Ok(_) => {}
+    }
+    let foreign = |what: &str| {
+        refuse(format!(
+            "The folder {shown} holds {what}. The export deletes markdown files there that it does not write, so it runs only in a folder of its own. Choose an empty or new folder. Nothing was started."
+        ))
+    };
+    let entries =
+        |d: &Path| -> std::io::Result<Vec<std::fs::DirEntry>> { std::fs::read_dir(d)?.collect() };
+    let top = match entries(&dir) {
+        Ok(e) => e,
+        Err(e) => {
+            return refuse(format!(
+                "The folder {shown} cannot be read ({e}). Nothing was started."
+            ));
+        }
+    };
+    for e in top {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let sev = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+        if !sev || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            return foreign(&format!(
+                "{} that the export did not write",
+                clean_line(&name, a)
+            ));
+        }
+        let inner = match entries(&e.path()) {
+            Ok(i) => i,
+            Err(err) => {
+                return refuse(format!(
+                    "The folder {shown} cannot be read ({err}). Nothing was started."
+                ));
+            }
+        };
+        for f in inner {
+            let n = f.file_name().to_string_lossy().into_owned();
+            if !f.file_type().is_ok_and(|t| t.is_file()) || !export_file_name(&n, &project) {
+                return foreign(&format!(
+                    "{}/{} that the export of project {} did not write",
+                    clean_line(&name, a),
+                    clean_line(&n, a),
+                    clean_line(&project, a)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Build the plan. Fails when the form is invalid, the workspace is
 /// missing, deepsec is not in an absolute PATH entry (looked up again
 /// before every launch; the plan runs that absolute path), or the run id
@@ -711,6 +875,7 @@ fn check_git(draft: &Draft, ctx: &Ctx) -> Result<(), LaunchError> {
 /// another launch. The second value is the run's lock ([RunLock]) for a
 /// resume: the caller holds it until the child has exited.
 pub fn prepare(draft: &Draft, ctx: &Ctx) -> Result<(LaunchPlan, Option<RunLock>), LaunchError> {
+    let draft = &with_recipe_list(draft, ctx);
     let (argv, cwd) = resolve(draft, ctx)?;
     let line = command_line(&argv, ctx.theme.ascii);
     let program = match ctx.program_lookup() {
@@ -728,6 +893,11 @@ pub fn prepare(draft: &Draft, ctx: &Ctx) -> Result<(LaunchPlan, Option<RunLock>)
     let launched = with_current_project(draft, ctx);
     check_git(&launched, ctx)?;
     let lock = check_resume(&launched, ctx)?;
+    check_export_folder(&launched, ctx, &cwd)?;
+    // Last: it writes the list file, which the plan then owns (a later
+    // refusal drops it, and the file goes).
+    let list = list::prepare_list(&launched, ctx)?.map(std::sync::Arc::new);
+    list::clear_old_comment(&launched, ctx)?;
     let run = RunPlan::new(argv.clone(), cwd.clone(), RunMode::Handoff)
         .with_program(program.into_os_string())
         .with_agent_dir(&ctx.agent_dir);
@@ -738,6 +908,7 @@ pub fn prepare(draft: &Draft, ctx: &Ctx) -> Result<(LaunchPlan, Option<RunLock>)
             cwd,
             run,
             command_line: line,
+            list,
         },
         lock,
     ))

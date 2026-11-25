@@ -171,6 +171,10 @@ pub fn run(cli: Cli) -> i32 {
     ctx.presets_dir = None;
     ctx.cache_dir = None;
     ctx.script = script_cmd.map(|_| cli.format);
+    // Recipe file lists a crashed copy of the tool left behind.
+    if let Ok(cache) = ctx.cache_dir() {
+        crate::app::launch::sweep_lists(&cache);
+    }
 
     let app = match script_cmd {
         Some(command) => {

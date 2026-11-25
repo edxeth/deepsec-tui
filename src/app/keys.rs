@@ -78,6 +78,8 @@ pub enum KeyId {
     NextMatch,
     /// Guide: the list of sections (tab).
     Contents,
+    /// Review of a file-set recipe: the whole list of files it passes.
+    Files,
 }
 
 /// What the table says about one key.
@@ -234,7 +236,7 @@ impl KeyId {
                 "r",
                 "r",
                 "review and run",
-                "Go to the review screen, where the run starts. Nothing runs before you confirm there. On a past run, prepares a resume.",
+                "Go to the review screen, where the run starts. Nothing runs before you confirm there. On a past run, prepares a new run of it.",
             ),
             KeyId::Press => d("enter", "enter", "press", "Press the focused button."),
             KeyId::Buttons => d(
@@ -377,6 +379,12 @@ impl KeyId {
                 "contents",
                 "Show the list of sections, or go back to the text. In the list, enter jumps to the section under the cursor.",
             ),
+            KeyId::Files => d(
+                "v",
+                "v",
+                "files",
+                "Show every file this check passes to deepsec, and the names it leaves out because deepsec cannot read them from a list.",
+            ),
         }
     }
 
@@ -453,6 +461,7 @@ impl KeyId {
             KeyId::Search => ch('/'),
             KeyId::NextMatch => ch('n') || ch('N'),
             KeyId::Contents => matches!(ev.code, KeyCode::Tab | KeyCode::BackTab),
+            KeyId::Files => ch('v'),
         }
     }
 }
@@ -522,7 +531,7 @@ pub fn horizontal(ev: &KeyEvent) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [KeyId; 52] = [
+    const ALL: [KeyId; 53] = [
         KeyId::Search,
         KeyId::NextMatch,
         KeyId::Contents,
@@ -575,6 +584,7 @@ mod tests {
         KeyId::Rename,
         KeyId::Owners,
         KeyId::Force,
+        KeyId::Files,
     ];
 
     // The help overlay and the hint line are built from this table: every entry needs all four texts.

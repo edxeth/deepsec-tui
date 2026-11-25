@@ -409,15 +409,35 @@ fn through_coverage_stop_gives_files_wait() {
 struct FakeDeepsec(std::process::Child);
 
 impl FakeDeepsec {
+    /// Starts the child and returns once /proc shows it as that shell
+    /// (its command line holds the loop), so a check never sees it in
+    /// another state. std's spawn already returns after the exec (the
+    /// parent waits on posix_spawn's vfork or on a close-on-exec pipe), so
+    /// this wait is a guard, not the cure of a known race.
     fn start() -> FakeDeepsec {
-        FakeDeepsec(
-            Command::new("sh")
-                // A loop keeps sh itself (with "deepsec" in its command
-                // line) alive; a lone command would be exec'd in its place.
-                .args(["-c", "while :; do sleep 1; done", "deepsec"])
-                .spawn()
-                .unwrap(),
-        )
+        let child = Command::new("sh")
+            // A loop keeps sh itself (with "deepsec" in its command
+            // line) alive; a lone command would be exec'd in its place.
+            .args(["-c", "while :; do sleep 1; done", "deepsec"])
+            .spawn()
+            .unwrap();
+        let me = FakeDeepsec(child);
+        let cmdline = format!("/proc/{}/cmdline", me.0.id());
+        if std::path::Path::new("/proc/self").exists() {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let cmd = std::fs::read(&cmdline).unwrap_or_default();
+                if cmd.windows(7).any(|w| w == b"while :") {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < end,
+                    "the fake deepsec never showed its command line: {cmd:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        me
     }
 }
 

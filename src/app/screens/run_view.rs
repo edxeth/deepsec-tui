@@ -186,6 +186,27 @@ impl RunViewScreen {
         self.command.spec().field("run-id").is_some() && self.facts.run_id().is_some()
     }
 
+    /// The end state of a run that was to write a pull-request comment
+    /// (`--comment-out`): where it is, or that none was written. deepsec
+    /// writes it only when the run found something and no batch failed
+    /// (cli.mjs 79336-79364); the file counts only when it changed after
+    /// the start (the launch removed an old one in the cache folder).
+    fn comment_words(&self) -> Option<String> {
+        let path = self
+            .draft
+            .values
+            .get("comment-out")
+            .filter(|v| !v.is_empty())?;
+        let written = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t >= self.started_wall - Duration::from_secs(1));
+        Some(if written {
+            format!("Pull-request comment: {path}")
+        } else {
+            "No pull-request comment was written: deepsec writes one only when the run found something and no batch failed.".to_string()
+        })
+    }
+
     fn phase(&self) -> Phase {
         match self.exit {
             Some(exit) => Phase::Ended(model::classify(self.command, exit, self.stop, &self.facts)),
@@ -705,6 +726,11 @@ impl Screen for RunViewScreen {
                         "Run {}",
                         clean_line(id, theme.ascii)
                     ))]);
+                }
+                if let Some(words) = self.comment_words() {
+                    parts.push(vec![Span::raw(
+                        clean_line(&words, theme.ascii).into_string(),
+                    )]);
                 }
                 context_parts(parts, theme, ctx.size.0)
             }

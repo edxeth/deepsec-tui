@@ -10,6 +10,8 @@ pub mod guidance;
 pub mod input;
 pub mod keys;
 pub mod launch;
+#[cfg(test)]
+mod recipe_tests;
 pub mod screen;
 pub mod screens;
 
@@ -515,14 +517,28 @@ impl App {
         let (plan, lock) = match launch::prepare(&draft, &self.ctx) {
             Ok(p) => p,
             Err(e) => {
+                let text = e.to_string();
+                // The set changed since the Review: it shows the new list.
+                if let launch::LaunchError::FilesChanged { files, .. } = e {
+                    let id = self.top_id();
+                    let a = self.with_top(|s, ctx| {
+                        s.on_return(Box::new(screens::review::NewFiles(files)), ctx)
+                    });
+                    self.apply(id, a);
+                }
                 self.note = Some(Note {
                     kind: NoteKind::Err,
-                    text: e.to_string(),
+                    text,
                 });
                 return Outcome::Continue;
             }
         };
-        self.record_last_used(&draft);
+        // A recipe is never saved as the last-used settings (plan
+        // revision 6): its list file, code folder and comment path would
+        // point at files that are gone.
+        if draft.recipe.is_none() {
+            self.record_last_used(&draft);
+        }
         match screens::run_view::launch(plan, &self.ctx) {
             launch::Launch::Handoff(plan) => {
                 self.handoff_hold = lock;

@@ -9,6 +9,8 @@
 //! screen. When the pinned top alone does not fit, it scrolls together with
 //! the details and Run stays disabled until its last row was on screen once.
 
+mod files;
+
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -64,6 +66,13 @@ pub enum Remote {
         button: String,
     },
 }
+
+/// Handed to the Review when the launch found that the file set of its
+/// recipe changed: the set now, raw names (LaunchError::FilesChanged).
+pub struct NewFiles(pub Vec<Vec<u8>>);
+
+/// What the context line says on the Review of a file-set recipe.
+pub const LIST_WRITTEN: &str = "The list of files is written when you start.";
 
 struct RemoteRead(Remote, Option<GitFacts>);
 struct LastCost(Option<f64>);
@@ -421,6 +430,9 @@ fn unchecked_argv(draft: &Draft) -> Vec<OsString> {
 
 impl ReviewScreen {
     pub fn new(draft: Draft, ctx: &Ctx) -> Self {
+        // A file-set recipe names the list file it will write; the command
+        // line shows that path (the launch writes it there).
+        let draft = launch::with_recipe_list(&draft, ctx);
         let spec = draft.command.spec();
         let invalid = !draft.errors().is_empty();
         let focus = if ctx.script.is_some() {
@@ -477,6 +489,12 @@ impl ReviewScreen {
         self.scroll
     }
 
+    /// A recipe that passes a file list: the names the user is shown.
+    fn recipe_files(&self) -> Option<&Vec<Vec<u8>>> {
+        launch::list::file_set(&self.draft)?;
+        self.draft.recipe_files.as_ref()
+    }
+
     fn is_enrich(&self, ctx: &Ctx) -> bool {
         ctx.script.is_none() && self.draft.command.spec().warning.is_some()
     }
@@ -529,14 +547,18 @@ impl ReviewScreen {
     }
 
     fn back(&self, ctx: &Ctx) -> Action {
+        let mut draft = self.draft.clone();
+        // The list file is the Review's own: the settings never hold it
+        // (a new name is chosen when the Review opens again).
+        if launch::list::file_set(&draft).is_some() {
+            draft.values.remove("files-from");
+        }
         if self.from_form {
-            Action::PopWith(Box::new(FlowBack(self.draft.clone())))
+            Action::PopWith(Box::new(FlowBack(draft)))
         } else {
             // From Past runs: open the form on the same draft (the cursor
             // goes to the first error, if any).
-            Action::Replace(Box::new(
-                FormScreen::new(self.draft.clone(), ctx).at_first_error(),
-            ))
+            Action::Replace(Box::new(FormScreen::new(draft, ctx).at_first_error()))
         }
     }
 
@@ -968,6 +990,24 @@ impl ReviewScreen {
             };
             path_row("Project", &text, &mut lines);
         }
+        if let Some(r) = &self.draft.recipe {
+            let name = deepsec::recipe(&r.id).map_or(r.id.as_str(), |x| x.name);
+            row("Recipe", &clean_line(name, a), &mut lines);
+        }
+        if let Some(names) = self.recipe_files() {
+            let (fit, left_out) = launch::fit_names(names.iter().map(Vec::as_slice));
+            row("Files", &format!("{} to read", fit.len()), &mut lines);
+            if left_out > 0 {
+                row(
+                    "Left out",
+                    &format!(
+                        "{left_out} {} deepsec cannot read",
+                        if left_out == 1 { "name" } else { "names" }
+                    ),
+                    &mut lines,
+                );
+            }
+        }
         if self.draft.uses_model() {
             let m = self
                 .draft
@@ -1066,14 +1106,27 @@ impl Screen for ReviewScreen {
         if self.focus == Focus::Confirm {
             return vec![KeyId::Next, KeyId::Cancel, KeyId::F1Help];
         }
-        vec![
+        let mut keys = vec![
             KeyId::Buttons,
             KeyId::Press,
             KeyId::Back,
             KeyId::Copy,
             KeyId::ScrollD,
             KeyId::Quit,
-        ]
+        ];
+        if self.recipe_files().is_some() {
+            keys.insert(4, KeyId::Files);
+        }
+        keys
+    }
+
+    fn on_return(&mut self, value: Box<dyn std::any::Any>, _ctx: &Ctx) -> Action {
+        if let Ok(n) = value.downcast::<NewFiles>()
+            && self.recipe_files().is_some()
+        {
+            self.draft.recipe_files = Some(n.0);
+        }
+        Action::None
     }
 
     fn typing(&self) -> bool {
@@ -1149,6 +1202,10 @@ impl Screen for ReviewScreen {
                 Action::None
             }
             KeyId::Press => self.press(ctx),
+            KeyId::Files => match self.recipe_files() {
+                Some(names) => Action::Push(Box::new(files::FilesView::new(names.clone()))),
+                None => Action::None,
+            },
             KeyId::ScrollD => {
                 let max = self.last_rows.saturating_sub(self.last_height);
                 self.scroll = match nav(ev) {
@@ -1387,6 +1444,9 @@ impl Screen for ReviewScreen {
 
     fn context(&self, ctx: &Ctx) -> Line<'static> {
         let mut line = self.focus_context(ctx);
+        if self.focus != Focus::Confirm && self.recipe_files().is_some() {
+            line.spans.push(Span::raw(format!(" {LIST_WRITTEN}")));
+        }
         // Where the copy is offered (the buttons) and a $'...'
         // form is on screen, say which shells read it (review F18).
         if self.focus != Focus::Confirm

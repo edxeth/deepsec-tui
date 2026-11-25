@@ -2,7 +2,6 @@
 //! interface thread: the files whose AI review failed, the wave number of a
 //! new pass and the file source of a stopped change check.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -10,7 +9,6 @@ use serde_json::Value;
 use crate::advice::{self, Interrupted, Life};
 use crate::app::guidance::SetList;
 use crate::app::launch::{RunLife, run_life};
-use crate::deepsec::FAILED_LIMIT;
 use crate::workspace::{self, Workspace};
 
 /// What [read] found for one project.
@@ -38,27 +36,7 @@ pub fn read(ws: &Workspace, project: &str) -> DiskFacts {
     }
 }
 
-/// The failed-files set, by the rule the launch uses to list it again:
-/// `files` is the `filePath` of every file record with status `error`,
-/// sorted and without repeats; `to_check` is the first
-/// [FAILED_LIMIT] of them. Keep it equal to the launch's own
-/// `guidance::failed_set`; at the join this should call that one.
-pub fn failed_set(ws: &Workspace, project: &str) -> Result<SetList, String> {
-    let load = workspace::load_findings(ws, project).map_err(|e| e.to_string())?;
-    let files: BTreeSet<PathBuf> = load
-        .error_records
-        .iter()
-        .map(|r| PathBuf::from(&r.file_path))
-        .collect();
-    let files: Vec<PathBuf> = files.into_iter().collect();
-    let to_check = files.iter().take(FAILED_LIMIT).cloned().collect();
-    Ok(SetList {
-        files,
-        to_check,
-        more: 0,
-        deleted: 0,
-    })
-}
+pub use crate::app::guidance::failed_set;
 
 /// The wave of a new pass: the highest `reinvestigateMarker` in the
 /// `analysisHistory` of the project's file records, plus 1 (1 when there is

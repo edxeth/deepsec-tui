@@ -1,10 +1,21 @@
 //! Past runs (DESIGN.md §8.9): the run records of the current project,
-//! newest first, and the resume of an unfinished process or revalidate run.
+//! newest first, and one true action per kind of run ([Offer]).
 //!
 //! Records are read off the UI thread. A run recorded as running is called
 //! running only while its pid is alive and belongs to a deepsec process on
-//! this host; otherwise it is unfinished and can be resumed. A resume never
-//! starts anything: it opens the Review (or the model step) with run-id set.
+//! this host; otherwise it is unfinished. Nothing here starts a run: r
+//! opens the Review (or the model step, or the settings) of a new run.
+//!
+//! Why a new run and not a resume by run id (deepsec 2.3.16 cli.mjs): a
+//! process resumed with `--run-id` skips the files its own run still holds
+//! (`r.lockedByRunId !== runId`, 72756), while a new run takes them back
+//! once their run has ended (isReclaimableLock 72703-72717); and `process
+//! --run-id` without a file option selects every pending and error file
+//! (72748-72757), so a resumed change check loses its file list. A resumed
+//! revalidate selects its findings exactly as a new one does (73123-73133;
+//! the id only names the record, 73099-73110). No case was found where the
+//! resume is the better action, so Past runs offers none; a run id typed in
+//! the settings still resumes, under the run lock (launch::check_resume).
 
 use std::path::Path;
 
@@ -15,11 +26,15 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 use super::models::smart_match;
+use crate::advice::{Rerun, rerun_of};
 use crate::app::ctx::Ctx;
+use crate::app::draft::RecipeRef;
 use crate::app::draft::{Draft, ModelChoice};
+use crate::app::guidance;
 use crate::app::keys::{KeyId, apply_nav, nav};
 use crate::app::launch::{RunLife, run_life};
 use crate::app::screen::{Action, Msg, Screen};
+use crate::deepsec::recipe_ids;
 use crate::deepsec::{CommandId, ThinkingLevel};
 use crate::ui::clean::clean_line;
 use crate::ui::text::{Fit, fit, width};
@@ -49,12 +64,13 @@ enum State {
 struct RunRow {
     /// The record file it was read from.
     path: std::path::PathBuf,
-    /// The id exactly as in the record (for --run-id).
-    raw_id: String,
     id: String,
     kind: Option<RunKind>,
     kind_text: String,
-    resumable: bool,
+    /// What the run covered (a direct run's source label).
+    scope: workspace::RunScope,
+    /// A triage run (recorded as revalidate, agentType triage).
+    triage: bool,
     state: State,
     pid: Option<u64>,
     hostname: Option<String>,
@@ -82,6 +98,10 @@ pub struct RunsScreen {
     /// help lists them.
     unreadable: Vec<(String, String)>,
     loading: bool,
+    /// A change check asked for while git is read again: the recipe id,
+    /// and the generation of the guidance request.
+    pending: Option<(&'static str, u64)>,
+    generation: u64,
     error: Option<String>,
     cursor: usize,
     filter: String,
@@ -100,6 +120,8 @@ impl RunsScreen {
             rows: Vec::new(),
             unreadable: Vec::new(),
             loading: false,
+            pending: None,
+            generation: 0,
             error: None,
             cursor: 0,
             filter: String::new(),
@@ -151,59 +173,175 @@ impl RunsScreen {
     }
 
     /// r or enter on the selected run.
-    fn resume(&self, ctx: &Ctx) -> Action {
-        let Some(row) = self.selected() else {
+    fn act(&mut self, ctx: &Ctx) -> Action {
+        let Some(row) = self.selected().cloned() else {
             return Action::None;
         };
-        if !row.resumable {
-            return match (&row.state, &row.kind) {
-                (State::Done, _) => {
-                    Action::note("This run is finished; there is nothing to resume.")
-                }
-                (State::Failed, Some(RunKind::Scan)) => super::start_command(CommandId::Scan, ctx),
-                _ => Action::note(format!(
-                    "deepsec can resume only unfinished process and revalidate runs; this is a {} run.",
+        let offer = offer(&row);
+        match &offer {
+            Offer::Nothing => {
+                return Action::note("This run finished; there is nothing to run again.");
+            }
+            Offer::Other => {
+                return Action::note(format!(
+                    "deepsec-tui cannot run this {} run again.",
                     row.kind_text
-                )),
-            };
+                ));
+            }
+            Offer::Scan => return super::start_command(CommandId::Scan, ctx),
+            _ => {}
         }
         // The process may have started or ended since the list was read.
         if row.state != State::Failed {
             match run_life(row.pid, row.hostname.as_deref()) {
                 RunLife::Alive => {
                     return Action::warn(
-                        "This run is still going in another terminal. Resume works once it stops.",
+                        "This run is still going in another terminal. Run it again once it stops.",
                     );
                 }
                 RunLife::Elsewhere(host) => {
                     return Action::warn(format!(
-                        "This run is recorded as running on {}; deepsec-tui cannot check that machine. Resume it there.",
+                        "This run is recorded as running on {}; deepsec-tui cannot check that machine. Look at it there.",
                         clean_line(&host, ctx.theme.ascii)
                     ));
                 }
                 RunLife::Dead => {}
             }
         }
-        let command = match row.kind {
-            Some(RunKind::Process) => CommandId::Process,
-            Some(RunKind::Revalidate) => CommandId::Revalidate,
-            _ => return Action::None,
-        };
-        if !is_plain_word(&row.raw_id) {
-            return Action::err(format!(
-                "The run id {} has characters deepsec cannot take; resume it by hand.",
-                row.id
-            ));
-        }
         let Some(project) = self.project.clone() else {
             return Action::None;
         };
-        let Some(cfg) = ctx.config() else {
-            return Action::Push(Box::new(super::error::ErrorScreen::pi(ctx, true)));
+        match offer {
+            Offer::Rerun(id) => match rerun_draft(id, &project) {
+                Ok(d) => open_draft(d, &row, ctx, true),
+                Err(e) => Action::err(clean_line(&e, ctx.theme.ascii).into_string()),
+            },
+            Offer::Check(Rerun::Recipe(id)) => {
+                // The list is made again now: read the facts (and git, for
+                // a trusted code folder) first; on_message opens the check.
+                self.generation += 1;
+                self.pending = Some((id, self.generation));
+                Action::Batch(vec![
+                    Action::note(format!(
+                        "{LIST_NOT_KEPT} Reading the changed files{}",
+                        ctx.theme.g.ellipsis
+                    )),
+                    guidance::job(guidance::Request::new(ctx, self.generation)),
+                ])
+            }
+            Offer::Check(Rerun::Diff(r)) => {
+                let mut d = Draft::new(CommandId::Process);
+                d.values.insert("diff".into(), r.clone());
+                d.values.insert("project-id".into(), project);
+                Action::Batch(vec![
+                    open_draft(d, &row, ctx, true),
+                    Action::note(format!(
+                        "A new check: deepsec lists the files changed against {} again itself.",
+                        clean_line(&r, ctx.theme.ascii)
+                    )),
+                ])
+            }
+            Offer::Check(Rerun::Lost) => {
+                let mut d = Draft::new(CommandId::Process);
+                d.values.insert("project-id".into(), project);
+                Action::Batch(vec![
+                    open_draft(d, &row, ctx, false),
+                    Action::warn(
+                        "deepsec kept no list of the files of this run; choose the files again in the settings.",
+                    ),
+                ])
+            }
+            _ => Action::None,
+        }
+    }
+}
+
+/// What the note says when a change check is run again.
+const LIST_NOT_KEPT: &str =
+    "deepsec did not keep the list of files of that check, so it is made again now.";
+
+/// The true action for a run (DESIGN.md §8.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Offer {
+    /// It finished: nothing.
+    Nothing,
+    /// Its process is alive here, or it is recorded on another host.
+    Live,
+    /// A full process, revalidate or triage run that stopped: a new run
+    /// through this re-run recipe (its careful values), never a resume.
+    Rerun(&'static str),
+    /// A change check (direct mode) that stopped: the matching check, with
+    /// its list made again now.
+    Check(Rerun),
+    /// A scan that failed: the scan again.
+    Scan,
+    /// Nothing deepsec-tui can repeat (an unknown kind or phase).
+    Other,
+}
+
+fn offers_run(o: &Offer) -> bool {
+    matches!(o, Offer::Rerun(_) | Offer::Check(_) | Offer::Scan)
+}
+
+fn offer(r: &RunRow) -> Offer {
+    match &r.state {
+        State::Running | State::Elsewhere(_) => return Offer::Live,
+        State::Done => return Offer::Nothing,
+        State::Failed | State::Unfinished => {}
+        State::Unknown(_) => return Offer::Other,
+    }
+    match (&r.kind, &r.scope) {
+        (Some(RunKind::Scan), _) if r.state == State::Failed => Offer::Scan,
+        (Some(RunKind::Process), workspace::RunScope::Full) => {
+            Offer::Rerun(recipe_ids::RERUN_PROCESS)
+        }
+        (Some(RunKind::Process), workspace::RunScope::Direct { source }) => {
+            Offer::Check(rerun_of(source.as_deref()))
+        }
+        (Some(RunKind::Revalidate), _) if r.triage => Offer::Rerun(recipe_ids::RERUN_TRIAGE),
+        (Some(RunKind::Revalidate), _) => Offer::Rerun(recipe_ids::RERUN_REVALIDATE),
+        _ => Offer::Other,
+    }
+}
+
+/// The draft of a re-run recipe: its careful values, the project, and the
+/// recipe (so it is not saved as last-used settings). No run id.
+fn rerun_draft(id: &'static str, project: &str) -> Result<Draft, String> {
+    use crate::deepsec::{RecipeContext, recipe, settings_for};
+    let r = recipe(id).ok_or_else(|| format!("recipe {id} is not in the table"))?;
+    let ctx = RecipeContext {
+        project: Some(project.to_string()),
+        ..Default::default()
+    };
+    let s = settings_for(r, &ctx).map_err(|e| e.to_string())?;
+    let mut d = Draft::new(r.command);
+    d.values = s.settings.values;
+    d.values.extend(s.context_values);
+    if r.command.spec().field("project-id").is_some() {
+        d.values.insert("project-id".into(), project.to_string());
+    }
+    d.recipe = Some(RecipeRef {
+        id: id.to_string(),
+        file_set: None,
+    });
+    Ok(d)
+}
+
+/// Open a draft for a run again: with the run's model and level when the
+/// Pi config has the model (the Review when review, else the settings),
+/// else the model step.
+fn open_draft(mut draft: Draft, row: &RunRow, ctx: &Ctx, review: bool) -> Action {
+    if !draft.uses_model() {
+        return if review {
+            Action::Push(Box::new(super::review::ReviewScreen::new(draft, ctx)))
+        } else {
+            Action::Push(Box::new(super::form::FormScreen::new(draft, ctx)))
         };
-        let mut draft = Draft::new(command);
-        draft.values.insert("run-id".into(), row.raw_id.clone());
-        draft.values.insert("project-id".into(), project);
+    }
+    let Some(cfg) = ctx.config() else {
+        return Action::Push(Box::new(super::error::ErrorScreen::pi(ctx, true)));
+    };
+    {
         draft.thinking = row.thinking.as_deref().and_then(ThinkingLevel::parse);
         let model = row.raw_model.as_deref().and_then(|m| {
             let (prov, id) = m.split_once('/')?;
@@ -218,9 +356,13 @@ impl RunsScreen {
         match model {
             Some(m) => {
                 draft.model = Some(m);
-                // The resumed run pins its provider like a new one.
+                // The run pins its provider like any new one.
                 draft.sync_provider_pin(crate::app::launch::config_sets_ai_route(ctx));
-                Action::Push(Box::new(super::review::ReviewScreen::new(draft, ctx)))
+                if review {
+                    Action::Push(Box::new(super::review::ReviewScreen::new(draft, ctx)))
+                } else {
+                    Action::Push(Box::new(super::form::FormScreen::new(draft, ctx)))
+                }
             }
             None => {
                 let why = match &row.model {
@@ -234,7 +376,9 @@ impl RunsScreen {
             }
         }
     }
+}
 
+impl RunsScreen {
     fn header_spans(&self, t: &Theme, wide: bool, run_w: usize) -> Vec<Piece> {
         let h = |s: String| Piece::new(clean_line(&s, t.ascii), t.dim());
         let mut s = vec![
@@ -356,11 +500,6 @@ fn duration_text(secs: i64) -> String {
     }
 }
 
-/// A run id deepsec takes as one argument: printable ASCII, no spaces.
-fn is_plain_word(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic())
-}
-
 // ------------------------------------------------------------------ time
 
 /// The start time from a run id (YYYYMMDDHHMMSS in UTC, then '-').
@@ -393,7 +532,6 @@ fn thinking_of(data_root: &Path, path: &Path) -> Option<String> {
 
 fn to_row(r: RunRecord, data_root: &Path, ascii: bool) -> RunRow {
     let c = |s: &str| clean_line(s, ascii).into_string();
-    let resumable = r.resumable();
     let state = match &r.phase {
         Some(RunPhase::Done) => State::Done,
         Some(RunPhase::Error) => State::Failed,
@@ -432,7 +570,8 @@ fn to_row(r: RunRecord, data_root: &Path, ascii: bool) -> RunRow {
         id: c(&r.run_id),
         kind_text: r.kind.as_ref().map_or("unknown".into(), |k| c(k.as_str())),
         kind: r.kind.clone(),
-        resumable,
+        scope: r.scope(),
+        triage: r.is_triage(),
         state,
         pid: r.pid,
         hostname: r.hostname.clone(),
@@ -445,7 +584,6 @@ fn to_row(r: RunRecord, data_root: &Path, ascii: bool) -> RunRow {
         raw_model: r.model.clone(),
         thinking: thinking_of(data_root, &r.record_path).map(|t| c(&t)),
         path: r.record_path.clone(),
-        raw_id: r.run_id,
     }
 }
 
@@ -473,30 +611,37 @@ impl Screen for RunsScreen {
             // DESIGN.md §5: the filter's type-mode hints.
             return vec![KeyId::Keep, KeyId::Clear, KeyId::F1Help];
         }
-        let act = match self.selected() {
-            Some(r) if !r.resumable && r.state == State::Failed => KeyId::Run,
-            _ => KeyId::Resume,
-        };
-        // DESIGN.md §5 hint priority: help, move, resume / runs again,
-        // back, filter, quit. enter does what r does (quiet_keys).
-        vec![KeyId::Move, act, KeyId::Back, KeyId::Filter, KeyId::Quit]
+        // DESIGN.md §5 hint priority: help, move, run again, back, filter,
+        // quit. enter does what r does (quiet_keys); r is hinted only where
+        // it runs something again, and elsewhere says why not.
+        if self.selected().is_some_and(|r| offers_run(&offer(r))) {
+            vec![
+                KeyId::Move,
+                KeyId::Run,
+                KeyId::Back,
+                KeyId::Filter,
+                KeyId::Quit,
+            ]
+        } else {
+            vec![KeyId::Move, KeyId::Back, KeyId::Filter, KeyId::Quit]
+        }
     }
 
     fn quiet_keys(&self) -> Vec<KeyId> {
         if self.typing {
             Vec::new()
-        } else {
+        } else if self.selected().is_some_and(|r| offers_run(&offer(r))) {
             vec![KeyId::Open]
+        } else {
+            // r still answers: why nothing runs again.
+            vec![KeyId::Open, KeyId::Run]
         }
     }
 
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
         match key {
-            KeyId::Resume => Some(
-                "Prepare a resume of the selected run on the review screen. Nothing runs before you confirm there. enter does the same.",
-            ),
             KeyId::Run => Some(
-                "Run the selected command again: its review screen opens first. enter does the same.",
+                "Run the selected run again as a new run: its review screen (or the settings) opens first, with careful values; a stopped change check lists its files again now. Nothing runs before you confirm. enter does the same.",
             ),
             _ => None,
         }
@@ -520,6 +665,21 @@ impl Screen for RunsScreen {
     }
 
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
+        let msg = match msg.downcast::<guidance::Update>() {
+            Ok(u) => {
+                // The final reading of a change check asked for with r: git
+                // read, or not read at all (hints off, no folder).
+                let Some((id, generation)) = self.pending else {
+                    return Action::None;
+                };
+                if u.generation != generation || u.guidance.git == guidance::GitHints::Loading {
+                    return Action::None;
+                }
+                self.pending = None;
+                return super::recipes::open_recipe(id, &u.guidance, ctx);
+            }
+            Err(m) => m,
+        };
         let Ok(m) = msg.downcast::<Loaded>() else {
             return Action::None;
         };
@@ -568,7 +728,7 @@ impl Screen for RunsScreen {
                 self.move_cursor(ev);
                 Action::None
             }
-            KeyId::Resume | KeyId::Run | KeyId::Open => self.resume(ctx),
+            KeyId::Run | KeyId::Open => self.act(ctx),
             KeyId::Filter => {
                 self.typing = true;
                 Action::None
@@ -732,8 +892,7 @@ impl Screen for RunsScreen {
         let action = match &r.state {
             State::Running => Some("still running in another terminal".to_string()),
             State::Elsewhere(h) => Some(format!("running on {h}")),
-            _ if r.resumable => Some("r resumes".to_string()),
-            State::Failed if r.kind == Some(RunKind::Scan) => Some("r runs it again".to_string()),
+            _ if offers_run(&offer(r)) => Some("r runs it again".to_string()),
             _ => None,
         };
         parts.extend(action);
@@ -760,11 +919,13 @@ impl Screen for RunsScreen {
                     (g.ok.to_string(), "done: the run finished.".to_string()),
                     (
                         g.unfinished.to_string(),
-                        "unfinished: the run stopped before the end; r prepares a resume.".to_string(),
+                        "unfinished: the run stopped before the end; r runs it again as a new run."
+                            .to_string(),
                     ),
                     (
                         g.err.to_string(),
-                        "failed: deepsec recorded an error; process and revalidate runs can be resumed.".to_string(),
+                        "failed: deepsec recorded an error; r runs it again as a new run."
+                            .to_string(),
                     ),
                     (
                         g.running.to_string(),
@@ -976,33 +1137,127 @@ mod tests {
         }
     }
 
-    // A finished run has nothing to resume: r stays on the list and says so.
+    // A finished run offers nothing: r is not hinted, stays on the list and
+    // says so.
     #[test]
-    fn done_run_offers_no_resume() {
+    fn done_run_offers_nothing() {
         let (fx, ctx) = fixture();
         standard(&fx);
         let mut app = open(ctx);
+        let rows = render(&mut app, 120, 36);
+        assert!(!rows[35].contains("r review"), "{}", rows[35]);
         key(&mut app, KeyCode::Char('r'));
         assert_eq!(app.titles(), vec!["Past runs"]);
-        assert!(app.note().unwrap().text.contains("nothing to resume"));
-        assert!(!context(&mut app, 120, 36).contains("r resumes"));
+        assert!(app.note().unwrap().text.contains("nothing to run again"));
+        assert!(!context(&mut app, 120, 36).contains("runs it again"));
     }
 
-    // Resume opens the paid-run Review with run-id, the run's model and level and the same project; nothing runs.
+    // An interrupted full process run is run again as a new run through the
+    // re-run recipe (limit 50), with the run's model, level and project, and
+    // no run id: a resume would skip the files the old run still holds
+    // (cli.mjs 72756). Nothing runs.
     #[test]
-    fn unfinished_process_run_resumes_on_review_with_run_id_and_project() {
+    fn unfinished_process_run_opens_a_new_careful_run() {
         let (fx, ctx) = fixture();
         standard(&fx);
         let mut app = open(ctx);
         key(&mut app, KeyCode::Down);
-        assert!(context(&mut app, 120, 36).contains("r resumes"));
+        assert!(context(&mut app, 120, 36).contains("r runs it again"));
         key(&mut app, KeyCode::Char('r'));
         assert_eq!(app.titles(), vec!["Past runs", "Review"]);
         let screen = render(&mut app, 200, 50).join("\n");
-        assert!(screen.contains(&format!("--run-id {PROC_ID}")), "{screen}");
+        assert!(!screen.contains("--run-id"), "{screen}");
+        assert!(screen.contains("--limit 50"), "{screen}");
         assert!(screen.contains("--project-id web-store"), "{screen}");
         assert!(screen.contains("--model alpha/a1"), "{screen}");
         assert!(screen.contains("--thinking-level high"), "{screen}");
+        assert!(
+            screen.contains("Finish an AI review that stopped"),
+            "{screen}"
+        );
+    }
+
+    /// A record of a stopped run of kind, with processorConfig extras.
+    fn stopped(fx: &Fx, id: &str, kind: &str, extra: Value) {
+        let mut v = record(id, kind, "error", "2026-11-24T13:15:02.000Z", Some(1));
+        for (k, x) in extra.as_object().unwrap() {
+            v["processorConfig"][k] = x.clone();
+        }
+        write(fx, &v);
+    }
+
+    /// The screen r opens on the only run, and its text.
+    fn opened(fx: &Fx, ctx: Ctx, id: &str, kind: &str, extra: Value) -> (App, String) {
+        stopped(fx, id, kind, extra);
+        let mut app = open(ctx);
+        key(&mut app, KeyCode::Char('r'));
+        let s = render(&mut app, 200, 50).join("\n");
+        (app, s)
+    }
+
+    // A stopped revalidate run is re-checked as a new run with min-severity
+    // HIGH, never resumed; a triage run (recorded as revalidate, agentType
+    // triage) opens triage, never revalidate.
+    #[test]
+    fn revalidate_and_triage_runs_open_new_runs_of_their_own_command() {
+        let (fx, ctx) = fixture();
+        let (app, s) = opened(&fx, ctx, PROC_ID, "revalidate", json!({}));
+        assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+        assert!(s.contains("deepsec revalidate"), "{s}");
+        assert!(s.contains("--min-severity HIGH"), "{s}");
+        assert!(!s.contains("--run-id"), "{s}");
+        let (fx, ctx) = fixture();
+        let (app, s) = opened(
+            &fx,
+            ctx,
+            PROC_ID,
+            "revalidate",
+            json!({"agentType": "triage"}),
+        );
+        assert_eq!(app.titles().last().unwrap(), "Review", "{s}");
+        assert!(s.contains("deepsec triage"), "{s}");
+        assert!(!s.contains("deepsec revalidate"), "{s}");
+        assert!(!s.contains("--run-id"), "{s}");
+        assert!(s.contains("Finish a triage that stopped"), "{s}");
+    }
+
+    // A stopped change check (direct mode) offers the matching check with
+    // its list made again now, and says the old list was not kept; a run
+    // against a git ref runs again against that ref; a list nobody kept
+    // opens the settings to choose the files. Never a run id.
+    #[test]
+    fn a_stopped_change_check_offers_the_matching_check() {
+        let direct = |src: &str| json!({"invocationMode": "direct", "source": src});
+        let (fx, ctx) = fixture();
+        stopped(&fx, PROC_ID, "process", direct("git-diff:working"));
+        let mut app = open(ctx);
+        let rows = app_rows(&mut app);
+        assert_eq!(
+            offer(&rows[0]),
+            Offer::Check(Rerun::Recipe(recipe_ids::CHECK_UNCOMMITTED))
+        );
+        key(&mut app, KeyCode::Char('r'));
+        let note = app.note().unwrap().text.clone();
+        assert!(note.contains("did not keep the list"), "{note}");
+        app.wait_jobs();
+        assert_ne!(app.titles().last().unwrap(), "Review");
+
+        let (fx, ctx) = fixture();
+        let (app, s) = opened(&fx, ctx, PROC_ID, "process", direct("git-diff:main"));
+        assert_eq!(app.titles(), vec!["Past runs", "Review"]);
+        assert!(s.contains("--diff main"), "{s}");
+        assert!(!s.contains("--run-id"), "{s}");
+
+        let (fx, ctx) = fixture();
+        let (app, _) = opened(&fx, ctx, PROC_ID, "process", direct("files:cli"));
+        assert_eq!(app.titles(), vec!["Past runs", "Settings"]);
+        assert!(app.note().unwrap().text.contains("kept no list"));
+    }
+
+    /// The rows of the project, as the screen loads them.
+    fn app_rows(app: &mut App) -> Vec<RunRow> {
+        let ws = app.ctx.workspace.clone().unwrap();
+        load(&ws, "web-store", false).unwrap().0
     }
 
     // DESIGN.md §8.11: on a resume the Review's [ Back to settings ] opens the
@@ -1177,7 +1432,7 @@ mod tests {
         key(&mut app, KeyCode::Down);
         let hints = render(&mut app, 120, 36)[35].clone();
         assert!(
-            hints.contains("? help   ↑↓ move   r resume   esc back   / filter   q quit"),
+            hints.contains("? help   ↑↓ move   r review and run   esc back   / filter   q quit"),
             "{hints}"
         );
         // enter does what r does; it is not hinted after q quit (screen review #11).

@@ -87,6 +87,7 @@ fn plan(fx: &Fx, cmd: CommandId) -> LaunchPlan {
         // The view must switch this to Monitored itself.
         run: RunPlan::new(argv, &fx.ws, RunMode::Handoff).with_program(&fx.program),
         command_line: format!("deepsec {} --project-id web-store", cmd.name()),
+        list: None,
     }
 }
 

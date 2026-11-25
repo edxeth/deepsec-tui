@@ -92,6 +92,18 @@ fn availability_probe_only_asks_for_help() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Another test thread may fork while this script is still open for
+    // writing here; the kernel then refuses to run it ("text file busy")
+    // until that child has exec'ed. Wait for that, then probe once.
+    for _ in 0..200 {
+        match Command::new(&fake).arg("--help").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => break,
+        }
+    }
+    std::fs::remove_file(&log).ok();
     assert!(probe(fake.as_os_str()));
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "--help\n");
 }
