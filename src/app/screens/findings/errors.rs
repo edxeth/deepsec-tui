@@ -178,12 +178,8 @@ impl Screen for ErrorsScreen {
         let wide = ctx.wide();
         let n = self.data.errors.len();
         let right = format!("{n} {}", if n == 1 { "file" } else { "files" });
-        let block = pane(
-            t,
-            "Files that ended in error",
-            Some(clean_line(&right, t.ascii)),
-            true,
-        );
+        // The header names the screen ('Files in error').
+        let block = pane(t, "", Some(clean_line(&right, t.ascii)), true);
         let inner = block.inner(area);
         // Rows use the border columns: cursor at b+1 (DESIGN.md §6).
         let rows_area = Rect::new(
@@ -367,9 +363,7 @@ impl Screen for ErrorDetail {
             Row::Error(_) => "File",
             Row::Bad(_) => "Entry",
         };
-        Line::raw(format!(
-            "{noun} {} of {}. esc goes back to the list.",
-            self.pos, self.count
-        ))
+        // esc back is on the hint line.
+        Line::raw(format!("{noun} {} of {}.", self.pos, self.count))
     }
 }

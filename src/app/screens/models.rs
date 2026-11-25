@@ -387,18 +387,8 @@ impl ModelsScreen {
             }
         };
         field("Name", r.display.clone());
-        field(
-            "Provider",
-            format!(
-                "{} {}",
-                clean_line(&r.provider, a),
-                match r.origin {
-                    Origin::Added => "(yours, models.json)",
-                    Origin::Changed => "(Pi built-in, changed in models.json)",
-                    Origin::BuiltIn => "(Pi built-in)",
-                }
-            ),
-        );
+        // Where the provider comes from is on its heading in the list.
+        field("Provider", clean_line(&r.provider, a).into_string());
         let levels = if r.levels.is_empty() {
             "not supported; the level has no effect".to_string()
         } else {
@@ -406,12 +396,11 @@ impl ModelsScreen {
         };
         field("Thinking", levels);
         lines.push(Line::default());
-        let note = format!(
-            "Runs {} with this model through Pi. {}",
-            self.draft.command.name(),
-            self.cost_note(r, ctx)
+        lines.extend(
+            wrap(&self.cost_note(r, ctx), cells, 0)
+                .into_iter()
+                .map(Line::raw),
         );
-        lines.extend(wrap(&note, cells, 0).into_iter().map(Line::raw));
         lines
     }
 }
@@ -419,6 +408,10 @@ impl ModelsScreen {
 impl Screen for ModelsScreen {
     fn title(&self) -> String {
         "Model".into()
+    }
+
+    fn heading(&self) -> String {
+        format!("Model for {}", self.draft.command.name())
     }
 
     fn crumbs(&self) -> Vec<String> {
@@ -563,7 +556,7 @@ impl Screen for ModelsScreen {
                 area.width - list_area.width,
                 area.height,
             );
-            let b = pane(t, "Selected model", None, false);
+            let b = pane(t, "", None, false);
             let inner = b.inner(r);
             f.render_widget(b, r);
             let lines = self.detail(ctx, ctx.prose(inner.width as usize));
@@ -582,7 +575,8 @@ impl Screen for ModelsScreen {
             return filter_context(t, &self.filter, vis, self.rows.len(), "models");
         }
         if ctx.wide() {
-            Line::raw("Pick the model that does the work. / filters the list.")
+            // The detail box holds the full id; the hint line names / filter.
+            Line::default()
         } else {
             // Narrow: the full id of the selected model (it wraps).
             Line::raw(clean_line(&self.selected_slug().unwrap_or_default(), t.ascii).into_string())

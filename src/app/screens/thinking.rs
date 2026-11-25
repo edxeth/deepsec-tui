@@ -73,6 +73,10 @@ impl Screen for ThinkingScreen {
         "Thinking".into()
     }
 
+    fn heading(&self) -> String {
+        format!("Thinking for {}", self.draft.command.name())
+    }
+
     fn keys(&self) -> Vec<KeyId> {
         vec![KeyId::Move, KeyId::Choose, KeyId::Back, KeyId::Quit]
     }
@@ -110,20 +114,16 @@ impl Screen for ThinkingScreen {
 
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
         let t = &ctx.theme;
-        let block = pane(t, "Thinking level", None, true);
+        let block = pane(t, "", None, true);
         let inner = block.inner(area);
         let rows = row_area(inner);
         let w = ctx.prose(inner.width as usize);
         let cells = rows.width as usize;
         let slug = clean_line(&self.draft.model_slug().unwrap_or_default(), t.ascii);
-        let mut lines: Vec<Line<'static>> = wrap(
-            &format!("Model {slug}. Deeper thinking finds subtler problems but takes longer and costs more."),
-            w,
-            0,
-        )
-        .into_iter()
-        .map(|l| Line::raw(format!(" {l}")))
-        .collect();
+        let mut lines: Vec<Line<'static>> = wrap(&format!("Model {slug}"), w, 0)
+            .into_iter()
+            .map(|l| Line::raw(format!(" {l}")))
+            .collect();
         lines.push(Line::default());
         let mut cur_line = 0;
         // Rows from b+4: label 28 (BOLD), then the explanation, which wraps
@@ -156,13 +156,11 @@ impl Screen for ThinkingScreen {
                 .iter()
                 .filter_map(|c| c.level.map(|l| l.as_str()))
                 .collect();
+            // The rows above already list what is offered.
             let head = if offered.is_empty() {
-                "This model supports no level that deepsec accepts; only the deepsec default is offered.".to_string()
+                "This model supports no level that deepsec accepts.".to_string()
             } else {
-                format!(
-                    "This model supports {}; the other levels are not offered.",
-                    offered.join(", ")
-                )
+                "Not offered for this model:".to_string()
             };
             for l in wrap(&head, w, 0) {
                 lines.push(Line::raw(format!(" {l}")));
@@ -185,6 +183,6 @@ impl Screen for ThinkingScreen {
     }
 
     fn context(&self, _ctx: &Ctx) -> Line<'static> {
-        Line::raw("The level is sent as the thinking level of the AI agent.")
+        Line::raw("Deeper thinking finds subtler problems but takes longer and costs more.")
     }
 }

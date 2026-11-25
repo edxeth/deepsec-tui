@@ -32,15 +32,14 @@ use crate::ui::clean::clean_line;
 use crate::ui::text::{Fit, fit, pad, width, wrap};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{
-    button, dialog, draw_lines, list_row_cols, pane, pane_marks, row_area, scroll_offset,
+    Piece, button, context_clean, dialog, draw_lines, list_row_cols, pane, pane_marks, row_area,
+    scroll_offset,
 };
 
 /// Label column (labels are at most 30 cells, plus one gap).
 const LABEL_W: usize = 31;
 /// Value column, counted in the row area (b+1): cursor, marker, blank, label.
 const VALUE_X: usize = 3 + LABEL_W;
-/// Rows of the pinned help area: a rule and three rows.
-const HELP_ROWS: usize = 4;
 
 /// A drawn line and the form row it belongs to (None for errors and gaps).
 type RowLine = (Option<usize>, Line<'static>);
@@ -513,12 +512,13 @@ impl FormScreen {
     fn step_text(f: &FieldSpec, v: &Option<String>, t: &Theme) -> String {
         match (f.kind, v) {
             (Kind::Toggle, Some(_)) => format!("{} on", t.g.toggle_on),
-            (Kind::Toggle, None) => format!("{} off (default)", t.g.toggle_off),
+            (Kind::Toggle, None) => format!("{} off", t.g.toggle_off),
             (_, Some(v)) => shown(&f.choice_text(v), t),
+            // DESIGN.md §6 Default versus changed: the default value alone,
+            // in the same words as the choices; no marker says it is one.
             (_, None) => match f.default_choice() {
-                // DESIGN.md §9: the default reads in the same words as the choices.
-                Some(d) => format!("{} (default)", f.choice_text(d)),
-                None => format!("{} (default)", f.default),
+                Some(d) => f.choice_text(d).to_string(),
+                None => f.default.to_string(),
             },
         }
     }
@@ -538,14 +538,7 @@ impl FormScreen {
         let options = std::iter::once(&g.default)
             .chain(g.options)
             .enumerate()
-            .map(|(k, o)| {
-                let text = if k == 0 {
-                    format!("{} (default)", o.label)
-                } else {
-                    o.label.to_string()
-                };
-                (Some(k.to_string()), text)
-            })
+            .map(|(k, o)| (Some(k.to_string()), o.label.to_string()))
             .collect();
         self.options = Some(OptionList {
             target: Target::Group(g),
@@ -635,8 +628,8 @@ impl FormScreen {
         }
     }
 
-    /// The value text of a row and whether it is changed. Defaults read
-    /// '<default> (default)' in text; a project-id left empty shows the
+    /// The value text of a row and whether it is changed. A default reads
+    /// as the value alone, in text; a project-id left empty shows the
     /// project the launch will add.
     fn value_text(&self, f: &FieldSpec, selected: bool, ctx: &Ctx) -> (String, bool) {
         let t = &ctx.theme;
@@ -656,12 +649,11 @@ impl FormScreen {
                 let filled = launch::with_current_project(&self.draft, ctx);
                 match filled.values.get("project-id") {
                     Some(p) => format!("{} (current project)", shown(p, t)),
-                    None => format!("{} (default)", f.default),
+                    None => f.default.to_string(),
                 }
             }
-            // A required field has no default to mark: 'none (required)'.
-            (_, None) if f.required => f.default.to_string(),
-            (_, None) => format!("{} (default)", f.default),
+            // A required field says so in its default text: 'none (required)'.
+            (_, None) => f.default.to_string(),
         };
         let text = match f.kind {
             Kind::Choice(_) | Kind::Toggle if selected => {
@@ -698,17 +690,13 @@ impl FormScreen {
                     let mut spans = vec![Span::raw(pad(g.label, LABEL_W, t))];
                     if !self.wide {
                         // Below 120 columns: one choice row with the short
-                        // label; '(default)' only when it fits.
+                        // label.
                         let o = if chosen == 0 {
                             &g.default
                         } else {
                             &g.options[chosen - 1]
                         };
                         let mut text = o.short.to_string();
-                        let lr = if sel { 4 } else { 0 };
-                        if chosen == 0 && width(&text) + 10 + lr <= value_w {
-                            text.push_str(" (default)");
-                        }
                         if sel {
                             text = format!("{} {text} {}", t.g.choice_l, t.g.choice_r);
                         }
@@ -742,10 +730,7 @@ impl FormScreen {
                         &g.options[k - 1]
                     };
                     let radio = if on { t.g.radio_on } else { t.g.radio_off };
-                    let mut text = format!("  {radio} {}", o.label);
-                    if k == 0 {
-                        text.push_str(" (default)");
-                    }
+                    let text = format!("  {radio} {}", o.label);
                     let style = if on && k > 0 { t.strong() } else { t.text() };
                     let room = cells.saturating_sub(4);
                     let spans = vec![Span::styled(fit(&text, room, Fit::End, t), style)];
@@ -866,152 +851,54 @@ impl FormScreen {
         (out, cursor_pos)
     }
 
-    /// The pinned help area (DESIGN.md §8.4): a rule, then 3 rows: the
-    /// error summary, the help text, 'Value <full value>' when the value is
-    /// cut, 'Flag <flag>    Default <default>'. The help text gives way
-    /// first.
-    fn help_area(&self, ctx: &Ctx, cells: usize, row_cells: usize) -> Vec<Line<'static>> {
-        let t = &ctx.theme;
-        let errors = self.errors();
-        let mut first: Vec<Line<'static>> = Vec::new();
-        if !errors.is_empty() {
-            let labels = self.error_labels(&errors);
-            let n = labels.len();
-            let text = format!(
-                "{n} field{} need{} fixing: {}",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "s" } else { "" },
-                labels.join(", ")
-            );
-            for (i, l) in wrap(&text, cells.saturating_sub(2), 0)
-                .into_iter()
-                .enumerate()
-            {
-                let lead = if i == 0 {
-                    Span::styled(t.g.err, t.err())
-                } else {
-                    Span::raw(" ")
-                };
-                first.push(Line::from(vec![
-                    lead,
-                    Span::raw(" "),
-                    Span::styled(l, t.strong()),
-                ]));
+    /// The help of the selected row, for the context line and help
+    /// (DESIGN.md §8.4): the field or group help, or what the row does.
+    fn row_help(&self) -> &'static str {
+        match self.selected() {
+            Row::Group(g) | Row::Radio(g, _) => g.help,
+            Row::Field(f) | Row::Sub(f) => f.help,
+            Row::Advanced => "Settings most runs leave alone.",
+            Row::Button => {
+                "Shows the full command and what it costs. Nothing runs before you confirm there."
             }
         }
-        let mut help: Vec<String> = Vec::new();
-        let mut last: Vec<Line<'static>> = Vec::new();
-        let say = |help: &mut Vec<String>, text: &str| {
-            help.extend(wrap(text, cells, 0));
-        };
-        match (&self.editor, &self.options, self.selected()) {
-            (Some(e), _, _) if matches!(e.field.kind, Kind::Repeatable(_)) => say(
-                &mut help,
-                "Type one line, enter adds it. enter on an empty line saves all lines; esc cancels.",
-            ),
-            (Some(_), _, _) => say(
-                &mut help,
-                "enter saves the typed value, esc cancels it. An empty value means the deepsec default.",
-            ),
-            (None, Some(_), _) => say(
-                &mut help,
-                "enter picks the option under the cursor; esc closes the list without a change.",
-            ),
-            (None, None, Row::Group(g)) => {
-                say(&mut help, g.help);
+    }
+
+    /// The help section of the selected setting (DESIGN.md §8.4): the
+    /// whole help text, the flag, the default and, when it is cut in its
+    /// row, the full value.
+    fn setting_help(&self, ctx: &Ctx) -> Option<crate::ui::help::Section> {
+        let mut rows: Vec<(String, String)> = Vec::new();
+        let label = match self.selected() {
+            Row::Group(g) | Row::Radio(g, _) => {
+                rows.push((String::new(), g.help.to_string()));
                 let flags: Vec<String> = g
                     .options
                     .iter()
                     .filter_map(|o| option_flag(o, self.field(o.field)))
                     .collect();
-                last.extend(
-                    wrap(
-                        &format!("Flags {}    Default {}", flags.join(", "), g.default.label),
-                        cells,
-                        0,
-                    )
-                    .into_iter()
-                    .map(Line::raw),
-                );
+                rows.push(("Flags".into(), flags.join(", ")));
+                rows.push(("Default".into(), g.default.label.to_string()));
+                g.label
             }
-            (None, None, Row::Radio(g, k)) => {
-                say(&mut help, g.help);
-                let flag = if k == 0 {
-                    "No flag".to_string()
-                } else {
-                    let o = &g.options[k - 1];
-                    format!(
-                        "Flag {}",
-                        option_flag(o, self.field(o.field)).unwrap_or_default()
-                    )
-                };
-                last.extend(wrap(&flag, cells, 0).into_iter().map(Line::raw));
-            }
-            (None, None, Row::Field(f) | Row::Sub(f)) => {
-                help.extend(wrap(f.help, cells, 0));
-                let flag = match f.arg {
-                    Arg::Flag => format!("Flag --{}", f.id),
-                    Arg::Positional => format!("Argument {}", f.id.trim_start_matches("arg:")),
-                };
-                let fd: Vec<Line<'static>> =
-                    wrap(&format!("{flag}    Default {}", f.default), cells, 0)
-                        .into_iter()
-                        .map(Line::raw)
-                        .collect();
-                if let Some(full) = self.value_cut(f, ctx, row_cells) {
-                    // 'Value <full value>', wrapped under itself; when it
-                    // needs more rows than are left, its last row ends with
-                    // the ellipsis (the whole value is in the command line).
-                    let room = (HELP_ROWS - 1)
-                        .saturating_sub(first.len() + fd.len())
-                        .max(1);
-                    let mut rows = wrap(&full, cells.saturating_sub(6).max(4), 0);
-                    if rows.len() > room {
-                        let rest = rows[room - 1..].concat();
-                        rows.truncate(room - 1);
-                        rows.push(fit(
-                            &format!("{rest} "),
-                            cells.saturating_sub(6).max(4),
-                            Fit::End,
-                            t,
-                        ));
-                    }
-                    for (i, l) in rows.into_iter().enumerate() {
-                        let lead = if i == 0 { "Value " } else { "      " };
-                        last.push(Line::raw(format!("{lead}{l}")));
-                    }
+            Row::Field(f) | Row::Sub(f) => {
+                rows.push((String::new(), f.help.to_string()));
+                match f.arg {
+                    Arg::Flag => rows.push(("Flag".into(), format!("--{}", f.id))),
+                    Arg::Positional => rows.push((
+                        "Argument".into(),
+                        f.id.trim_start_matches("arg:").to_string(),
+                    )),
                 }
-                last.extend(fd);
+                rows.push(("Default".into(), f.default.to_string()));
+                if self.draft.values.contains_key(f.id) {
+                    rows.push(("Value".into(), self.value_text(f, false, ctx).0));
+                }
+                f.label
             }
-            (None, None, Row::Advanced) => say(
-                &mut help,
-                "Settings most runs leave alone. enter or a opens and closes them.",
-            ),
-            (None, None, Row::Button) => say(
-                &mut help,
-                "Shows the full command and what it costs. Nothing runs before you confirm there.",
-            ),
-        }
-        let room = HELP_ROWS - 1;
-        let mut rows: Vec<Line<'static>> = first;
-        let after = rows.len() + last.len();
-        let help_room = room.saturating_sub(after);
-        // Help that does not fit ends with the ellipsis on
-        // its last shown row, never cut bare (screen review 2).
-        if help.len() > help_room && help_room > 0 {
-            let rest = help[help_room - 1..].join(" ");
-            help.truncate(help_room - 1);
-            help.push(fit(&format!("{rest} "), cells, Fit::End, t));
-        }
-        rows.extend(help.into_iter().take(help_room).map(Line::raw));
-        rows.extend(last);
-        rows.truncate(room);
-        while rows.len() < room {
-            rows.push(Line::default());
-        }
-        let mut out = vec![Line::styled(t.g.rule.repeat(cells), t.dim())];
-        out.extend(rows);
-        out
+            Row::Advanced | Row::Button => return None,
+        };
+        Some((label.to_string(), rows))
     }
 
     fn command_box(&self, ctx: &Ctx, cells: usize) -> Vec<Line<'static>> {
@@ -1039,49 +926,18 @@ impl FormScreen {
                     .map(Line::raw),
             ),
         }
-        lines.push(Line::default());
-        let changed: Vec<&FieldSpec> = self
-            .draft
-            .command
-            .spec()
-            .fields
-            .iter()
-            .filter(|f| self.draft.values.contains_key(f.id))
-            .collect();
-        if changed.is_empty() {
-            for l in wrap("All settings use the deepsec default.", cells, 0) {
-                lines.push(Line::raw(l));
-            }
-        } else {
-            let n = changed.len();
-            lines.push(Line::raw(format!(
-                "{n} changed setting{}:",
-                if n == 1 { "" } else { "s" }
-            )));
-            for f in changed {
-                let label = if self.draft.is_pinned(f.id) {
-                    format!("{} ({PINNED})", f.label)
-                } else {
-                    f.label.to_string()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(t.g.changed, t.changed()),
-                    Span::raw(" "),
-                    Span::raw(fit(&label, cells.saturating_sub(2), Fit::End, t)),
-                ]));
-            }
-        }
+        // The changed settings are marked on their rows and in this
+        // command line; the box does not list them again.
         lines
     }
 
-    /// Row 1: 'Project <id>   Model <id>   Thinking <level>' in one row;
-    /// the model id is cut in the middle when the row is too narrow.
+    /// Row 1: 'Model <id>   Thinking <level>' in one row; the model id is
+    /// cut in the middle when the row is too narrow. The project is in the
+    /// header and on its own row, so the recap leaves it out; a command
+    /// without a model has no recap.
     fn recap(&self, ctx: &Ctx, cells: usize) -> Line<'static> {
         let t = &ctx.theme;
         let mut parts: Vec<(String, String)> = Vec::new();
-        if let Some(p) = launch::project_of(&self.draft, ctx) {
-            parts.push(("Project".into(), fit(&shown(&p, t), 24, Fit::Mid, t)));
-        }
         let mut model_at = None;
         if self.draft.uses_model() {
             model_at = Some(parts.len());
@@ -1196,6 +1052,10 @@ impl FormScreen {
 impl Screen for FormScreen {
     fn title(&self) -> String {
         "Settings".into()
+    }
+
+    fn heading(&self) -> String {
+        format!("Settings for {}", self.draft.command.name())
     }
 
     fn crumbs(&self) -> Vec<String> {
@@ -1486,14 +1346,18 @@ impl Screen for FormScreen {
         } else {
             area
         };
-        let title = format!("Settings for {}", self.draft.command.name());
-        let block = pane(t, clean_line(&title, t.ascii), None, true);
+        // The header names the screen ('Settings for <cmd>'), so the box
+        // has no title of its own.
+        let block = pane(t, "", None, true);
         let inner = block.inner(form_area);
         let rows_full = row_area(inner);
         let w = inner.width as usize;
         let cells = rows_full.width as usize;
         let (lines, cursor_pos) = self.lines(ctx, cells);
-        let list_h = (inner.height as usize).saturating_sub(2 + HELP_ROWS);
+        // The recap row and a blank row, for commands with a model.
+        let recap = self.recap(ctx, w);
+        let head = if recap.width() > 0 { 2 } else { 0 };
+        let list_h = (inner.height as usize).saturating_sub(head);
         self.page = list_h.max(1);
         let cur_line = lines
             .iter()
@@ -1510,32 +1374,20 @@ impl Screen for FormScreen {
             off = cur_line + err_after + 1 - list_h;
         }
         let below = lines.len().saturating_sub(off + list_h);
-        f.render_widget(pane_marks(block, t, true, 0, below), form_area);
-        let up = if off > 0 {
-            format!("{} {off} more", t.g.up)
-        } else {
-            String::new()
-        };
-        let recap = self.recap(ctx, w);
-        draw_lines(
-            f,
-            Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height)),
-            vec![recap],
+        f.render_widget(pane_marks(block, t, true, off, below), form_area);
+        if head > 0 {
+            draw_lines(
+                f,
+                Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height)),
+                vec![recap],
+            );
+        }
+        let list_rect = Rect::new(
+            rows_full.x,
+            inner.y + head as u16,
+            rows_full.width,
+            list_h as u16,
         );
-        draw_lines(
-            f,
-            Rect::new(
-                inner.x,
-                inner.y + 1,
-                inner.width,
-                1.min(inner.height.saturating_sub(1)),
-            ),
-            vec![Line::from(vec![
-                Span::raw(" ".repeat(w.saturating_sub(width(&up)))),
-                Span::styled(up, t.strong()),
-            ])],
-        );
-        let list_rect = Rect::new(rows_full.x, inner.y + 2, rows_full.width, list_h as u16);
         let mut sel_y = None;
         let shown_lines: Vec<Line> = lines
             .into_iter()
@@ -1559,13 +1411,6 @@ impl Screen for FormScreen {
                 list_rect.y + (line - off) as u16,
             ));
         }
-        let help_rect = Rect::new(
-            inner.x,
-            inner.bottom().saturating_sub(HELP_ROWS as u16),
-            inner.width,
-            (HELP_ROWS as u16).min(inner.height),
-        );
-        draw_lines(f, help_rect, self.help_area(ctx, w, cells));
         if wide {
             let r = Rect::new(
                 form_area.right(),
@@ -1582,28 +1427,46 @@ impl Screen for FormScreen {
         self.draw_options(f, list_rect, sel_y, ctx);
     }
 
+    /// DESIGN.md §8.4: the help of the selected row (up to 3 rows; the
+    /// whole text is under ?), after the full value when the row cuts it.
+    /// The keys are on the hint line, so the context line does not repeat
+    /// them.
     fn context(&self, ctx: &Ctx) -> Line<'static> {
         let t = &ctx.theme;
-        if self.editor.is_some() {
-            return Line::raw(format!("enter saves {} esc cancels", t.g.dot));
+        let cols = ctx.size.0;
+        let help = vec![Piece::raw(self.row_help())];
+        if let Some(e) = &self.editor
+            && matches!(e.field.kind, Kind::Repeatable(_))
+        {
+            let how = "Type one line; enter adds it, enter on an empty line saves them all.";
+            return context_clean(vec![vec![Piece::raw(how)], help], t, cols);
         }
-        if self.options.is_some() {
-            return Line::raw(format!("enter picks {} esc closes the list", t.g.dot));
+        if self.editor.is_some() || self.options.is_some() {
+            return context_clean(vec![help], t, cols);
         }
-        let choice = || {
-            Line::raw(format!(
-                "{} change {} enter opens the list of options",
-                t.g.keys_lr, t.g.dot
-            ))
+        let cut = match self.selected() {
+            Row::Field(f) | Row::Sub(f) => {
+                let cells = if ctx.wide() { 78 } else { cols as usize };
+                // The row area: the box border and padding off each side,
+                // plus the cursor cell.
+                self.value_cut(f, ctx, cells.saturating_sub(2))
+            }
+            _ => None,
         };
-        match self.selected() {
-            Row::Field(f) | Row::Sub(f) => match f.kind {
-                Kind::Toggle | Kind::Choice(_) => choice(),
-                _ => Line::raw("enter, then type"),
-            },
-            Row::Group(_) | Row::Radio(..) => choice(),
-            _ => Line::default(),
+        let mut parts = Vec::new();
+        if let Some(full) = cut {
+            // Already cleaned (value_text).
+            parts.push(vec![
+                Piece::raw("Value "),
+                Piece::raw(clean_line(&full, t.ascii)),
+            ]);
         }
+        parts.push(help);
+        context_clean(parts, t, cols)
+    }
+
+    fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
+        self.setting_help(ctx).into_iter().collect()
     }
 }
 
@@ -1774,18 +1637,24 @@ mod tests {
         }
     }
 
-    // A default value is written once, followed by one
-    // '(default)'; the init Code folder row read '. (the current folder) (default)',
-    // and a required field has no default to mark (screen review #11).
+    // A default value is written once and carries no mark (screen review #11; owner
+    // decision 2026-11-25: the word '(default)' goes, DESIGN.md §6 Default versus changed).
     #[test]
-    fn default_values_carry_one_parenthesis() {
+    fn default_values_are_written_once_without_a_mark() {
         for cmd in [CommandId::Init, CommandId::InitProject] {
             let rows = form_rows(cmd);
+            let f = cmd
+                .spec()
+                .fields
+                .iter()
+                .find(|f| f.label == "Code folder")
+                .unwrap();
             let row = rows
                 .iter()
                 .find(|r| r.contains("Code folder"))
                 .unwrap_or_else(|| panic!("{cmd:?}: no Code folder row: {rows:#?}"));
-            assert_eq!(row.matches('(').count(), 1, "{cmd:?}: {row}");
+            assert_eq!(row.matches(f.default).count(), 1, "{cmd:?}: {row}");
+            assert!(!row.contains("(default)"), "{cmd:?}: {row}");
         }
     }
 
@@ -1917,7 +1786,7 @@ mod tests {
             );
         }
         let f = CommandId::Triage.spec().field("severity").unwrap();
-        assert_eq!(FormScreen::step_text(f, &None, t), "Medium (default)");
+        assert_eq!(FormScreen::step_text(f, &None, t), "Medium");
     }
 
     // The wide 'Command line' box shows every argument byte for byte, as the
@@ -1974,36 +1843,5 @@ mod tests {
         assert_eq!(form.draft().values.len(), 1);
         assert!(form.draft().is_pinned(AI_PROVIDER));
         assert_eq!(form.unsaved(), 0);
-    }
-
-    // With the error summary in the pinned help area at 80x24,
-    // help text that does not fit ends with the ellipsis; it is never cut bare (screen review 2).
-    #[test]
-    fn help_line_is_never_cut_without_ellipsis() {
-        let ctx = Ctx::for_tests();
-        let mut draft = Draft::new(CommandId::Process);
-        draft.values.insert("diff-staged".into(), "true".into());
-        draft.values.insert("diff-working".into(), "true".into());
-        draft.values.insert("concurrency".into(), "0".into());
-        let mut form = FormScreen::new(draft, &ctx);
-        form.advanced_open = true;
-        assert!(!form.errors().is_empty());
-        for row in form.rows() {
-            let Row::Field(f) = row else { continue };
-            form.cursor = form.rows().iter().position(|r| *r == row).unwrap();
-            let lines: Vec<String> = form
-                .help_area(&ctx, 78, 78)
-                .iter()
-                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
-                .collect();
-            let text = lines.join(" ");
-            let words: Vec<&str> = f.help.split(' ').collect();
-            let shown_all = text.contains(words[words.len() - 1]);
-            assert!(
-                shown_all || text.contains('\u{2026}'),
-                "{}: {lines:#?}",
-                f.id
-            );
-        }
     }
 }

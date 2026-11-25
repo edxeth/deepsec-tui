@@ -123,92 +123,71 @@ pub fn draw_too_small_with(f: &mut Frame, theme: &Theme, run_going: bool) {
     draw_lines_centred(f, r, lines);
 }
 
-/// Header: deepsec-tui and the breadcrumbs left, workspace and project
-/// right. Oldest crumbs give way to '› …' when the line is too narrow.
+/// Header (DESIGN.md §4): deepsec-tui and the name of the current screen
+/// left, the workspace folder and the project right. No breadcrumb trail:
+/// the help overlay shows the path taken. The name is never cut; the right
+/// part gets the room that is left.
 pub fn draw_header(
     f: &mut Frame,
     area: Rect,
     theme: &Theme,
-    crumbs: &[CleanText],
+    heading: &CleanText,
     right: &CleanText,
 ) {
     let area = inset(area);
     let w = area.width as usize;
-    let sep = format!(" {} ", theme.g.crumb);
-    let right_w = width(right);
-    let mut skip = 0;
-    let line_for = |skip: usize| -> Vec<Span<'static>> {
-        let mut spans = vec![Span::styled("deepsec-tui", theme.strong())];
-        if skip > 0 {
-            spans.push(Span::styled(sep.clone(), theme.dim()));
-            spans.push(Span::styled(theme.g.ellipsis.to_string(), theme.dim()));
-        }
-        let n = crumbs.len();
-        for (i, c) in crumbs.iter().enumerate().skip(skip) {
-            spans.push(Span::styled(sep.clone(), theme.dim()));
-            let style = if i + 1 == n {
-                theme.strong()
-            } else {
-                theme.text()
-            };
-            spans.push(Span::styled(c.to_string(), style));
-        }
-        spans
-    };
-    let mut spans = line_for(0);
-    while Line::from(spans.clone()).width() + right_w + 2 > w && skip + 1 < crumbs.len() {
-        skip += 1;
-        spans = line_for(skip);
-    }
+    let mut spans = vec![
+        Span::styled("deepsec-tui", theme.strong()),
+        Span::raw("  "),
+        Span::styled(heading.to_string(), theme.strong()),
+    ];
     let left_w = Line::from(spans.clone()).width();
-    if left_w + right_w + 2 <= w {
+    let right_w = width(right);
+    if right_w > 0 && left_w + right_w + 2 <= w {
         spans.push(Span::raw(" ".repeat(w - left_w - right_w)));
         spans.push(Span::styled(right.to_string(), theme.text()));
     }
     draw_lines(f, area, vec![Line::from(spans)]);
 }
 
-/// The header right part from cleaned values (DESIGN.md §4): at 120+
-/// columns `<workspace path>  ·  project <id>`, below `project <id>`.
-/// The project id is middle-ellipsised at 24 cells and the path at the
-/// room left by the brand and the last crumb (cells is the header width).
+/// The header right part from cleaned values (DESIGN.md §4):
+/// `<workspace folder>  ·  project <id>` at every width. The project id is
+/// middle-ellipsised at 24 cells and the folder at the room left by
+/// `deepsec-tui  <heading>` (cells is the header width); a folder with
+/// less than 8 cells of room is left out.
 pub fn header_right_clean(
     theme: &Theme,
-    wide: bool,
     workspace: Option<&CleanText>,
     project: Option<&CleanText>,
-    crumbs: &[CleanText],
+    heading: &CleanText,
     cells: usize,
 ) -> CleanText {
-    CleanText::joined([header_right_parts(theme, wide, workspace, project, crumbs, cells).as_str()])
+    CleanText::joined([header_right_parts(theme, workspace, project, heading, cells).as_str()])
 }
 
 fn header_right_parts(
     theme: &Theme,
-    wide: bool,
     workspace: Option<&CleanText>,
     project: Option<&CleanText>,
-    crumbs: &[CleanText],
+    heading: &CleanText,
     cells: usize,
 ) -> String {
     let project = project.map(|p| format!("project {}", fit(p, 24, Fit::Mid, theme)));
-    let last = crumbs.last().map_or(0, |c| width(c));
-    // The left part never gets narrower than 'deepsec-tui › … › <last>'.
-    let left_min =
-        width("deepsec-tui") + 2 * (2 + width(theme.g.crumb)) + width(theme.g.ellipsis) + last;
-    let room = cells.saturating_sub(left_min + 2);
-    match (wide, workspace, project) {
-        (true, Some(ws), Some(p)) => {
+    let left = width("deepsec-tui") + 2 + width(heading);
+    let room = cells.saturating_sub(left + 2);
+    let fits = |s: &String| width(s) <= room;
+    match (workspace, project) {
+        (Some(ws), Some(p)) => {
             let sep = format!("  {}  ", theme.g.dot);
             let path_room = room.saturating_sub(width(&sep) + width(&p));
             if path_room < 8 {
-                p
+                if fits(&p) { p } else { String::new() }
             } else {
                 format!("{}{sep}{p}", fit(ws, path_room, Fit::Mid, theme))
             }
         }
-        (true, Some(ws), None) => fit(ws, room, Fit::Mid, theme),
-        (_, _, Some(p)) => p,
+        (Some(ws), None) if room >= 8 => fit(ws, room, Fit::Mid, theme),
+        (None, Some(p)) if fits(&p) => p,
         _ => String::new(),
     }
 }
@@ -535,14 +514,17 @@ fn pane_spans<'a>(
         .borders(Borders::ALL)
         .border_set(theme.border_set(focused))
         .border_style(edge_style)
-        .padding(Padding::horizontal(1))
-        // DESIGN.md §4 (screen files): '┏━ Title ━…'.
-        .title(Line::from(vec![
+        .padding(Padding::horizontal(1));
+    // DESIGN.md §4 (screen files): '┏━ Title ━…'. A box whose title would
+    // repeat the header has none.
+    if !title.is_empty() {
+        b = b.title(Line::from(vec![
             Span::styled(edge, edge_style),
             Span::styled(" ", theme.on_border(theme.text())),
             Span::styled(title.to_string(), theme.on_border(theme.head())),
             Span::styled(" ", theme.on_border(theme.text())),
         ]));
+    }
     if let Some(r) = right {
         // '…━ right ━┓'
         let mut spans = vec![Span::styled(" ", theme.on_border(theme.text()))];

@@ -260,6 +260,12 @@ impl Screen for ErrorScreen {
         }
     }
 
+    /// A start error never reached Home: the header names the error
+    /// itself (screen review #6).
+    fn heading(&self) -> String {
+        self.crumbs().concat()
+    }
+
     /// A start error never reached Home: its crumb is its own title alone
     /// (screen review #6); the app shows no crumb below it.
     fn crumbs(&self) -> Vec<String> {
@@ -440,10 +446,11 @@ mod tests {
         ));
         app.wait_jobs();
         assert_eq!(app.titles(), vec!["Home"]);
-        let ctx_line = app.context_text().join(" ");
+        // Home's top block says why (DESIGN.md §8.1).
+        let home = rows(&mut app, 80, 24).join("\n");
         assert!(
-            ctx_line.contains("No deepsec workspace here. Only init works."),
-            "{ctx_line}"
+            home.contains("No deepsec workspace here. Only init works."),
+            "{home}"
         );
     }
 }

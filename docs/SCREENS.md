@@ -30,7 +30,8 @@ To add a screen: create its file, add `pub mod <name>;` to src/app/screens/mod.r
 
 A screen is a value behind `trait Screen`. It changes only its own fields; everything else is an `Action` it returns. Required: `title`, `keys`, `on_key`, `draw`. Optional, with defaults:
 
-- `crumbs()`: breadcrumbs it adds to the header (the first step of a command flow adds the command name before its own title).
+- `heading()`: the screen's name in the header (default: `title()`; flow screens give `Settings for <cmd>` and so on). A box on the screen then leaves out a title that would repeat it (`pane(theme, "", …)` draws no title).
+- `crumbs()`: the steps it adds to the path that help shows under `Where you are` (the first step of a command flow adds the command name before its own title). The header shows no trail.
 - `typing()` / `on_text(ev, ctx)`: type mode. While `typing()` is true every key except F1 goes to `on_text`; ctrl+c arrives there as an Esc and never quits.
 - `on_quit(ev, ctx)`: q or ctrl+c; the default quits with `app::QUIT_CODE` (1). The run view asks first.
 - `context(ctx)`: the context line when no note is showing. Give whole values; the app wraps them to 1 to 3 rows and ends a fourth with `…`. `widgets::context_parts` keeps the whole parts that fit and drops the rest from the end.
@@ -74,6 +75,16 @@ What every screen can read: `theme`, `size`, `start_dir`, `agent_dir`, `pi` (`Pi
 - Theme: use only the tokens of `Theme` (`text`, `dim`, `strong`, `head`, `sel`, `sel_unfocused`, `border`, `border_focus`, `button`, `button_focus`, `button_off`, `input`, `changed`, `cost`, `err`, `ok`, `warn`, `danger`, `fill`), the `severity()` and `verdict()` looks, and the glyphs in `theme.g` (Unicode or ASCII). `Theme::on_selected` takes the colour off markers on a reversed row. Never a background colour, never `Color::DarkGray`.
 - Clip rule: draw text with `widgets::draw_lines(f, area, lines)`; a line wider than its area is recorded as a fault.
 
+## The top block of Home (src/ui/topblock.rs)
+
+Home draws up to four one-row lines above the command list; today they are the code folder and the last or unfinished run (`HomeScreen::top_lines`). To add a line (the 'what now' advice, a reminder):
+
+- build a `TopLine::new(Mark::Warn, text)` (marks: `None`, `Warn`, `Danger`, `Cost`, `Ok`, `Err`); text from outside must pass `clean_line` first; add `.cut(Fit::Mid)` for a line that ends in a path and `.hint(KeyId::…, "label")` for a key that acts on Home (add the key to `HomeScreen::keys` too);
+- put it into the vector `top_lines` returns, in priority order: `topblock::MAX_LINES` (4) are drawn, the rest are left out; the list box gives up the rows the block takes (at 80 × 24 it scrolls);
+- the block keeps the clip rule itself: one row per line, the hint whole while the text keeps 12 cells, the text cut with `…`. Its tests are in `ui/topblock.rs`; the whole-app tests cover Home at every size.
+
+Background facts for a line are read in `HomeScreen::on_enter` (a job) like the last run, never in `draw`.
+
 ## Background work
 
 Return `Action::spawn(|reporter| { ...; reporter.send(MyMsg { .. }); })`. The job runs on its own thread; each message comes back to the screen that started it, in `on_message`, on the UI thread (downcast it). `send` returns false once the app is gone; stop then. Messages for a screen that left the stack are dropped. Never block in `on_key` or `draw`. The app has background work of its own (recording the last used settings at a launch); its result comes back as `Envelope::AppNote` and is shown on the context line, added after a note that is already there.
@@ -85,7 +96,7 @@ Return `Action::spawn(|reporter| { ...; reporter.send(MyMsg { .. }); })`. The jo
 - init and setup (`spec().takes_over_terminal`) give `Launch::Handoff`; the event loop hands the terminal to deepsec (`RunPlan::run_handoff_until`: the child leads its own process group, which becomes the terminal's foreground group; a SIGTERM or SIGHUP to the app goes to that group, then SIGKILL after 5 s), and `App::after_handoff` returns to Home with one message per exit kind.
 - every other command runs in the live run view (`RunMode::Monitored`); the stack becomes [Home, Run view]. When deepsec-tui's stdout is not a terminal, `tui::child_stdout_copy()` makes the plan copy the child's stdout there unchanged. When the app ends (quit, SIGTERM, SIGHUP, panic), dropping `RunViewScreen` ends the child: SIGTERM to its process group, SIGKILL after a grace period. A copy to stdout that failed or did not finish turns a 0 exit into 74 when the user quits (`run_view::model::quit_code_after`).
 
-`run_view::RUNS_TEXT` is the `Runs` row of Home's about box; change it together with `launch`. A new screen that starts its own child must end it the same way when it is dropped. The run view also registers its child with `tui::watch_child(control)`: a child on that list gets the app's SIGTERM or SIGHUP passed on by the event loop, before the terminal is restored.
+`run_view::RUNS_TEXT` is the `Runs` row of Home's help for the selected command; change it together with `launch`. A new screen that starts its own child must end it the same way when it is dropped. The run view also registers its child with `tui::watch_child(control)`: a child on that list gets the app's SIGTERM or SIGHUP passed on by the event loop, before the terminal is restored.
 
 ## Testing a screen
 

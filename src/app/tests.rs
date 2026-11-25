@@ -131,13 +131,13 @@ fn home_to(app: &mut App, row: usize) {
     }
 }
 
-/// Move the form cursor to the row whose help area names this flag.
+/// Move the form cursor to the row whose help (?) names this flag.
 fn goto_flag(app: &mut App, flag: &str) {
     for _ in 0..30 {
-        if render(app, 120, 36)
-            .join("\n")
-            .contains(&format!("Flag {flag} "))
-        {
+        key(app, KeyCode::Char('?'));
+        let s = render(app, 120, 36).join("\n");
+        key(app, KeyCode::Esc);
+        if s.contains(&format!("Flag      {flag} ")) {
             return;
         }
         key(app, KeyCode::Down);
@@ -246,7 +246,11 @@ fn help_opens_on_home_and_does_not_leak() {
     let (_fx, ctx) = fixture();
     let mut app = home(ctx);
     key(&mut app, KeyCode::Char('?'));
-    assert!(render(&mut app, 120, 36).join("\n").contains("Keys: Home"));
+    let s = render(&mut app, 120, 36);
+    assert!(
+        s[0].contains("deepsec-tui  Home") && s[1].contains("Keys"),
+        "{s:?}"
+    );
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.titles(), vec!["Home"]);
     key(&mut app, KeyCode::Esc);
@@ -294,8 +298,8 @@ fn too_small_blocks_action_keys() {
 }
 
 // DESIGN.md §4/§6: hints start with help at 120x36, 100x30 and 80x24 (the minimum; 60x16 is no
-// longer supported, DESIGN.md §11 #2); a long value is cut with the ellipsis and shown whole in the
-// help area.
+// longer supported, DESIGN.md §11 #2); a long value is cut with the ellipsis and shown whole on
+// the context line.
 #[test]
 fn frame_layout_at_sizes() {
     let (_fx, ctx) = fixture();
@@ -322,7 +326,9 @@ fn frame_layout_at_sizes() {
             .any(|r| r.contains("Save to") && r.contains('…')),
         "{all}"
     );
-    assert!(all.contains("Value very-long-folder-name/"), "{all}");
+    // The full value is on the context line (DESIGN.md §8.4).
+    let line = app.context_text().join(" ");
+    assert!(line.contains("Value very-long-folder-name/"), "{line}");
 }
 
 // In script mode the steps depend on the command, not on the format (review F16 / baseline D10).
@@ -347,15 +353,7 @@ fn invalid_value_blocks_review() {
     for _ in 0..3 {
         key(&mut app, KeyCode::Enter);
     }
-    for _ in 0..12 {
-        if render(&mut app, 120, 36)
-            .join("\n")
-            .contains("Flag --limit")
-        {
-            break;
-        }
-        key(&mut app, KeyCode::Down);
-    }
+    goto_flag(&mut app, "--limit");
     key(&mut app, KeyCode::Enter);
     typ(&mut app, "0.5");
     key(&mut app, KeyCode::Enter);
@@ -429,10 +427,6 @@ fn process_pins_the_picked_provider() {
     assert_eq!(app.titles().last().unwrap(), "Settings");
     let form = render(&mut app, 120, 36).join("\n");
     assert!(form.contains("--ai-provider alpha"), "{form}");
-    assert!(
-        form.contains("Provider for the overrides (set by"),
-        "{form}"
-    );
     // The pin is not a change of the user's: q quits without asking.
     key(&mut app, KeyCode::Char('a'));
     goto_flag(&mut app, "--ai-provider");
@@ -918,10 +912,9 @@ fn current_project_reaches_launched_commands() {
     assert!(!super::launch::command_line(&argv, false).contains("--project-id"));
 }
 
-// DESIGN.md §6 Row columns and docs/design/screens/01-home: the cost tag ends one cell before the
-// border (the last cell is padding); about values wrap under the value column, the '$' marker
-// included; the Workspace box breaks a path after a '/' and shows the last run as
-// '<kind>, Nov 24 13:15, <state>' (the time in local time, validation 2 defect 4).
+// DESIGN.md §6 Row columns and §8.1: the cost tag ends one cell before the border (the last
+// cell is padding); the top block shows the last run as '<kind>, Nov 24 13:15, <state>' (the
+// time in local time, validation 2 defect 4).
 #[test]
 fn home_matches_the_design_rows() {
     let (fx, ctx) = fixture();
@@ -940,47 +933,12 @@ fn home_matches_the_design_rows() {
     assert_eq!(cells[71], '┃', "{init}");
     assert_eq!(cells[70], ' ', "{init}");
     assert!(init.contains("audit $ costs money ┃"), "{init}");
-    // The about box: the continuation of the Cost value starts under the '$'.
-    let i = rows
-        .iter()
-        .position(|r| r.contains("Cost      $ "))
-        .unwrap();
-    let dollar = rows[i].chars().position(|c| c == '$').unwrap();
-    let next: Vec<char> = rows[i + 1].chars().collect();
-    assert!(
-        next[dollar] != ' ' && next[dollar - 1] == ' ',
-        "{}\n{}",
-        rows[i],
-        rows[i + 1]
-    );
+    // The top block shows the last run as '<kind>, Nov 24 13:15, <state>'.
     let when = crate::ui::time::iso_short_local("2026-11-24T13:15:02.000Z");
-    assert!(all.contains(&format!("scan, {when}, done")), "{all}");
-    // The workspace folder: every piece but the last ends with '/'.
-    let ws: String = rows
-        .iter()
-        .map(|r| r.chars().skip(72).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let lines: Vec<&str> = ws.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.contains("Workspace folder"))
-        .unwrap();
-    let end = lines.iter().position(|l| l.contains("Project  ")).unwrap();
-    let pieces: Vec<String> = lines[start..end]
-        .iter()
-        .map(|l| {
-            l.chars()
-                .skip(20)
-                .collect::<String>()
-                .trim_end_matches(['│', ' '])
-                .to_string()
-        })
-        .collect();
-    assert!(pieces.len() > 1, "{ws}");
-    for p in &pieces[..pieces.len() - 1] {
-        assert!(p.ends_with('/'), "{pieces:?}");
-    }
+    assert!(
+        all.contains(&format!("Last run     scan, {when}, done")),
+        "{all}"
+    );
 }
 
 // DESIGN.md §3: with the ASCII glyph set every cell the shell draws is ASCII: hints (the run view's
@@ -1048,20 +1006,11 @@ fn form_hints_follow_the_priority_table() {
     assert!(pos.windows(2).all(|w| w[0] < w[1]), "{hints}");
 }
 
-// DESIGN.md §4: above 160 columns prose wraps at 100 cells inside its pane: the help text, the
-// about text.
+// DESIGN.md §4: above 160 columns prose wraps at 100 cells inside its pane: the help text.
 #[test]
 fn prose_wraps_at_100_cells_above_160_columns() {
     let (_fx, ctx) = fixture();
     let mut app = home(ctx);
-    let rows = render(&mut app, 260, 40);
-    // About box (titled 'process'): right of the 72-cell list; its text starts at column 74.
-    let top = rows.iter().position(|r| r.contains("┌─ process ")).unwrap();
-    for r in rows.iter().skip(top + 1).take(4) {
-        let about: String = r.chars().skip(74).collect();
-        let text = about.trim_end_matches(['│', ' ']);
-        assert!(text.chars().count() <= 100, "{text}");
-    }
     key(&mut app, KeyCode::Char('?'));
     let rows = render(&mut app, 300, 40);
     let quit = rows
@@ -1168,7 +1117,7 @@ fn enter_on_choice_row_opens_option_list() {
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Enter);
     let all = render(&mut app, 120, 36).join("\n");
-    assert!(all.contains("1 changed setting"), "{all}");
+    assert!(all.contains("--min-severity"), "{all}");
 }
 
 // DESIGN.md §5: q with changed settings opens the discard dialog, safe button first.
@@ -1438,12 +1387,9 @@ fn provider_label_names_built_in_providers_changed_in_models_json() {
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Char('g'));
     let rows = render(&mut app, 120, 36);
-    let all = rows.join("\n");
     let d = rows.iter().find(|r| r.contains(" delta")).unwrap();
     assert!(!d.contains("added by you"), "{d}");
     assert!(d.contains("built into Pi, changed in models.json"), "{d}");
-    assert!(all.contains("delta (Pi built-in,"), "{all}");
-    assert!(all.contains("models.json)"), "{all}");
 }
 
 // DESIGN.md §8.3: without a Pi default level the thinking cursor starts on medium (or the nearest
@@ -1750,7 +1696,7 @@ fn process_files_to_investigate_is_one_group() {
     let wide = render(&mut app, 120, 36).join("\n");
     assert!(wide.contains("Files to investigate"), "{wide}");
     assert!(
-        wide.contains("(•) All files waiting for investigation (default)"),
+        wide.contains("(•) All files waiting for investigation"),
         "{wide}"
     );
     for o in [
@@ -1763,7 +1709,7 @@ fn process_files_to_investigate_is_one_group() {
         assert!(wide.contains(o), "{o}\n{wide}");
     }
     let narrow = render(&mut app, 100, 30).join("\n");
-    assert!(narrow.contains("All waiting files (default)"), "{narrow}");
+    assert!(narrow.contains("‹ All waiting files ›"), "{narrow}");
     assert!(!narrow.contains("( ) Files changed"), "{narrow}");
     render(&mut app, 120, 36);
     // enter on the group opens its option list; the second option is the git ref.
@@ -1798,20 +1744,17 @@ fn export_format_is_one_group() {
     home_to(&mut app, 11);
     key(&mut app, KeyCode::Enter);
     let wide = render(&mut app, 120, 36).join("\n");
-    assert!(wide.contains("(•) One JSON file (default)"), "{wide}");
+    assert!(wide.contains("(•) One JSON file"), "{wide}");
     assert!(wide.contains("( ) A folder of markdown files"), "{wide}");
     let narrow = render(&mut app, 80, 24).join("\n");
-    assert!(narrow.contains("One JSON file (default)"), "{narrow}");
+    assert!(narrow.contains("One JSON file"), "{narrow}");
     key(&mut app, KeyCode::Char(' '));
     let narrow = render(&mut app, 80, 24).join("\n");
     assert!(narrow.contains("Markdown folder"), "{narrow}");
-    assert!(
-        narrow.contains("--format md-dir") || {
-            render(&mut app, 120, 36)
-                .join("\n")
-                .contains("--format md-dir")
-        }
-    );
+    // The flag of the chosen option is in the setting's help (?).
+    key(&mut app, KeyCode::Char('?'));
+    let help = render(&mut app, 120, 36).join("\n");
+    assert!(help.contains("--format md-dir"), "{help}");
 }
 
 // DESIGN.md §8.3: a built-in provider that models.json redefines completely is not 'added by you'.

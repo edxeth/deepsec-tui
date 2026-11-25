@@ -798,6 +798,10 @@ impl Screen for PresetsScreen {
         "Presets".into()
     }
 
+    fn heading(&self) -> String {
+        format!("Presets for {}", self.cmd())
+    }
+
     fn keys(&self) -> Vec<KeyId> {
         if self.typing() {
             // DESIGN.md §5: a dialog input's type-mode hints; dialogs have no help.
@@ -956,13 +960,7 @@ impl Screen for PresetsScreen {
                 return;
             }
             StoreState::Loading => {
-                let block = pane(
-                    t,
-                    clean_line(&format!("Presets for {}", self.cmd()), t.ascii),
-                    None,
-                    true,
-                );
-                f.render_widget(block, area);
+                f.render_widget(pane(t, "", None, true), area);
                 return;
             }
             StoreState::Ready(_) => {}
@@ -1007,9 +1005,10 @@ impl Screen for PresetsScreen {
         } else {
             Some(format!("{n} saved"))
         };
+        // The header names the screen ('Presets for <cmd>').
         let block = pane(
             t,
-            clean_line(&format!("Presets for {}", self.cmd()), t.ascii),
+            "",
             right.as_deref().map(|r| clean_line(r, t.ascii)),
             self.dialog.is_none(),
         );
@@ -1042,8 +1041,7 @@ impl Screen for PresetsScreen {
         }
     }
 
-    fn context(&self, ctx: &Ctx) -> Line<'static> {
-        let a = ctx.theme.ascii;
+    fn context(&self, _ctx: &Ctx) -> Line<'static> {
         match (&self.state, &self.dialog) {
             (StoreState::Loading, _) => Line::raw("Reading the presets file."),
             (StoreState::Failed(_), _) => Line::raw(
@@ -1054,19 +1052,14 @@ impl Screen for PresetsScreen {
             }
             (_, Some(_)) => Line::default(),
             _ => match self.selected() {
-                Row::Save => Line::raw("Saves the current settings under a name."),
+                // The save row and an empty last-used row explain
+                // themselves in the detail box; a named preset's name is
+                // its row and the detail title, and enter is hinted.
                 Row::LastUsed if self.last_used().is_some() => Line::raw(format!(
                     "Your settings from the last {} run. Saved for you after every launch.",
                     self.cmd()
                 )),
-                Row::LastUsed => Line::raw(format!(
-                    "Nothing saved yet: launch {} once and its settings appear here.",
-                    self.cmd()
-                )),
-                Row::Named(n) => Line::raw(format!(
-                    "Preset {}. enter loads it into the settings.",
-                    clean_line(&n, a)
-                )),
+                Row::Save | Row::LastUsed | Row::Named(_) => Line::default(),
             },
         }
     }
@@ -1929,8 +1922,11 @@ mod tests {
                 !text.contains(crate::app::draft::PINNED),
                 "{provider}: {text}"
             );
-            // q asks about it: it is a change of the user's.
-            assert!(text.contains("1 changed setting"), "{provider}: {text}");
+            // It is a change of the user's: its row carries the changed marker.
+            assert!(
+                text.contains("● Provider for the overrides"),
+                "{provider}: {text}"
+            );
         }
     }
 

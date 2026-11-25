@@ -5,7 +5,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::clean::clean_line;
 use super::text::{pad, wrap};
 use super::theme::Theme;
 use super::widgets::{draw_lines, pane, pane_marks};
@@ -24,6 +23,11 @@ fn render_column(theme: &Theme, sections: &[Section], cells: usize) -> Vec<Line<
         lines.push(Line::styled(theme.words(head), theme.head()));
         for (key, text) in rows {
             let text = theme.words(text);
+            // A row without a key is prose from the first column.
+            if key.is_empty() {
+                lines.extend(wrap(&text, cells.max(10), 0).into_iter().map(Line::raw));
+                continue;
+            }
             let wrapped = wrap(&text, cells.saturating_sub(KEY_COL).max(10), 0);
             for (j, l) in wrapped.into_iter().enumerate() {
                 let k = if j == 0 {
@@ -73,18 +77,14 @@ pub fn draw(
     f: &mut Frame,
     area: Rect,
     theme: &Theme,
-    title: &str,
     wide: bool,
     sections: (&[Section], &[Section]),
     scroll: usize,
 ) {
     let (left, right) = sections;
-    let block = pane(
-        theme,
-        clean_line(&format!("Keys: {title}"), theme.ascii),
-        Some("esc or ? closes".into()),
-        true,
-    );
+    // The header names the screen and the context line says how to close
+    // the overlay, so the box title says only what it lists.
+    let block = pane(theme, "Keys", None, true);
     let inner = block.inner(area);
     let h = inner.height as usize;
     let total = content_rows(theme, area, wide, left, right);

@@ -276,7 +276,7 @@ impl RunsScreen {
             s.push(cl(right(&count(r.files, dash), 9, t)));
         }
         s.push(cl(right(r.outcome.as_deref().unwrap_or(dash), 12, t)));
-        s.push(cl(right(&cost_text(r), 9, t)));
+        s.push(cl(right(&cost_text(r, dash), 9, t)));
         if wide {
             let model = r.model.as_deref().unwrap_or(dash);
             s.push(Piece::raw("  "));
@@ -335,11 +335,12 @@ fn count(n: Option<f64>, dash: &str) -> String {
     }
 }
 
-/// DESIGN.md §8.9: a scan costs nothing; a missing cost is unknown, never $0.
-fn cost_text(r: &RunRow) -> String {
+/// DESIGN.md §8.9: a scan has no AI cost (the dash, as for a count that
+/// does not apply); a missing cost is unknown, never $0.
+fn cost_text(r: &RunRow, dash: &str) -> String {
     match r.cost {
         Some(c) if c.is_finite() && c >= 0.0 => format!("${c:.2}"),
-        _ if r.kind == Some(RunKind::Scan) => "free".into(),
+        _ if r.kind == Some(RunKind::Scan) => dash.to_string(),
         _ => "unknown".into(),
     }
 }
@@ -610,10 +611,6 @@ impl Screen for RunsScreen {
             .project
             .as_deref()
             .map(|p| fit(&clean_line(p, t.ascii), 24, Fit::Mid, t));
-        let title = match &project {
-            Some(p) => format!("Past runs of {p}"),
-            None => "Past runs".into(),
-        };
         let total = self.rows.len();
         let vis = self.visible();
         let right_text = if self.loading || self.error.is_some() || project.is_none() {
@@ -623,12 +620,8 @@ impl Screen for RunsScreen {
         } else {
             format!("{} of {total} match", vis.len())
         };
-        let block = pane(
-            t,
-            clean_line(&title, t.ascii),
-            Some(clean_line(&right_text, t.ascii)),
-            true,
-        );
+        // The header names the screen and the project.
+        let block = pane(t, "", Some(clean_line(&right_text, t.ascii)), true);
         let inner = block.inner(area);
         let empty = |f: &mut Frame, block, lines| {
             f.render_widget(block, area);

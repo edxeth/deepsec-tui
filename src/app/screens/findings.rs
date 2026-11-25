@@ -533,7 +533,7 @@ impl FindingsScreen {
 
     fn draw_ready(&mut self, f: &mut Frame, area: Rect, d: Arc<Data>, ctx: &Ctx) {
         let t = &ctx.theme;
-        let project = self.project_title(ctx, area.width);
+        let project = CleanText::default();
         if d.items.is_empty() {
             let block = pane(t, &project, None, true);
             let inner = block.inner(area);
@@ -542,7 +542,7 @@ impl FindingsScreen {
             let mut lines = vec![
                 Line::raw(format!("No findings in {name} yet.")),
                 Line::default(),
-                Line::raw("Run scan (free) to find candidate spots,"),
+                Line::raw("Run scan to find candidate spots,"),
                 Line::raw("then process (costs money) to investigate them."),
                 Line::default(),
                 Line::raw("esc goes back to Home, where both commands are."),
@@ -609,18 +609,6 @@ impl FindingsScreen {
             }
         }
         self.draw_panel(f, area, &d, t);
-    }
-
-    /// 'Findings in <project>', the id cut in the middle to fit the border.
-    fn project_title(&self, ctx: &Ctx, box_w: u16) -> CleanText {
-        let t = &ctx.theme;
-        let id = clean_line(self.project.as_deref().unwrap_or(""), t.ascii);
-        let w = if ctx.wide() { LIST_W } else { box_w };
-        let room = (w as usize).saturating_sub(4 + "Findings in ".len() + 2);
-        clean_line(
-            &format!("Findings in {}", fit(&id, room.min(40), Fit::Mid, t)),
-            t.ascii,
-        )
     }
 }
 
@@ -967,7 +955,7 @@ impl Screen for FindingsScreen {
             }
             Load::Loading { total, since } => {
                 let quiet = since.elapsed() < QUIET_LOAD;
-                let title = self.project_title(ctx, area.width);
+                let title = CleanText::default();
                 let right = match total {
                     Some(n) if !quiet => {
                         format!("Reading {} records{}", thousands(*n), t.g.ellipsis)
@@ -988,7 +976,7 @@ impl Screen for FindingsScreen {
                 }
             }
             Load::Failed(e) => {
-                let title = self.project_title(ctx, area.width);
+                let title = CleanText::default();
                 let block = pane(t, &title, None, true);
                 let inner = block.inner(area);
                 f.render_widget(block, area);
@@ -1006,7 +994,7 @@ impl Screen for FindingsScreen {
                 draw_empty(f, inner, lines);
             }
             Load::NoProject | Load::NoWorkspace => {
-                let block = pane(t, "Findings", None, true);
+                let block = pane(t, "", None, true);
                 let inner = block.inner(area);
                 f.render_widget(block, area);
                 let first = if matches!(self.load, Load::NoProject) {

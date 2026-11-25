@@ -171,8 +171,16 @@ pub trait Screen {
     /// The screen's name: the last breadcrumb and the help title.
     fn title(&self) -> String;
 
-    /// Breadcrumbs this screen adds to the header. The first step of a
-    /// command flow adds the command name before its own title.
+    /// The name of the screen in the header (DESIGN.md §4): the title, or
+    /// the title with its subject ('Settings for process'), so that a box
+    /// on the screen need not repeat it.
+    fn heading(&self) -> String {
+        self.title()
+    }
+
+    /// The steps this screen adds to the path shown in help (DESIGN.md
+    /// §5). The first step of a command flow adds the command name before
+    /// its own title.
     fn crumbs(&self) -> Vec<String> {
         vec![self.title()]
     }

@@ -895,12 +895,10 @@ impl ReviewScreen {
                 );
             }
         } else {
-            marked(
-                &mut lines,
-                Span::styled(t.g.ok, t.ok()),
-                "Free: no AI is used.",
-                false,
-            );
+            // A command without AI cost has no block (DESIGN.md §8.6): no
+            // mark means no AI cost, as on Home. Drop the blank row that
+            // would separate it.
+            lines.pop();
         }
         (lines, input_row)
     }
@@ -946,12 +944,8 @@ impl ReviewScreen {
         let path_row = |label: &str, text: &str, lines: &mut Vec<Line<'static>>| {
             rows(label, wrap_path(text, value_w), lines)
         };
-        let desc = super::home::description(self.draft.command).unwrap_or(spec.summary);
-        row(
-            "Command",
-            &format!("{} {} {desc}", spec.name, t.g.dash),
-            &mut lines,
-        );
+        // The command is in the header and the command line; Details does
+        // not name it again.
         if ctx.script.is_none() {
             // The program every launch starts (audit finding 1).
             match &self.program {
@@ -1062,6 +1056,10 @@ impl ReviewScreen {
 impl Screen for ReviewScreen {
     fn title(&self) -> String {
         "Review".into()
+    }
+
+    fn heading(&self) -> String {
+        format!("Review of {}", self.draft.command.name())
     }
 
     fn keys(&self) -> Vec<KeyId> {
@@ -1222,8 +1220,8 @@ impl Screen for ReviewScreen {
 
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
         let t = &ctx.theme;
-        let title = format!("Review: {}", self.draft.command.name());
-        let title = clean_line(&title, t.ascii);
+        // The header names the screen ('Review of <cmd>').
+        let title = clean_line("", t.ascii);
         let inner = pane(t, &title, None, true).inner(area);
         let w = inner.width as usize;
         let h = inner.height as usize;
@@ -1369,12 +1367,12 @@ impl Screen for ReviewScreen {
             ),
         ];
         if let Some(why) = &blocked {
+            // One row: what does not fit ends with the ellipsis (the whole
+            // reason is on the context line when the button has focus).
             let used: usize = spans.iter().map(Span::width).sum();
             let room = w.saturating_sub(used + 2);
-            for (i, l) in wrap(why, room.max(1), 0).into_iter().enumerate() {
-                if i == 0 {
-                    spans.push(Span::raw(format!("  {l}")));
-                }
+            if room > 0 {
+                spans.push(Span::raw(format!("  {}", fit(why, room, Fit::End, t))));
             }
         }
         let by = inner.bottom().saturating_sub(1);

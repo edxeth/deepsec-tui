@@ -634,21 +634,9 @@ impl Screen for ProjectsScreen {
             format!("{} of {total} match", vis.len())
         };
         let ws = Self::workspace_name(ctx);
-        let title = match &ws {
-            Some(w) => {
-                // Box title: border, spaces and the right text take the rest.
-                let room = (area.width as usize)
-                    .saturating_sub(2 + 2 + width(&right_text) + 2 + 2 + width("Projects in "));
-                format!("Projects in {}", fit(w, room, Fit::Mid, t))
-            }
-            None => "Projects".to_string(),
-        };
-        let block = pane(
-            t,
-            clean_line(&title, t.ascii),
-            Some(clean_line(&right_text, t.ascii)),
-            true,
-        );
+        // The header names the screen and the workspace folder (its full
+        // path is in Home's help); the box keeps only the count.
+        let block = pane(t, "", Some(clean_line(&right_text, t.ascii)), true);
         let inner = block.inner(area);
         let empty = |lines: Vec<&str>| -> Vec<Line<'static>> {
             lines

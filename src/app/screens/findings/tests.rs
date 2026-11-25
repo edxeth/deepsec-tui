@@ -610,7 +610,7 @@ fn files_in_error_list_and_detail() {
     assert_eq!(app.titles(), vec!["Findings", "Files in error"]);
     let s = render(&mut app, 80, 24).join("\n");
     assert!(
-        s.contains("Files that ended in error") && s.contains("1 file"),
+        s.contains("deepsec-tui  Files in error") && s.contains("1 file"),
         "{s}"
     );
     key(&mut app, KeyCode::Enter);
@@ -621,7 +621,7 @@ fn files_in_error_list_and_detail() {
         .map(|l| l.trim_matches(|c| c == '┃' || c == ' '))
         .collect();
     assert!(flat.contains(long), "{s}");
-    assert!(s.contains("File 1 of 1. esc goes back to the list."), "{s}");
+    assert!(s.contains("File 1 of 1."), "{s}");
 }
 
 fn long_fixture(fx: &Fx) {

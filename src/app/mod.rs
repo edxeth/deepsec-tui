@@ -664,16 +664,27 @@ impl App {
         };
         let parts = split_with_context(area, context.len().max(1) as u16);
         let a = theme.ascii;
-        // A start error (title 'Start') never reached the screens under it:
-        // its own crumb stands alone (screen review #6).
+        // The name of the current screen; a dialog drawn over a screen
+        // keeps the name of the screen under it (DESIGN.md §4).
+        let heading = self
+            .stack
+            .iter()
+            .rev()
+            .find(|e| !e.screen.overlay())
+            .or(self.stack.last())
+            .map(|e| clean_line(&e.screen.heading(), a))
+            .unwrap_or_default();
+        // The path taken, for the help overlay. A start error (title
+        // 'Start') never reached the screens under it: its own crumb stands
+        // alone (screen review #6).
         let from = match self.stack.last() {
             Some(e) if e.screen.title() == "Start" => self.stack.len() - 1,
             _ => 0,
         };
-        let crumbs: Vec<CleanText> = self.stack[from..]
+        let path: Vec<String> = self.stack[from..]
             .iter()
             .flat_map(|e| e.screen.crumbs())
-            .map(|c| clean_line(&c, a))
+            .map(|c| clean_line(&c, a).into_string())
             .collect();
         // Error screens show no workspace and no project (DESIGN.md §4).
         let error_screen = self
@@ -691,14 +702,13 @@ impl App {
         } else {
             header_right_clean(
                 &theme,
-                self.ctx.wide(),
                 ws.as_ref(),
                 project.as_ref(),
-                &crumbs,
+                &heading,
                 area.width.saturating_sub(2) as usize,
             )
         };
-        draw_header(f, parts.header, &theme, &crumbs, &right);
+        draw_header(f, parts.header, &theme, &heading, &right);
         let ctx = &self.ctx;
         let n = self.stack.len();
         if n >= 2 && self.stack[n - 1].screen.overlay() && self.help.is_none() {
@@ -709,20 +719,13 @@ impl App {
         };
         let keys = top.screen.keys();
         if let Some(scroll) = self.help {
-            let (left, right) = help_sections(top.screen.as_ref(), &keys, ctx);
+            let (mut left, right) = help_sections(top.screen.as_ref(), &keys, ctx);
+            left.insert(0, path_section(&path, theme.g.crumb));
             let rows = help::content_rows(&theme, parts.body, ctx.wide(), &left, &right);
             let max = rows.saturating_sub(parts.body.height.saturating_sub(2) as usize);
             let scroll = scroll.min(max);
             self.help = Some(scroll);
-            help::draw(
-                f,
-                parts.body,
-                &theme,
-                &top.screen.title(),
-                ctx.wide(),
-                (&left, &right),
-                scroll,
-            );
+            help::draw(f, parts.body, &theme, ctx.wide(), (&left, &right), scroll);
             draw_context_lines(f, parts.context, context);
             draw_hints_with(
                 f,
@@ -935,6 +938,18 @@ fn note_line(theme: &crate::ui::theme::Theme, n: &Note) -> Line<'static> {
     ])
 }
 
+/// The first help section (DESIGN.md §5): the screens on the way here,
+/// oldest first, since the header names only the current one.
+fn path_section(path: &[String], sep: &str) -> help::Section {
+    let joined = path.join(&format!(" {sep} "));
+    let text = if path.len() > 1 {
+        format!("{joined}. esc goes back one screen.")
+    } else {
+        format!("{joined}.")
+    };
+    ("Where you are".to_string(), vec![(String::new(), text)])
+}
+
 /// Help content: this screen's keys (left), then the global keys, the
 /// screen's legends and the symbol legend (right).
 fn help_sections(
@@ -975,7 +990,7 @@ fn help_sections(
             ),
             (
                 g.cost.to_string(),
-                "Uses AI and costs money on your provider account.".to_string(),
+                "Uses AI and costs money on your provider account. A command without this mark has no AI cost.".to_string(),
             ),
             (
                 g.err.to_string(),

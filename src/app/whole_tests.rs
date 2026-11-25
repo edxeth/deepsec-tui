@@ -348,10 +348,13 @@ fn process_form(app: &mut App) {
     }
 }
 
-/// Move the form cursor to the row whose help area names this flag.
+/// Move the form cursor to the row whose help (?) names this flag.
 fn goto_flag(app: &mut App, flag: &str) {
     for _ in 0..40 {
-        if screen(app, 120, 36).contains(&format!("Flag {flag}")) {
+        ch(app, '?');
+        let s = screen(app, 120, 36);
+        key(app, KeyCode::Esc);
+        if s.contains(&format!("Flag      {flag} ")) {
             return;
         }
         key(app, KeyCode::Down);
@@ -1059,25 +1062,25 @@ fn listed_runs_are_not_called_unreadable() {
 fn whole_app_states_reach_their_screens() {
     let w = world(Deco::Long);
     let expect: &[(&str, &str)] = &[
-        ("projects", "Projects in"),
+        ("projects", "deepsec-tui  Projects"),
         ("models", "Models from your Pi config"),
-        ("thinking", "Thinking level"),
-        ("form-process", "Settings for process"),
-        ("form-export", "Settings for export"),
-        ("form-enrich", "Settings for enrich"),
-        ("presets", "Presets for process"),
+        ("thinking", "deepsec-tui  Thinking for process"),
+        ("form-process", "deepsec-tui  Settings for process"),
+        ("form-export", "deepsec-tui  Settings for export"),
+        ("form-enrich", "deepsec-tui  Settings for enrich"),
+        ("presets", "deepsec-tui  Presets for process"),
         ("presets-save-dialog", "Save as preset"),
         ("presets-delete-dialog", "Delete preset?"),
         ("presets-rename-dialog", "Rename preset"),
-        ("review-process", "Review: process"),
-        ("review-resume", "Review: process"),
-        ("review-triage", "Review: triage"),
-        ("review-enrich", "Review: enrich"),
-        ("findings", "Findings in"),
-        ("files-in-error", "Files that ended in error"),
+        ("review-process", "deepsec-tui  Review of process"),
+        ("review-resume", "deepsec-tui  Review of process"),
+        ("review-triage", "deepsec-tui  Review of triage"),
+        ("review-enrich", "deepsec-tui  Review of enrich"),
+        ("findings", "deepsec-tui  Findings"),
+        ("files-in-error", "deepsec-tui  Files in error"),
         ("error-detail", "Error in"),
         ("findings-empty-project", "yet."),
-        ("past-runs", "Past runs of"),
+        ("past-runs", "deepsec-tui  Past runs"),
         ("past-runs-empty", "No runs yet."),
         ("discard-dialog", "Discard"),
         ("form-process-pin", "set by deepsec-tui"),
@@ -1211,5 +1214,122 @@ fn selection_marker_shares_one_column_in_every_list() {
                 "{name} at {cols}x{rows}: cursor not at b+1\n{row}"
             );
         }
+    }
+}
+
+/// Every state of the whole app as text at these sizes, with the help
+/// overlay of the screen too.
+fn all_renders(w: &World, sizes: &[(u16, u16)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, step) in states() {
+        for &(cols, rows) in sizes {
+            let mut app = app_at(w, (cols, rows), step);
+            out.push((
+                format!("{name} at {cols}x{rows}"),
+                screen(&mut app, cols, rows),
+            ));
+            if !app.help_open() {
+                ch(&mut app, '?');
+                if app.help_open() {
+                    out.push((
+                        format!("{name} help at {cols}x{rows}"),
+                        screen(&mut app, cols, rows),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+// Owner decision 2026-11-25 (DESIGN.md §2, §6, §8.1): no screen, state or help overlay writes the
+// word 'free' or the mark '(default)'; only paid commands carry a mark, and a default value is
+// shown alone.
+#[test]
+fn no_free_word_and_no_default_mark_anywhere() {
+    let w = world(Deco::Long);
+    let mut faults = Vec::new();
+    for (name, s) in all_renders(&w, &[(80, 24), (120, 36)]) {
+        let free = s
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| word.eq_ignore_ascii_case("free"));
+        if free || s.contains("(default)") {
+            faults.push(format!("{name}:\n{s}"));
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{} faults\n{}",
+        faults.len(),
+        faults.join("\n\n")
+    );
+}
+
+// DESIGN.md §4 header: 'deepsec-tui' and the name of the current screen, never a breadcrumb trail;
+// the path taken is in the help overlay instead.
+#[test]
+fn header_holds_no_breadcrumb_trail() {
+    let w = world(Deco::Long);
+    let sep = Ctx::for_tests().theme.g.crumb;
+    let mut faults = Vec::new();
+    for (name, s) in all_renders(&w, &[(80, 24), (120, 36)]) {
+        let head = s.lines().next().unwrap_or_default();
+        if head.contains(sep) || !head.starts_with(" deepsec-tui  ") {
+            faults.push(format!("{name}: {head}"));
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{} faults\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+    let step = states()
+        .into_iter()
+        .find(|(n, _)| *n == "form-process")
+        .unwrap()
+        .1;
+    let mut app = app_at(&w, (120, 36), step);
+    ch(&mut app, '?');
+    let help = screen(&mut app, 120, 36);
+    assert!(
+        help.contains(&format!(
+            "Home {sep} process {sep} Model {sep} Thinking {sep} Settings"
+        )),
+        "{help}"
+    );
+}
+
+// DESIGN.md §8.4: the help text of the selected field is on the context line while it is
+// selected, and in full with its flag and default in the help overlay; the form box has no
+// help area of its own.
+#[test]
+fn field_help_is_on_the_context_line_and_in_help() {
+    let w = world(Deco::Long);
+    let spec = crate::deepsec::CommandId::Process.spec();
+    for (flag, id) in [("--limit", "limit"), ("--filter", "filter")] {
+        let help = spec.field(id).unwrap().help;
+        let mut app = app_at(&w, (120, 36), process_form);
+        ch(&mut app, 'a');
+        goto_flag(&mut app, flag);
+        let line = app.context_text().join(" ");
+        assert!(line.contains(help), "{flag}: {line}");
+        let body = screen(&mut app, 120, 36);
+        let in_box = body
+            .lines()
+            .skip(1)
+            .take(33)
+            .filter(|l| l.contains(help))
+            .count();
+        assert_eq!(in_box, 0, "{flag}: help drawn in the form box\n{body}");
+        ch(&mut app, '?');
+        let overlay = screen(&mut app, 120, 36);
+        // The help column wraps; its first words start a row of their own.
+        let start: String = help.split(' ').take(4).collect::<Vec<_>>().join(" ");
+        assert!(overlay.contains(&start), "{flag}: {overlay}");
+        assert!(
+            overlay.contains(&format!("Flag      {flag} ")),
+            "{flag}: {overlay}"
+        );
     }
 }
