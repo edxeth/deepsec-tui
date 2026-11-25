@@ -18,31 +18,59 @@ You run every command from Home in deepsec-tui. When a recipe fits your situatio
 ### The next step (w)
 The top of Home shows up to four lines. The first one starts with **Next:** and names the step that fits the state of your workspace, for example files that wait for an AI review, or serious findings that were never re-checked. Press `w` to open what it names: a recipe with its settings filled in, or the screen to look at. A paid step carries the cost mark `$`.
 
-The tool picks the first rule that matches: install deepsec; set up a workspace with a first audit; wait while a run or a setup is still going; continue a setup that stopped; run a stopped run again; review files that failed; review waiting files (at most 50 at a time); re-check high and critical findings that were never re-checked. When none of these applies, it names the top reminder below, or says that everything is checked. When it cannot read a fact, it says what it cannot tell and why, and suggests nothing paid.
+The tool picks the first rule that matches:
+
+1. Install deepsec.
+2. Set up a workspace with a first audit, or add a project to a workspace that has none.
+3. Wait while a run or a setup is still going. A run recorded as running on another machine counts as running while it has taken a file in the last hour. deepsec takes the files of such a run back after an hour, and then the tool treats it as stopped; the line names the machine.
+4. Continue a setup that stopped before its AI review. A setup that paused at its coverage check gets no paid step: the line opens this guide at the setup step. A setup that stopped during its AI review has done its setup work, so the rules below name the files it left.
+5. Run a stopped run again (see "After a run stopped" in section 4).
+6. Review files that failed (at most 50 at a time).
+7. Review waiting files (at most 50 at a time).
+8. Re-check high and critical findings that were never re-checked.
+9. Check the files of the top reminder below.
+
+When none of these applies, it suggests a `scan` (no AI cost) if deepsec has no file records yet, or says that everything is checked. It says it cannot tell instead when a stopped check left no list of its files, or when file records could not be read. When it cannot read a fact, it says what it cannot tell and why, and suggests nothing paid.
 
 ### Reminders (m)
 The lines under the next step are reminders: facts about your code that deepsec has not looked at. A counted reminder carries the mark `!`. When the lines do not fit, the last one says how many more there are. Press `m` for the full list. It shows every reminder with the files it counts, and enter on a line opens what it names.
 
 The words mean this:
 
-- **not reviewed in their current version:** deepsec's record of a file holds a fingerprint of the content it scanned. A file counts as reviewed only when its content still matches that fingerprint and the AI review came after the last scan. A changed file, a file deepsec never reviewed and a file without a record are not reviewed.
-- **unknown:** the tool could not judge the file. It was too big, there were too many files, it could not be read safely (a link, for example), it was scanned again after its last review, or its name cannot be passed to deepsec. Unknown files are counted, and the check includes them.
+- **not reviewed in their current version:** deepsec's record of a file holds a fingerprint of the content it scanned. A file counts as reviewed only when its content still matches that fingerprint and the AI review came after the last scan. A changed file, a file deepsec never reviewed and a file without a record are not reviewed. A check passes these files.
+- **may have changed since their last review:** the state of these files is unknown. deepsec scanned them again after their last review, and it does not record which version it reviewed. Every full `scan` does this to every file it matches. A check passes these files too, so it pays for them again. After that review they count as reviewed.
+- **left out (deepsec-tui does not pass them; m lists why):** files a check never passes. Some the tool refuses to read: a symbolic link, not a regular file, larger than 8 MiB, a file it cannot read, or a name deepsec cannot read back from a list. Others could not be checked: more than 2000 files or more than 64 MiB to read at once, or a deepsec record that cannot be read. The full list (`m`) names each file with its reason; a file that could not be checked reads "not checked: ...". When every file of a set is left out, the line has no mark and nothing to open.
+- **cannot tell which were reviewed:** git listed only part of the files (more than 5000), or the records could not be compared. No check runs on such a set.
 - **ahead of your copy of origin/main:** the count compares your branch with the remote branch as your git last fetched it. The tool never contacts the server, so fetch first when you want fresh numbers. **behind by** counts the commits you have not merged yet.
 
-Files that deepsec skips by default (tests, `dist`, `.md` files and similar) and deleted files are not counted. A reminder with nothing to count is not shown.
+Files that deepsec skips by default (tests, `dist`, `.md` files and similar), deleted files and the files of the deepsec workspace itself are not counted. A reminder with nothing to count is not shown.
+
+Some lines say that git could not give a fact, and why:
+
+- **Cannot tell which files are not committed: the index is split (core.splitIndex) ...** git changes a file in the git folder whenever it reads a split index. The tool never writes to your repository, so it does not count staged, unstaged and new files there. The other reminders still work.
+- **Git facts are not available: git hints need git 2.45 or newer ...** the line names the git it found. With an older git no git command runs.
+- **... still running on this project (started on another machine, ...)** the next step waits for a run on another machine (rule 3 above).
 
 ### Git hints (t)
-The reminders about uncommitted, unpushed and branch changes need git. Git hints are off until you trust a code folder. Until then Home shows only what it reads from the workspace, and one line that offers git hints. Press `t` there. A dialog names the code folder and its repository and says: "Git hints make this tool run read-only git commands in this folder to count changes deepsec has not reviewed. A repository's own git settings can make git run programs, so only do this for code you trust." The focus starts on **Not now**.
+The reminders about uncommitted, unpushed and branch changes need git. Git hints are off until you trust a code folder. Until then Home shows only what it reads from the workspace, and one line that offers git hints. Press `t` there. A dialog names the code folder and its repository (for a linked work tree also the git folder it shares) and says: "Git hints make this tool run read-only git commands in this folder to count changes deepsec has not reviewed. A repository's own git settings can make git run programs, so only do this for code you trust." The focus starts on **Not now**.
 
-When you turn them on, the tool remembers the folder in its own config folder. It then uses only low-level read-only git commands, with the repository's hooks, filters and other configured programs switched off, and it never contacts a server. Hints go off again when the repository in that folder is replaced, and when you press `t` in the full list (`m`).
+When you turn them on, the tool remembers what the dialog showed, in its own config folder: the folder and its repository. If the folder or its repository changed while the dialog was open, nothing is saved. Git hints need git 2.45 or newer. The tool then uses only low-level read-only git commands, with the repository's hooks, filters and other configured programs switched off, and it never contacts a server. It reads only the repository you trusted. Hints go off again when the repository in that folder is replaced, and when you press `t` while they are on (on Home or in the full list).
 
 ### Recipes
 The row **recipes** on Home lists everyday situations. Each opens the right command with careful values filled in: at most 50 files for a review, high and critical findings for a re-check, and a first audit that stops before the AI reads files one by one. You can change every value in the form.
 
-The four checks of your changes ("Check my uncommitted changes", "Check what is staged", "Check what I am about to push", "Check this branch like a pull request") pass deepsec the exact list of files that the reminder counted: the files not reviewed in their current version and the unknown ones. Files already reviewed in this version are left out, so you do not pay for them twice. A check refuses to start when git could list only part of the files.
+The four checks of your changes ("Check my uncommitted changes", "Check what is staged", "Check what I am about to push", "Check this branch like a pull request") pass deepsec an exact list of files that the tool makes itself:
+
+- It takes the files not reviewed in their current version and the files that may have changed since their last review.
+- Files already reviewed in their current version are left out, so you do not pay for them twice.
+- Files it refuses to read or could not check are left out and counted (see Reminders).
+- One run passes at most 50 files. Run the check again for the next 50: the files reviewed in the first run drop out of the list.
+- A check refuses to start when git could list only part of the files, or when nothing is left to pass.
+
+"Investigate files that failed" works the same way for the files whose AI review failed. The list is made again when you press Run. If it changed since the Review, nothing starts and the Review shows the new list. The list file sits in the tool's cache folder and is removed when the run ends.
 
 ### Every paid step passes the review
-A recipe, the next step and every command end on the Review screen. It shows the exact command line and, for a paid run, who bills it; the focus then starts on the button that goes back. Nothing runs before you confirm there.
+A recipe, the next step and every command end on the Review screen. It shows the exact command line and, for a paid run, who bills it; the focus then starts on the button that goes back. For a check it also shows the recipe, how many files this run reads ("50 of 120 to read in this run") and how many are left out; `v` lists them all, with the reason for each file left out. Nothing runs before you confirm there.
 
 ## 2. The idea
 
@@ -61,13 +89,17 @@ Paid steps carry the cost mark `$` on Home. A step without the mark uses no AI. 
 - **Needs:** a repository you trust, and a model account.
 - **Costs:** one AI analysis of the repository, a few AI calls for extra patterns when coverage has gaps, then one AI investigation per flagged file. On a large repository the last part is by far the biggest.
 - **Leaves:** `.deepsec/` with `deepsec.config.ts`, `generated-matchers.ts`, `data/<project>/INFO.md`, setup progress in `data/<project>/setup/`, file records and run records. deepsec's `.gitignore` keeps the config, `INFO.md` and the generated patterns for you to commit, and keeps the results out of git.
-- **Repeat:** never. If it stops (error, ctrl+c, a limit), run `setup`: pick the recipe "Continue a setup that stopped".
+- **Repeat:** never. If it stops, continue it as the next step says (see `setup` below).
 - **Bound:** the recipe "First audit of this repository" sets `--through coverage` (Stop after: coverage), which stops before the per-file AI work. `--max-cost-usd` stops only the per-file part, and only when the model reports a cost (mistake 10). `--max-duration 2h` stops at a safe point.
 
 ### setup: continue an init that stopped
 - **Does:** picks up at the first step that is missing, stale or failed.
 - **Costs:** the steps it runs again. deepsec keys the repository analysis on the content of every file, so after any code change `setup` runs the paid repository analysis again.
-- **Repeat:** only to finish an interrupted init, and soon after it stopped. The recipe "Continue a setup that stopped" stops after coverage, like the first audit.
+- **Repeat:** only to finish an interrupted init, and soon after it stopped. What to do depends on where it stopped, as the next three points say.
+- **Stopped before its AI review** (an error, ctrl+c, the time limit): pick "Continue a setup that stopped". It runs `setup --through coverage` and stops after the coverage check, like the first audit.
+- **Stopped during its AI review** (a spending or time limit, an error, ctrl+c): the setup work is done. Do not run setup again. Pick "Investigate waiting files", and "Investigate files that failed" for the files that failed.
+- **Paused at the coverage check:** the first scan found too few places for the AI to read. deepsec prints the files to look at; read them first. Running setup again asks the AI for new matchers each time, which costs money. The next step opens this section instead of a paid recipe.
+- Once you run a full `scan` or a `process` after the stop, the tool stops suggesting setup and names the files those runs left.
 
 ### scan: find candidate spots with pattern rules
 - **Does:** runs the pattern rules over the project. Each new file with a hit gets a record with its candidates and status `pending` (waiting for AI).
@@ -80,7 +112,7 @@ Paid steps carry the cost mark `$` on Home. A step without the mark uses no AI. 
 - **Needs:** `scan` (or `init`) first.
 - **Costs:** one AI investigation per file. Files go in batches of 5 by default.
 - **Leaves:** findings, an entry in the file's analysis history, status `analyzed`, a run record.
-- **Repeat:** after a scan that found new waiting files, or after a run that stopped.
+- **Repeat:** after a scan that found new waiting files, or after a run that stopped (a new run takes what the stopped one left).
 - **Bound:** `--limit 50` (Most files to investigate), which the recipe "Investigate waiting files" sets. deepsec's FAQ says to run 50 files first to learn what a file costs with your model.
 
 ### Changes check: process with a list of changed files
@@ -89,7 +121,7 @@ Paid steps carry the cost mark `$` on Home. A step without the mark uses no AI. 
 - **Leaves:** the same as `process`, plus a scan run record. `--comment-out <file>` also writes a pull-request comment when there are new findings.
 - **Ignores:** `--limit` and `--filter`. The only bound is a shorter file list. deepsec skips tests, `dist`, `.md` files and similar unless you set `--no-ignore`.
 - **Exit code:** 0 when it found nothing new (or had nothing to check), 1 when it found something or a batch failed.
-- **Watch out:** `--diff <ref>` compares the ref with your working folder, not with HEAD as the help text says. `--diff-working` misses files you staged and did not edit again. The check recipes do not use these flags: they compute the list of files themselves and pass it with `--files-from`.
+- **Watch out:** `--diff <ref>` compares the ref with your working folder, not with HEAD as deepsec's help text says. `--diff-working` takes unstaged and new files and misses files you staged and did not edit again. The check recipes do not use these flags: they compute the list of files themselves, at most 50 per run, and pass it with `--files-from` and the code folder with `--root`.
 
 ### revalidate: re-check findings for false positives
 - **Does:** an AI agent reads each finding again, with the code and its git history, and gives a verdict: true positive, false positive, fixed, uncertain or duplicate.
@@ -128,7 +160,7 @@ All routines are **our suggestion**: deepsec's docs describe the steps, not when
 6. Read the findings screen, or pick "Write the report".
 
 ### Before a commit
-Pick the recipe "Check what is staged". It checks the staged files that are not reviewed in their current version. If you commit with `git commit -a`, pick "Check my uncommitted changes" instead: it also takes unstaged and new files. deepsec reads each file as it is in your folder, so a file you changed again after staging is read in its newer version. By hand, for staged, unstaged and new files together, from inside `.deepsec`:
+Pick the recipe "Check what is staged". It checks the staged files that are not reviewed in their current version, or may have changed since their last review, at most 50 per run. If you commit with `git commit -a`, pick "Check my uncommitted changes" instead: it also takes unstaged and new files. deepsec reads each file as it is in your folder, so a file you changed again after staging is read in its newer version. By hand, for staged, unstaged and new files together, from inside `.deepsec`:
 
     { git -C .. diff --name-only --diff-filter=AMRC HEAD; git -C .. ls-files --others --exclude-standard; } | deepsec process --files-from -
 
@@ -143,7 +175,7 @@ Pick the recipe "Check this branch like a pull request". It takes the files this
 A local habit is not a gate: it runs only when someone remembers it. For every pull request, set up the CI job from deepsec's own docs (`dist/docs/reviewing-changes.md` in the deepsec package, "This is the workflow we use to review our own PRs"). Keep its two jobs apart as shown there: the job that runs the pull request's code must not have write access.
 
 ### The weekly look
-1. `scan` (no AI cost). New files with pattern hits become waiting files.
+1. `scan` (no AI cost). New files with pattern hits become waiting files. A full scan also marks every file it matches as scanned again, so the next change check offers those files as "may have changed since their last review" and pays for them again.
 2. Pick "Investigate waiting files" for the waiting files.
 3. Step 2 does not read files that changed after their first investigation. For the commits of the week, run a changes check by hand: `deepsec process --diff '<commit>...HEAD'`, where `<commit>` is the last commit you checked. On a branch, "Check this branch like a pull request" does it for you.
 4. Pick "Re-check serious findings".
@@ -154,15 +186,25 @@ A local habit is not a gate: it runs only when someone remembers it. For every p
 2. Run `revalidate --force --filter <path of the fixed file>`. `--force` re-checks findings that already have a verdict; without it a fixed finding stays "true positive" for ever. The verdict becomes "fixed" when the agent sees the fix. The recipe "Re-check serious findings after a fix" does the same for every high and critical finding, also in files you did not touch, and costs that much more.
 3. A changes check on the file looks for new problems in the new code. It does not change the old verdict.
 
+### After a run stopped
+A run that stopped (ctrl+c, an error, out of credits) is never resumed by deepsec-tui. The next step on Home, `r` in Past runs and `r` in the run view after the stop all open a new run, and the Review shows it first. What the new run costs depends on the kind of run:
+
+- **A full `process` run:** the recipe "Finish an AI review that stopped" (`process --limit 50`). It continues with what is left: the waiting files, the failed ones and the ones the stopped run held. Finished files are not paid for again.
+- **A re-check (`revalidate`):** "Finish a re-check that stopped" (`--min-severity HIGH`). It skips findings that already have a verdict.
+- **A triage:** "Finish a triage that stopped". It skips findings already sorted. deepsec does not record which severity the stopped one sorted, so the form starts on deepsec's default.
+- **A change check:** the matching check, with its list made again now. deepsec keeps no list of the files of a check, and a check reads every file of its list again, also the ones the stopped run finished. A check of `--diff <ref>` runs again with the same ref. A list deepsec-tui cannot make again (paths you typed) opens the settings, and you choose the files again.
+
+A run started on another machine and quiet there for an hour counts as stopped. The line names the machine.
+
 ## 5. Common mistakes
 
 1. **Committing every day and never scanning.** **What happens:** the workspace describes the code as it was on the day of the audit. **Instead:** turn on git hints and act on the reminders, or check your changes before a commit or a push (section 4).
 2. **Scanning and never investigating.** **What happens:** `scan` only marks spots. No AI has read them, so there are no findings. **Instead:** follow `scan` with "Investigate waiting files".
 3. **Investigating and never re-checking.** **What happens:** the list holds the agent's first opinion, false positives included. **Instead:** pick "Re-check serious findings" after each `process` that added findings.
-4. **Believing a later full run looks again at files you changed.** **What happens:** `scan` updates a changed file's record but keeps its status `analyzed`, and `process` takes only waiting files. A changed file is never read again, and a file with no pattern hit is never read at all. **Instead:** run a changes check on the files you changed (recipes "Check my uncommitted changes", "Check what I am about to push", "Check this branch like a pull request"), or pick "Look at everything again with a new pass" (`process --reinvestigate <N>`), which pays for every file again, 50 at a time.
+4. **Believing a later full run looks again at files you changed.** **What happens:** `scan` updates a changed file's record but keeps its status `analyzed`, and `process` takes only waiting files. A changed file is never read again, and a file with no pattern hit is never read at all. **Instead:** run a changes check on the files you changed (recipes "Check my uncommitted changes", "Check what I am about to push", "Check this branch like a pull request"), or pick "Look at everything again with a new pass" (`process --reinvestigate <N>`), which pays for every file again, 50 at a time. The recipe continues the newest pass while files are left in it, and starts a new pass only when every file was read in the last one.
 5. **Using a changes check on a branch and getting the main branch's files too.** **What happens:** `--diff origin/main` compares the tip of `origin/main` with your working folder. Files that changed on main after you branched off, and your uncommitted files, are investigated and paid for. **Instead:** pick "Check this branch like a pull request", or use `--diff origin/main...HEAD` with three dots.
-6. **Re-running a changes check and paying twice.** **What happens:** a changes check investigates every listed file again, finished or not. **Instead:** run it once per set of changes. The check recipes leave out the files already reviewed in their current version; by hand, narrow a second run with `--files` to the files you changed since.
-7. **Resuming blindly after an interruption.** **What happens:** after ctrl+c the run is marked failed. Resuming it by its run id (`r` in Past runs, `--run-id`) skips the files that run held when it stopped. A changes check resumed without its file list turns into a normal `process` over all waiting files. **Instead:** run the same command again, as deepsec's FAQ says; the next step on Home suggests that too. A plain `process` picks up waiting, failed and abandoned files and does not pay again for finished ones. A changes check pays again for every file in its list, so shorten the list first.
+6. **Re-running a changes check and paying twice.** **What happens:** a changes check investigates every listed file again, finished or not. **Instead:** run it once per set of changes. The check recipes leave out the files already reviewed in their current version, and run again they take only the files not reviewed yet; by hand, narrow a second run with `--files` to the files you changed since.
+7. **Resuming blindly after an interruption.** **What happens:** after ctrl+c the run is marked failed. Resuming it by its run id (`--run-id`, typed in the settings) skips the files that run held when it stopped, and a changes check resumed without its file list turns into a normal `process` over all waiting files. deepsec-tui offers no resume. **Instead:** run the same command again, as deepsec's FAQ says; the next step on Home and `r` in Past runs and in the run view do that (section 4, "After a run stopped"). A plain `process` picks up waiting, failed and abandoned files and does not pay again for finished ones. A changes check pays again for every file in its list, so shorten the list first.
 8. **Running `enrich` without knowing that it commits and pushes.** **What happens:** a commit and a push to the remote's main branch (the enrich step above). **Instead:** leave it out, or read the git block on its Review screen first.
 9. **Reading `export` output and missing resolved findings.** **What happens:** findings checked as fixed, false positive, accepted risk or duplicate are left out by default, so a fix leaves no trace in the file. **Instead:** add `--include-resolved` when you want the full history.
 10. **Trusting a cost of zero.** **What happens:** deepsec records the cost the model reports. Some models report none: Pi models without prices (such as deepsec's pass-through Vercel AI Gateway models), and Codex models missing from deepsec's price table. The run then shows a cost of 0, and `--max-cost-usd` never stops it. **Instead:** read your provider's bill, and bound the work with `--limit` or a shorter file list.
@@ -183,7 +225,7 @@ places.
 | init or setup stopped | Continue a setup that stopped | `setup --through coverage` |
 | Files are waiting after a scan | Investigate waiting files | `process --limit 50` |
 | Some files failed in a run | Investigate files that failed | Run `process` again; it takes failed files back |
-| A run stopped partway | - | Run the same command again |
+| A run stopped partway | - | Run the same command again, without `--run-id` |
 | About to commit staged files | Check what is staged | `process --diff-staged` |
 | About to commit everything | Check my uncommitted changes | the command under "Before a commit" |
 | About to push | Check what I am about to push | `process --diff '@{u}...HEAD'` |
@@ -192,7 +234,7 @@ places.
 | New findings to trust or reject | Re-check serious findings | `revalidate --min-severity HIGH` |
 | All findings, all severities | - | `revalidate` |
 | You fixed a finding | Re-check serious findings after a fix | `revalidate --force --filter <file>` |
-| Changed code that was already investigated | Look at everything again with a new pass | `process --reinvestigate <N> --limit 50` |
+| Changed code that was already investigated | Look at everything again with a new pass | `process --reinvestigate <N> --limit 50`, with the N of an unfinished pass |
 | A summary to read | Write the report | `report` |
 | One file per finding to share | Save findings as markdown files | `export --format md-dir --out <own folder>` |
 | Fixed and rejected findings too | - | `export --include-resolved` |
@@ -200,7 +242,7 @@ places.
 
 ## 7. What this guide does not know
 
-- What deepsec really does comes from reading the code of deepsec 2.3.16 (`dist/cli.mjs`) and its bundled docs. None of it was confirmed by a real run, because a run costs money. That covers: a changed file keeping its `analyzed` status after `scan`; a changes check paying again for every listed file; `--limit` and `--filter` being ignored in a changes check; resuming by run id skipping that run's own files; `enrich` finding nothing to do after `process`; `--max-cost-usd` never stopping a run whose model reports no cost; `export` hiding duplicate findings; `setup` repeating the repository analysis after a code change; the fingerprint that decides whether a file is reviewed in its current version.
+- What deepsec really does comes from reading the code of deepsec 2.3.16 (`dist/cli.mjs`) and its bundled docs. None of it was confirmed by a real run, because a run costs money. That covers: a changed file keeping its `analyzed` status after `scan`; a changes check paying again for every listed file; `--limit` and `--filter` being ignored in a changes check; resuming by run id skipping that run's own files; `enrich` finding nothing to do after `process`; `--max-cost-usd` never stopping a run whose model reports no cost; `export` hiding duplicate findings; `setup` repeating the repository analysis after a code change; a setup paused at its coverage check asking the AI for new matchers again; the fingerprint that decides whether a file is reviewed in its current version; a full `scan` marking every matched file as scanned again; which files `--reinvestigate <N>` takes; a new run taking back the files of a stopped run, and of a run on another machine after an hour.
 - The git commands of section 4 (the `...` ranges, `git -C ..`) were tried with git in a test repository, not through deepsec.
 - The next step, the reminders and the recipes of deepsec-tui were tested with made-up workspaces and git repositories, not on a real project.
 - That deepsec sends nothing else over the network rests on its FAQ ("deepsec itself doesn't phone home"). We did not check every network call in the code.
