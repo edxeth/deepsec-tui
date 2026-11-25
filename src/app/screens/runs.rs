@@ -30,7 +30,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 use super::models::smart_match;
-use crate::advice::{Life, Rerun, rerun_of};
+use crate::advice::{Rerun, RunState, rerun_of};
 use crate::app::ctx::Ctx;
 use crate::app::draft::RecipeRef;
 use crate::app::draft::{Draft, ModelChoice};
@@ -48,30 +48,11 @@ use crate::ui::widgets::{
     Piece, context_clean, draw_empty, draw_lines, filter_context, list_row_clean, pane, pane_marks,
     scroll_offset,
 };
-use crate::workspace::{self, LoadWarning, RunKind, RunPhase, RunRecord};
+use crate::workspace::{self, LoadWarning, RunKind, RunRecord};
 
-/// The state shown in the State column.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum State {
-    /// The record says done: it finished, also after a stop request.
-    Done,
-    /// The record says error and its process is gone: stopped (deepsec
-    /// writes error on SIGINT and SIGTERM) or failed (on an exception,
-    /// 73040-73045); the record cannot tell which.
-    EndedEarly,
-    Running,
-    /// The record still says running and its process is gone: ended by
-    /// SIGKILL or another signal deepsec does not handle, or a crash.
-    Killed,
-    /// Recorded as running on another host (cleaned host name).
-    Elsewhere(String),
-    /// Recorded as running on another host and past deepsec's hour
-    /// (guidance::life_of): deepsec lets a new run take its files back, but
-    /// whether it still runs there is not known (cleaned host name).
-    ElsewhereOld(String),
-    /// A phase deepsec-tui does not know, or none (cleaned text).
-    Unknown(String),
-}
+/// The state shown in the State column: the one rule of [RunState] that
+/// Home's advice and the project picker use too.
+type State = RunState;
 
 /// One run, with every text from the record already cleaned.
 #[derive(Clone, Debug)]
@@ -88,6 +69,8 @@ struct RunRow {
     state: State,
     pid: Option<u64>,
     hostname: Option<String>,
+    /// The recorded host name, cleaned (for a run on another machine).
+    host: String,
     started: Option<i64>,
     ended: Option<i64>,
     files: Option<f64>,
@@ -143,7 +126,7 @@ impl RunsScreen {
             || [
                 r.id.as_str(),
                 r.kind_text.as_str(),
-                state_word(&r.state),
+                r.state.word(),
                 r.model.as_deref().unwrap_or(""),
             ]
             .iter()
@@ -201,7 +184,7 @@ impl RunsScreen {
         }
         // The process may have started or ended since the list was read; a
         // run whose record says error may still be going (see the module).
-        if !matches!(row.state, State::ElsewhereOld(_)) {
+        if row.state != State::ElsewhereOld {
             match run_life(row.pid, row.hostname.as_deref()) {
                 RunLife::Alive => {
                     return Action::warn(
@@ -386,10 +369,10 @@ fn offers_run(o: &Offer) -> bool {
 
 fn offer(r: &RunRow) -> Offer {
     match &r.state {
-        State::Running | State::Elsewhere(_) => return Offer::Live,
+        State::Running | State::Elsewhere => return Offer::Live,
         State::Done => return Offer::Nothing,
-        State::EndedEarly | State::Killed | State::ElsewhereOld(_) => {}
-        State::Unknown(_) => return Offer::Other,
+        State::EndedEarly | State::Killed | State::ElsewhereOld => {}
+        State::Other(_) | State::Unknown => return Offer::Other,
     }
     stopped_offer(
         r.kind.as_ref(),
@@ -528,7 +511,7 @@ impl RunsScreen {
             .and_then(short_local)
             .unwrap_or_else(|| dash.to_string());
         let (glyph, style) = state_look(&r.state, t);
-        let word = state_word(&r.state);
+        let word = r.state.word();
         let mut s = vec![
             cl(left(&started, 14, t)),
             cl(left(&r.kind_text, 12, t)),
@@ -571,24 +554,13 @@ fn right(text: &str, cells: usize, t: &Theme) -> String {
     format!("{}{v}", " ".repeat(cells.saturating_sub(width(&v))))
 }
 
-fn state_word(s: &State) -> &str {
-    match s {
-        State::Done => "done",
-        State::EndedEarly => "ended early",
-        State::Running | State::Elsewhere(_) => "running",
-        State::Killed => "killed",
-        State::ElsewhereOld(_) => "unfinished",
-        State::Unknown(p) => p,
-    }
-}
-
 fn state_look(s: &State, t: &Theme) -> (&'static str, Style) {
     match s {
         State::Done => (t.g.ok, t.ok()),
         State::EndedEarly => (t.g.err, t.err()),
-        State::Running | State::Elsewhere(_) => (t.g.running, t.fill()),
-        State::Killed | State::ElsewhereOld(_) => (t.g.unfinished, t.warn()),
-        State::Unknown(_) => ("?", t.text()),
+        State::Running | State::Elsewhere => (t.g.running, t.fill()),
+        State::Killed | State::ElsewhereOld => (t.g.unfinished, t.warn()),
+        State::Other(_) | State::Unknown => ("?", t.text()),
     }
 }
 
@@ -657,23 +629,12 @@ fn to_row(
     ascii: bool,
 ) -> RunRow {
     let c = |s: &str| clean_line(s, ascii).into_string();
-    let host = || c(r.hostname.as_deref().unwrap_or_default());
-    let state = match &r.phase {
-        Some(RunPhase::Done) => State::Done,
-        // deepsec's mark after SIGINT or SIGTERM while it goes on.
-        Some(RunPhase::Error) => match run_life(r.pid, r.hostname.as_deref()) {
-            RunLife::Alive => State::Running,
-            _ => State::EndedEarly,
-        },
-        // The same rule as the advice on Home.
-        Some(RunPhase::Running) => match guidance::life_of(&r, files, guidance::now_secs()) {
-            Life::Alive => State::Running,
-            Life::Dead => State::Killed,
-            Life::Elsewhere => State::Elsewhere(host()),
-            Life::ElsewhereOld => State::ElsewhereOld(host()),
-        },
-        Some(RunPhase::Other(p)) => State::Unknown(c(p)),
-        None => State::Unknown("unknown".into()),
+    // The same rule as the advice on Home and the project picker.
+    let state = match RunState::of(r.phase.as_ref(), || {
+        guidance::life_of(&r, files, guidance::now_secs())
+    }) {
+        State::Other(p) => State::Other(c(&p)),
+        s => s,
     };
     let s = &r.stats;
     let (files, outcome) = match &r.kind {
@@ -707,6 +668,7 @@ fn to_row(
         state,
         pid: r.pid,
         hostname: r.hostname.clone(),
+        host: c(r.hostname.as_deref().unwrap_or_default()),
         started,
         ended: r.completed_at.as_deref().and_then(parse_iso),
         files,
@@ -725,7 +687,8 @@ fn load(
     ascii: bool,
 ) -> Result<(Vec<RunRow>, Vec<LoadWarning>), String> {
     let list = workspace::list_runs(ws, project).map_err(|e| e.to_string())?;
-    // The file locks decide whether a run on another machine went quiet.
+    // The file locks decide whether a run on another machine is past
+    // deepsec's hour (guidance::life_of).
     let files = workspace::summarize_files(ws, project).ok();
     let rows = list
         .runs
@@ -1014,9 +977,10 @@ impl Screen for RunsScreen {
         }
         let action = match &r.state {
             State::Running => Some("still running in another terminal".to_string()),
-            State::Elsewhere(h) => Some(format!("running on {h}")),
-            State::ElsewhereOld(h) => Some(format!(
-                "recorded as running on {h}, which deepsec-tui cannot see; check it first, r runs it again here"
+            State::Elsewhere => Some(format!("running on {}", r.host)),
+            State::ElsewhereOld => Some(format!(
+                "recorded as running on {}, which deepsec-tui cannot see; check it first, r runs it again here",
+                r.host
             )),
             _ if offers_run(&offer(r)) => Some("r runs it again".to_string()),
             _ => None,
@@ -1058,7 +1022,7 @@ impl Screen for RunsScreen {
                     ),
                     (
                         g.unfinished.to_string(),
-                        "unfinished: recorded as running on another machine whose locks are an hour old; deepsec takes its files back."
+                        "not known: recorded as running on another machine whose locks are an hour old; deepsec-tui cannot see that machine, and deepsec lets a new run take its files back."
                             .to_string(),
                     ),
                     (
@@ -1509,7 +1473,7 @@ mod tests {
         // While the run holds a file lock younger than an hour
         // (here one not yet passed) it counts as running there; once its
         // locks are an hour old, deepsec takes its files back
-        // (isReclaimableLock, cli.mjs 72702-72718) and it is unfinished,
+        // (isReclaimableLock, cli.mjs 72702-72718) and whether it runs is not known,
         // as Home says.
         for (locked_at, running) in [
             ("2999-01-01T00:00:00.000Z", true),
@@ -1585,6 +1549,43 @@ mod tests {
                 offers,
                 "{phase}"
             );
+        }
+    }
+
+    // One rule for the state of a run (advice::RunState): a record that says
+    // error from another machine is running there while its file locks are
+    // younger than deepsec's hour, as Home's advice counts it, not ended early;
+    // once they are older, whether it runs is not known.
+    #[test]
+    fn an_error_record_from_another_host_follows_the_advice() {
+        for (locked_at, word) in [
+            ("2999-01-01T00:00:00.000Z", "running"),
+            ("2026-11-24T13:20:00.000Z", "not known"),
+        ] {
+            let (fx, ctx) = fixture();
+            let mut v = record(
+                PROC_ID,
+                "process",
+                "error",
+                "2026-11-24T13:15:02.000Z",
+                Some(dead_pid()),
+            );
+            v["hostname"] = json!("other-host.invalid");
+            write(&fx, &v);
+            let files = fx.runs.parent().unwrap().join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(
+                files.join("a.ts.json"),
+                json!({"filePath": "a.ts", "projectId": "web-store", "status": "processing",
+                    "lockedByRunId": PROC_ID, "lockedAt": locked_at, "findings": []})
+                .to_string(),
+            )
+            .unwrap();
+            let mut app = open(ctx);
+            let screen = render(&mut app, 120, 36).join("\n");
+            let row = screen.lines().find(|l| l.contains("process")).unwrap();
+            assert!(row.contains(word), "{locked_at}: {row}");
+            assert!(!row.contains("ended early"), "{locked_at}: {row}");
         }
     }
 

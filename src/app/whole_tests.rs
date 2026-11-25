@@ -189,7 +189,7 @@ fn world(d: Deco) -> World {
         &files.join(format!("src/{}.ts.json", d.seg("garbled"))),
         "{ not json",
     );
-    // Runs: an unfinished process run (dead pid), a done one, a scan, a
+    // Runs: a killed process run (dead pid), a done one, a scan, a
     // failed revalidate, one running on another host.
     let runs = data.join(&project).join("runs");
     let proc_cfg = json!({"agentType": "pi", "model": default_model,
@@ -1538,8 +1538,10 @@ fn field_help_is_on_the_context_line_and_in_help() {
 }
 
 /// Text renderings of Home for the record (brief: untrusted and full at 80x24 and 120x36; the
-/// loading state is written by home's own tests), plus the dialog, the full list and the guide, when
-/// DEEPSEC_TUI_SAVE_RENDERINGS names a folder. Plain world names (Deco::Long).
+/// loading state is written by home's own tests), plus the dialog, the full list, the guide, the
+/// recipes screen, the paid Review and Past runs, when DEEPSEC_TUI_SAVE_RENDERINGS names a folder
+/// (the run view's are written by run_view's save_run_view_renderings). Plain world names
+/// (Deco::Long).
 #[test]
 fn save_home_renderings() {
     if crate::gitfacts::testgit::git_or_skip("save_home_renderings").is_none() {
@@ -1551,8 +1553,18 @@ fn save_home_renderings() {
     let dir = PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     let w = world(Deco::Long);
-    let all = states();
+    let mut all = states();
+    all.push(("recipes-git-full", |a| {
+        trusted(a);
+        ch(a, 'g');
+        key(a, KeyCode::Enter);
+    }));
     for (file, state) in [
+        ("recipes-untrusted", "recipes-stub-empty"),
+        ("recipes-full", "recipes-git-full"),
+        ("review-paid-process", "review-process"),
+        ("past-runs", "past-runs"),
+        ("past-runs-remote", "past-runs-remote"),
         ("home-untrusted", "home"),
         ("home-full", "home-git-full"),
         ("trust-dialog", "trust-dialog"),

@@ -848,7 +848,7 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
     flag(
         "run-id",
         "Resume run with id",
-        "Continues an unfinished run with this id. deepsec-tui never fills it in; running the run again from Past runs is usually better.",
+        "Continues the stopped run with this id. deepsec-tui never fills it in; running the run again from Past runs is usually better.",
         Kind::Text(TextRule::Word),
         "start a new run",
         Advanced,

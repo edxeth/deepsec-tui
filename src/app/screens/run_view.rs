@@ -33,19 +33,11 @@ use crate::app::screens::review::ReviewScreen;
 use crate::app::screens::runs::{Offer, Previous, Rerunner, stopped_offer};
 use crate::deepsec::{CommandId, Values};
 use crate::run::disk::{DiskEvent, DiskWatchConfig, DiskWatcher};
-use crate::run::{ExitOutcome, Progress, RunControl, RunEvent, RunMode, Started};
+use crate::run::{ExitOutcome, Progress, RunControl, RunEvent, RunMode, STOP_GRACE, Started};
 use crate::ui::clean::clean_line;
 use crate::ui::widgets::context_parts;
 use crate::workspace::{RunKind, RunScope};
 
-/// SIGKILL follows the stop's SIGINT after this long (DESIGN.md §5
-/// "Stopping a run"). deepsec 2.3.16 marks the run record `error` at once on
-/// SIGINT or SIGTERM (flushActiveRuns, cli.mjs 48130-48152) but does not
-/// exit while another listener for the signal is installed (48146), and
-/// the one from signal-exit, loaded with the Pi agent's proper-lockfile, is
-/// one: it goes on with every remaining batch. The grace gives the handler
-/// time to write the record and a deepsec that does exit time to do so.
-const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How often the disk records are read.
 const DISK_INTERVAL: Duration = Duration::from_millis(500);
 /// Polls of the disk records after the child ended (its last writes).

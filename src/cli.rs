@@ -208,12 +208,20 @@ On Home:
   everyday cases (a first audit that stops before the AI reads files one by
   one, your uncommitted changes, what you are about to push); each opens with
   its settings filled in, and nothing runs before you confirm on its review.
-  The guide explains how deepsec works, step by step.
+  The guide explains how deepsec works, step by step. Home reads the project
+  again by itself when something changes (it looks every 2 seconds).
   Git hints (reminders about changed files deepsec has not reviewed, and the
   recipes that check them) are off until you trust a project's code folder
   with t on Home. The trust list is trusted.json in the presets folder. Only
-  then does deepsec-tui run read-only git commands there; it needs
-  git {git_major}.{git_minor} or newer.
+  then does deepsec-tui run read-only git commands there, only in the
+  repository that was trusted; it needs git {git_major}.{git_minor} or newer.
+
+Stopping a run:
+  esc or ctrl+c in the run view asks first. The stop sends SIGINT (deepsec
+  marks its run as ended) and SIGKILL 2 seconds later, because deepsec goes
+  on with its batches after an interrupt. The batch in progress is lost and
+  paid for. A SIGTERM or SIGHUP to deepsec-tui during a run ends it the same
+  way.
 
 Options:
 {options}
@@ -240,11 +248,15 @@ Environment:
   DEEPSEC_DATA_ROOT    deepsec's data folder, relative to the workspace; else data.
   DEEPSEC_DATA_BRANCH  Branch that enrich pushes, shown on its review; else main.
   XDG_CONFIG_HOME      Presets and trusted.json live in $XDG_CONFIG_HOME/deepsec-tui
-                       (an absolute path), else ~/.config/deepsec-tui.
+                       (an absolute path), else ~/.config/deepsec-tui. The
+                       folder may be a link to a folder of your own.
   XDG_CACHE_HOME       The file lists that recipes pass to deepsec are written to
                        $XDG_CACHE_HOME/deepsec-tui/lists (an absolute path),
                        else ~/.cache/deepsec-tui/lists; each is removed after
-                       its run.
+                       its run. Pull-request comments without a path of your
+                       own go to pr-comment-*.md files in that cache folder,
+                       one per run; they are never removed, so delete them
+                       when you no longer need them.
   NO_COLOR             Set and not empty: draw without colour, like --no-color.
   DEEPSEC_TUI_ASCII    1: draw with ASCII, like --ascii. ASCII is also used with
                        TERM=linux or dumb, a locale that is not UTF-8, or a zh,

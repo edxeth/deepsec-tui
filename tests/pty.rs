@@ -649,12 +649,21 @@ fn sigterm_during_a_monitored_run_ends_the_child() {
     assert_restored(&pty);
 }
 
-// An app killed with SIGKILL (no handler, no destructor)
-// does not leave its monitored child running: the child has SIGTERM as its
-// parent-death signal (Linux; validation D6).
+/// A fake deepsec that behaves as deepsec 2.3.16 with the Pi agent: it
+/// notes SIGINT, SIGTERM and SIGHUP and goes on (its shutdown handler marks
+/// the run record and does not exit while signal-exit also listens, cli.mjs
+/// 48140-48152), so only SIGKILL ends it before its 30 s are up.
+const GOES_ON: &str = "#!/bin/sh\necho $$ > \"$DEEPSEC_LOG\"\ntrap 'echo INT >> \"$DEEPSEC_LOG\"' INT\ntrap 'echo TERM >> \"$DEEPSEC_LOG\"' TERM\ntrap 'echo HUP >> \"$DEEPSEC_LOG\"' HUP\necho CHILD-STARTED\ni=0\nwhile [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\nexit 0\n";
+
+// An app killed with SIGKILL (no handler, no destructor) does not leave its
+// monitored child running, also when the child, as deepsec with the Pi
+// agent, answers SIGTERM by marking its record and going on: the parent-death
+// signal of a monitored child is SIGKILL (Linux; validation D6, owner's
+// decision 2026-11-25). This test used to expect TERM from a fake that exits
+// on it; that premise was wrong for the real deepsec.
 #[test]
 fn sigkill_of_the_app_ends_the_monitored_child() {
-    let fx = fixture(SLOW);
+    let fx = fixture(GOES_ON);
     let pty = open_pty();
     let mut app = spawn(&fx, &pty, Stdio::null(), &[]);
     wait_for("first draw", || drawn(&pty));
@@ -662,10 +671,49 @@ fn sigkill_of_the_app_ends_the_monitored_child() {
     let pid = child_pid(&fx);
     app.0.kill().unwrap();
     app.0.wait().unwrap();
-    // The fake runs 30 s unless a signal ends it; wait_for gives up at 20 s.
+    // The fake runs 30 s unless SIGKILL ends it; wait_for gives up at 20 s.
     wait_for("child end", || !alive(pid));
-    let text = std::fs::read_to_string(fx.root.join("log")).unwrap();
-    assert!(text.contains("TERM"), "{text}");
+    let text = log_text(&fx);
+    assert!(!text.contains("TERM"), "{text}");
+}
+
+/// The app gets end (SIGTERM or a hang-up) during a monitored run of a
+/// deepsec that goes on after signals. It must end the child as the stop
+/// does: SIGINT first (deepsec writes its mark), SIGKILL after the stop's
+/// 2 s grace, never SIGTERM, and exit well before the old 5 s wait.
+fn app_end_stops_the_run_like_the_stop(end: fn(&mut Pty, &AppProc), code: i32) {
+    let fx = fixture(GOES_ON);
+    let mut pty = open_pty();
+    let mut app = spawn(&fx, &pty, Stdio::null(), &[]);
+    wait_for("first draw", || drawn(&pty));
+    launch_scan(&pty);
+    let pid = child_pid(&fx);
+    let start = Instant::now();
+    end(&mut pty, &app);
+    let status = wait_exit_within(&mut app, Duration::from_millis(4500));
+    assert_eq!(status.code(), Some(code), "{status:?}");
+    assert!(
+        start.elapsed() >= Duration::from_millis(1500),
+        "the child got no grace after the interrupt: {:?}",
+        start.elapsed()
+    );
+    wait_for("child end", || !alive(pid));
+    let text = log_text(&fx);
+    assert!(text.contains("INT"), "{text}");
+    assert!(!text.contains("TERM"), "{text}");
+}
+
+// DESIGN.md §5 "Stopping a run": a SIGTERM to the app ends a monitored
+// deepsec with the stop's sequence (SIGINT, 2 s, SIGKILL).
+#[test]
+fn sigterm_of_the_app_stops_a_run_that_goes_on_like_the_stop() {
+    app_end_stops_the_run_like_the_stop(sigterm, 143);
+}
+
+// The same when the terminal goes away (SIGHUP to the app).
+#[test]
+fn hang_up_of_the_app_stops_a_run_that_goes_on_like_the_stop() {
+    app_end_stops_the_run_like_the_stop(hang_up, 129);
 }
 
 /// Close the terminal under a running app and require an orderly end

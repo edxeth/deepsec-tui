@@ -165,6 +165,82 @@ pub enum Life {
     ElsewhereOld,
 }
 
+/// The state of a recorded run: one rule for Home's advice, Past runs and
+/// the project picker, so the words mean the same everywhere. While a run's
+/// deepsec process lives it is running, whatever its record says (deepsec
+/// writes `error` into the record of an interrupted run before the process
+/// ends, and `done` later; real run 2026-11-25). Once the process is gone
+/// the record decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunState {
+    /// The record says done: it finished, also after a stop request.
+    Done,
+    /// The record says running or error and its process lives here.
+    Running,
+    /// The record says running or error on another machine, younger than
+    /// deepsec's hour ([Life::Elsewhere]): counted as running.
+    Elsewhere,
+    /// The same past deepsec's hour ([Life::ElsewhereOld]): whether it
+    /// still runs is not known; deepsec lets a new run take its files back.
+    ElsewhereOld,
+    /// The record says error and its process is gone: stopped or failed;
+    /// the record cannot tell which.
+    EndedEarly,
+    /// The record still says running and its process is gone: ended by
+    /// SIGKILL or another signal deepsec does not handle, or a crash.
+    Killed,
+    /// A phase deepsec-tui does not know (raw text).
+    Other(String),
+    /// No phase in the record.
+    Unknown,
+}
+
+impl RunState {
+    /// The state of a run whose record says `phase`; `life` is asked
+    /// only for a record that says running or error.
+    pub fn of(phase: Option<&RunPhase>, life: impl FnOnce() -> Life) -> RunState {
+        match phase {
+            Some(RunPhase::Done) => RunState::Done,
+            Some(p @ (RunPhase::Running | RunPhase::Error)) => match (life(), p) {
+                (Life::Alive, _) => RunState::Running,
+                (Life::Elsewhere, _) => RunState::Elsewhere,
+                (Life::ElsewhereOld, _) => RunState::ElsewhereOld,
+                (Life::Dead, RunPhase::Error) => RunState::EndedEarly,
+                (Life::Dead, _) => RunState::Killed,
+            },
+            Some(RunPhase::Other(p)) => RunState::Other(p.clone()),
+            None => RunState::Unknown,
+        }
+    }
+
+    /// The word for the state (an unknown phase is shown as written).
+    pub fn word(&self) -> &str {
+        match self {
+            RunState::Done => "done",
+            RunState::Running | RunState::Elsewhere => "running",
+            RunState::ElsewhereOld => "not known",
+            RunState::EndedEarly => "ended early",
+            RunState::Killed => "killed",
+            RunState::Other(p) => p,
+            RunState::Unknown => "unknown",
+        }
+    }
+
+    /// Running here or on another machine within deepsec's hour.
+    pub fn is_running(&self) -> bool {
+        matches!(self, RunState::Running | RunState::Elsewhere)
+    }
+
+    /// Ended without finishing, or past deepsec's hour on another machine:
+    /// a run to run again.
+    pub fn is_unfinished(&self) -> bool {
+        matches!(
+            self,
+            RunState::EndedEarly | RunState::Killed | RunState::ElsewhereOld
+        )
+    }
+}
+
 /// Git facts as plain numbers, built by the git reader. Every file set is
 /// the exact set the matching recipe passes to deepsec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1266,20 +1342,12 @@ pub fn run_facts(
     life: impl Fn(&RunRecord) -> Life,
     files: Option<&FileSummary>,
 ) -> RunFacts {
-    // The process is the authority while it lives, the record once it is
-    // gone (real run: deepsec writes "error" into the record of an
-    // interrupted run while its process still lives, and "done" later).
-    // A record from another machine follows deepsec's lock rule (Life).
-    let unfinished = |r: &RunRecord| match r.phase {
-        Some(RunPhase::Running | RunPhase::Error) => {
-            matches!(life(r), Life::Dead | Life::ElsewhereOld)
-        }
-        _ => false,
-    };
-    let is_running = |r: &&RunRecord| {
-        matches!(r.phase, Some(RunPhase::Running | RunPhase::Error))
-            && matches!(life(r), Life::Alive | Life::Elsewhere)
-    };
+    // The state of each run follows the one rule (RunState::of): the
+    // process while it lives, the record once it is gone; a record from
+    // another machine follows deepsec's lock rule (Life).
+    let state = |r: &RunRecord| RunState::of(r.phase.as_ref(), || life(r));
+    let unfinished = |r: &RunRecord| state(r).is_unfinished();
+    let is_running = |r: &&RunRecord| state(r).is_running();
     let running = runs.iter().filter(is_running).count();
     let running_elsewhere = runs
         .iter()

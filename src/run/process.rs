@@ -32,6 +32,17 @@ pub const PI_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
 /// this many bytes so a child cannot grow memory without a newline.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 
+/// How long a monitored deepsec gets after the SIGINT of a stop before
+/// SIGKILL (DESIGN.md §5 "Stopping a run"). The run view's stop and the
+/// app's own end (SIGTERM, SIGHUP, a lost terminal, src/tui.rs) use the same
+/// sequence. deepsec 2.3.16 marks the run record `error` at once on SIGINT
+/// or SIGTERM (flushActiveRuns, cli.mjs 48130-48152) but does not exit while
+/// another listener for the signal is installed (48146), and the one from
+/// signal-exit, loaded with the Pi agent's proper-lockfile, is one: it goes
+/// on with every remaining batch. The grace gives the handler time to write
+/// the record and a deepsec that does exit time to do so.
+pub const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// After the child exits, how long to keep reading output still in the pipe
 /// (a grandchild can hold the write end open) before the exit event is sent.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
@@ -149,13 +160,15 @@ impl RunPlan {
         }
     }
 
-    fn command(&self) -> Command {
+    /// The child's command; `parent_death` is the signal it gets when this
+    /// process dies (see [`end_with_parent`]).
+    fn command(&self, parent_death: libc::c_int) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args).current_dir(&self.cwd);
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        end_with_parent(&mut cmd);
+        end_with_parent(&mut cmd, parent_death);
         cmd
     }
 
@@ -201,7 +214,9 @@ impl RunPlan {
         use std::os::fd::AsRawFd;
         let tty = handoff::controlling_tty();
         let tty_fd = tty.as_ref().map(AsRawFd::as_raw_fd);
-        let mut cmd = self.command();
+        // A hand-over child owns the terminal and is seen there; it keeps
+        // SIGTERM as its parent-death signal (see end_with_parent).
+        let mut cmd = self.command(libc::SIGTERM);
         cmd.stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
@@ -258,7 +273,9 @@ impl RunPlan {
     fn spawn_monitored(&self) -> io::Result<RunHandle> {
         let (out_reader, out_writer) = io::pipe()?;
         let (err_reader, err_writer) = io::pipe()?;
-        let mut cmd = self.command();
+        // Nobody would see a monitored child that outlives the app, and
+        // deepsec goes on after SIGTERM: SIGKILL (see end_with_parent).
+        let mut cmd = self.command(libc::SIGKILL);
         cmd.stdin(Stdio::null())
             .stdout(out_writer)
             .stderr(err_writer)
@@ -458,15 +475,23 @@ impl RunControl {
     }
 }
 
-/// The child gets SIGTERM when this process dies, also by SIGKILL, which
-/// runs no handler and no destructor (validation D6). A command that
-/// installs no handler (scan) dies of it. deepsec's process and revalidate
-/// only mark their run record `error` on it (flushActiveRuns, cli.mjs
+/// The child gets `sig` when this process dies, also by SIGKILL, which
+/// runs no handler and no destructor (validation D6). Every orderly exit of
+/// the app ends the child itself (the run view's stop, src/tui.rs), so this
+/// is the case of an app killed with SIGKILL only.
+///
+/// A monitored child gets SIGKILL: deepsec's process and revalidate only
+/// mark their run record `error` on SIGTERM (flushActiveRuns, cli.mjs
 /// 48130-48152) and, with the Pi agent loaded, go on with their remaining
 /// batches to the end (they exit only when no other listener for the signal
-/// is installed, 48146; real run 2026-11-25). Every orderly exit of the
-/// app ends the child itself (the run view's stop, src/tui.rs), so this is
-/// the case of an app killed with SIGKILL only.
+/// is installed, 48146; real run 2026-11-25), unseen and paid for. SIGKILL
+/// leaves the record saying `running` with a dead pid, which Past runs
+/// shows as killed and the next `process` takes back.
+///
+/// A hand-over child (init, setup) gets SIGTERM: it owns the terminal, so
+/// it stays in view, and SIGTERM lets it clean up (its setup lock). Its
+/// process phase has the same handler, though (the setup workflow calls the
+/// same process function, cli.mjs 76864 and 77319), so there it goes on too.
 ///
 /// Linux only: `prctl(PR_SET_PDEATHSIG)`. The signal is sent when the
 /// *thread* that spawned the child ends, not only the process: the app
@@ -480,14 +505,14 @@ impl RunControl {
 /// macOS an app killed with SIGKILL still leaves the child running; every
 /// other exit (quit, SIGTERM, SIGHUP, panic, a lost terminal) ends it.
 #[cfg(target_os = "linux")]
-fn end_with_parent(cmd: &mut Command) {
+fn end_with_parent(cmd: &mut Command, sig: libc::c_int) {
     let parent = std::process::id();
     // SAFETY: the closure runs in the forked child before exec and only
     // calls prctl and getppid, which are async-signal-safe; it allocates
     // nothing (from_raw_os_error builds the error without allocating).
     unsafe {
         cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, sig) != 0 {
                 return Err(io::Error::last_os_error());
             }
             // The race check: when the parent died between fork and prctl,
@@ -503,7 +528,7 @@ fn end_with_parent(cmd: &mut Command) {
 
 /// See the Linux version: no parent-death signal outside Linux.
 #[cfg(not(target_os = "linux"))]
-fn end_with_parent(_cmd: &mut Command) {}
+fn end_with_parent(_cmd: &mut Command, _sig: libc::c_int) {}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

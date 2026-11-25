@@ -1373,6 +1373,35 @@ fn all_states() -> Vec<(&'static str, Fx, App)> {
 
 const SIZES: [(u16, u16); 4] = [(80, 24), (100, 30), (120, 36), (160, 40)];
 
+/// Text renderings of the run view for the record (running, the stop dialog, stopping, stopped,
+/// done and done with findings at 80x24 and 120x36), when DEEPSEC_TUI_SAVE_RENDERINGS names a
+/// folder (Home and the other screens: whole_tests::save_home_renderings).
+#[test]
+fn save_run_view_renderings() {
+    let Some(dir) = std::env::var_os("DEEPSEC_TUI_SAVE_RENDERINGS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let keep = [
+        "running",
+        "stop-dialog",
+        "stopping",
+        "stopped",
+        "done",
+        "findings",
+    ];
+    for (name, _fx, mut app) in all_states() {
+        if !keep.contains(&name) {
+            continue;
+        }
+        for (w, h) in [(80u16, 24u16), (120, 36)] {
+            let s = screen(&mut app, w, h).join("\n");
+            std::fs::write(dir.join(format!("run-{name}-{w}x{h}.txt")), s + "\n").unwrap();
+        }
+    }
+}
+
 // DESIGN.md §4 Clip rule, §8.7, §8.11: every state of the run view
 // (start, running, stop dialog, stopping, each end state, nothing to do,
 // commands with no batches) at every size: nothing cut without the

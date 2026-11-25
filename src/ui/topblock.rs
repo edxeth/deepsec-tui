@@ -1,7 +1,7 @@
 //! The top block of Home (DESIGN.md §8.1): up to four one-row lines above
 //! the command list, each a marker, a text and an optional key hint. Home
-//! feeds it the code folder and the last or unfinished run today; the
-//! 'what now' lines share it later (docs/SCREENS.md, "The top block").
+//! feeds it the next step, the reminders and the code folder
+//! (docs/SCREENS.md, "The top block").
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

@@ -26,7 +26,7 @@ use crate::ui::widgets::{
     Piece, context_clean, draw_empty, draw_lines, filter_context, list_row_clean, pane, pane_marks,
     scroll_offset, tilde,
 };
-use crate::workspace::{self, ProjectSummary, RunPhase, RunRecord, Verdict, Workspace};
+use crate::workspace::{self, ProjectSummary, RunRecord, Verdict, Workspace};
 
 /// Column widths of DESIGN.md §8.2.
 const ID_W: usize = 24;
@@ -377,25 +377,13 @@ fn describe_run(r: &RunRecord) -> String {
         .as_deref()
         .map(crate::ui::time::iso_short_local)
         .unwrap_or_else(|| "unknown time".into());
-    // The words of Past runs. The process outranks its record while it
-    // lives (deepsec writes "error" before an interrupted run's process
-    // ends); a run on another machine cannot be checked and keeps "running".
-    let gone = || {
-        matches!(
-            crate::app::launch::run_life(r.pid, r.hostname.as_deref()),
-            crate::app::launch::RunLife::Dead
-        )
-    };
-    let state = match &r.phase {
-        Some(RunPhase::Done) => "done".to_string(),
-        // A stop and a failure cannot be told apart.
-        Some(RunPhase::Error) if gone() => "ended early".to_string(),
-        Some(RunPhase::Running) if gone() => "killed".to_string(),
-        Some(RunPhase::Error | RunPhase::Running) => "running".to_string(),
-        Some(RunPhase::Other(s)) => s.clone(),
-        None => "unknown state".to_string(),
-    };
-    format!("{kind}, {when}, {state}")
+    // The words of Past runs and Home's advice, by the same rule. The picker
+    // reads no file records, so a run on another machine counts as running
+    // there (deepsec's hour is measured on its file locks).
+    let state = crate::advice::RunState::of(r.phase.as_ref(), || {
+        crate::app::guidance::life_of(r, None, crate::app::guidance::now_secs())
+    });
+    format!("{kind}, {when}, {}", state.word())
 }
 
 /// The word of a check result (DESIGN.md §3 Check result, 120+ columns).

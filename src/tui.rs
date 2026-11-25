@@ -19,7 +19,7 @@ use ratatui::backend::CrosstermBackend;
 
 use crate::app::draft::Draft;
 use crate::app::{App, Outcome};
-use crate::run::{ExitOutcome, RunControl, StdoutCopy};
+use crate::run::{ExitOutcome, RunControl, STOP_GRACE, StdoutCopy};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -190,7 +190,7 @@ fn start_watchdog() {
                 match since {
                     Some((s, at)) if s == sig => {
                         if at.elapsed() >= Duration::from_secs(1) {
-                            end_watched_children(sig, Duration::from_secs(5));
+                            end_watched_children();
                             restore();
                             std::process::exit(128 + sig);
                         }
@@ -311,7 +311,8 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Monitored children that a SIGTERM or SIGHUP to the app must end too.
+/// Monitored children that the app's own end (SIGTERM, SIGHUP, a lost
+/// terminal, a terminal error) must end too.
 static WATCHED: Mutex<Vec<(u64, RunControl)>> = Mutex::new(Vec::new());
 static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
 
@@ -333,9 +334,9 @@ impl Drop for ChildWatch {
 /// The hook for the live run view (docs/SCREENS.md): call it with
 /// `handle.control()` right after a monitored child started, and keep the
 /// guard as long as the child runs. When the app gets SIGTERM or SIGHUP,
-/// the event loop passes the same signal to the child's process group,
-/// waits up to 5 s for it to end (then SIGKILL), restores the terminal and
-/// exits with 128 + the signal.
+/// the event loop ends the child as the run view's stop does (see
+/// [`end_watched_children`]), restores the terminal and exits with 128 +
+/// the signal.
 pub fn watch_child(control: RunControl) -> ChildWatch {
     let id = NEXT_WATCH.fetch_add(1, Ordering::SeqCst);
     WATCHED
@@ -345,9 +346,13 @@ pub fn watch_child(control: RunControl) -> ChildWatch {
     ChildWatch { id }
 }
 
-/// Pass sig to every watched monitored child, then wait for them to end:
-/// up to grace, then SIGKILL and a last short wait.
-pub fn end_watched_children(sig: i32, grace: Duration) {
+/// Ends every watched monitored child with the stop's sequence (DESIGN.md
+/// §5 "Stopping a run"): SIGINT to its process group, so deepsec writes its
+/// `error` mark, up to STOP_GRACE for it to end, then SIGKILL and a last
+/// short wait. Not the app's own signal: deepsec answers SIGTERM as it
+/// answers SIGINT and then, with the Pi agent, goes on with every remaining
+/// batch, so a longer wait would only run (and pay for) more batches.
+pub fn end_watched_children() {
     let list: Vec<RunControl> = WATCHED
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -361,7 +366,7 @@ pub fn end_watched_children(sig: i32, grace: Duration) {
             // SAFETY: killpg only sends a signal; the group is the child's own
             // (it was started with process_group(0)) and it has not been reaped.
             unsafe {
-                libc::killpg(pgid, sig);
+                libc::killpg(pgid, libc::SIGINT);
             }
         }
     }
@@ -371,7 +376,7 @@ pub fn end_watched_children(sig: i32, grace: Duration) {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    wait_all(grace);
+    wait_all(STOP_GRACE);
     for c in &list {
         if c.try_wait().is_none() {
             let _ = c.kill();
@@ -445,7 +450,7 @@ pub fn run(app: App) -> io::Result<Exit> {
     LOOP_RUNNING.store(false, Ordering::SeqCst);
     EXITING.store(true, Ordering::SeqCst);
     if result.is_err() {
-        end_watched_children(libc::SIGTERM, Duration::from_secs(5));
+        end_watched_children();
     }
     result
 }
@@ -463,16 +468,16 @@ fn event_loop(mut app: App) -> io::Result<Exit> {
         }
         let sig = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
         if sig != 0 {
-            // Pass the signal on to a monitored child, wait for it, then
-            // restore (Tui drop) and exit.
+            // End a monitored child as the stop does, then restore (Tui
+            // drop) and exit.
             EXITING.store(true, Ordering::SeqCst);
-            end_watched_children(sig, Duration::from_secs(5));
+            end_watched_children();
             return Ok(Exit::Signal(sig));
         }
         let hang_up = || {
             test_stall();
             EXITING.store(true, Ordering::SeqCst);
-            end_watched_children(libc::SIGHUP, Duration::from_secs(5));
+            end_watched_children();
             Ok(Exit::Signal(libc::SIGHUP))
         };
         if !input.alive(Duration::ZERO)? {

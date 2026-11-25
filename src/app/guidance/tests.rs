@@ -502,7 +502,7 @@ fn a_live_run_or_setup_elsewhere_gives_wait() {
 
 // Real run: deepsec writes "error" into the run record after an interrupt while its
 // process still lives, and "done" later. The process is the authority while it lives (wait),
-// the record once it is gone (the run is unfinished; a "running" record with no process too).
+// the record once it is gone (the run ended early; a "running" record with no process was killed).
 #[test]
 fn a_live_process_outranks_its_error_record_and_a_dead_one_does_not() {
     let Some(fx) = Fx::new_or_skip(

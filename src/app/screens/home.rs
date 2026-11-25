@@ -165,8 +165,8 @@ const ROWS: &[Row] = &[
         group: "Read results",
         entry: Entry::PastRuns,
         label: "past runs",
-        desc: "See past runs, run unfinished ones again",
-        summary: "Every run of this project with its cost; an unfinished run can be run again as a new run that takes what is left.",
+        desc: "See past runs, run stopped ones again",
+        summary: "Every run of this project with its cost; one that ended early or was killed can be run again as a new run that takes what is left.",
     },
     Row {
         group: "Read results",
