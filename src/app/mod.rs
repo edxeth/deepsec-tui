@@ -6,6 +6,7 @@ pub mod config_route;
 pub mod ctx;
 pub mod draft;
 pub mod git_scope;
+pub mod guidance;
 pub mod input;
 pub mod keys;
 pub mod launch;
@@ -469,6 +470,12 @@ impl App {
             return Outcome::Quit(QUIT_CODE);
         }
         let id = self.top_id();
+        let resumed = self.with_top(|s, ctx| s.on_resume(ctx));
+        if let o @ (Outcome::Quit(_) | Outcome::Handoff(_) | Outcome::Print(_)) =
+            self.apply(id, resumed)
+        {
+            return o;
+        }
         let a = match value {
             Some(v) => self.with_top(|s, ctx| s.on_return(v, ctx)),
             None => Action::None,
@@ -634,7 +641,9 @@ impl App {
         self.help = None;
         self.note_page = None;
         self.note = Some(handover_note(&self.ctx.theme, plan, &exit));
-        Outcome::Continue
+        let id = self.top_id();
+        let resumed = self.with_top(|s, ctx| s.on_resume(ctx));
+        self.apply(id, resumed)
     }
 
     pub fn draw(&mut self, f: &mut Frame) {

@@ -66,6 +66,12 @@ pub enum KeyId {
     Rename,
     Owners,
     Force,
+    /// Home: open what the next step names.
+    NextStep,
+    /// Home: the full list of the next step and the reminders.
+    AllHints,
+    /// Home and the hints list: turn git hints on (after asking) or off.
+    GitHints,
 }
 
 /// What the table says about one key.
@@ -329,6 +335,24 @@ impl KeyId {
                 "force stop",
                 "While stopping: stop now. The batches in progress are lost.",
             ),
+            KeyId::NextStep => d(
+                "w",
+                "w",
+                "next step",
+                "Open what the next step names: a ready-made check with its settings filled in, or the screen to look at. Nothing runs before you confirm on the review screen.",
+            ),
+            KeyId::AllHints => d(
+                "m",
+                "m",
+                "all hints",
+                "Show the next step and every reminder in a list; enter on a line opens what it names.",
+            ),
+            KeyId::GitHints => d(
+                "t",
+                "t",
+                "git hints",
+                "Turn git hints on or off for this project. Turning them on asks first: the tool then runs read-only git commands in the code folder.",
+            ),
         }
     }
 
@@ -399,6 +423,9 @@ impl KeyId {
             KeyId::Pick => enter,
             KeyId::Rename => ch('n'),
             KeyId::Owners => ch('o'),
+            KeyId::NextStep => ch('w'),
+            KeyId::AllHints => ch('m'),
+            KeyId::GitHints => ch('t'),
         }
     }
 }
@@ -468,7 +495,10 @@ pub fn horizontal(ev: &KeyEvent) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [KeyId; 46] = [
+    const ALL: [KeyId; 49] = [
+        KeyId::NextStep,
+        KeyId::AllHints,
+        KeyId::GitHints,
         KeyId::Save,
         KeyId::Cancel,
         KeyId::F1Help,

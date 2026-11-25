@@ -446,11 +446,9 @@ mod tests {
         ));
         app.wait_jobs();
         assert_eq!(app.titles(), vec!["Home"]);
-        // Home's top block says why (DESIGN.md §8.1).
+        // Home's top block says what to do first (DESIGN.md §8.1): here deepsec
+        // itself is missing, which the advice names before the workspace.
         let home = rows(&mut app, 80, 24).join("\n");
-        assert!(
-            home.contains("No deepsec workspace here. Only init works."),
-            "{home}"
-        );
+        assert!(home.contains("Next: deepsec is not installed"), "{home}");
     }
 }

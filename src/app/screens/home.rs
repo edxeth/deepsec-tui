@@ -1,19 +1,43 @@
-//! Home (DESIGN.md §8.1): the top block (code folder, last or unfinished
-//! run), the commands grouped with cost marks from the command table, and
-//! the summary of the selected one on the context line.
+//! Home (DESIGN.md §8.1): the top block ('what now': the next step, the
+//! reminders, the code folder), the commands grouped with cost marks from
+//! the command table, and the summary of the selected one on the context
+//! line.
+//!
+//! The top block comes from `app::guidance` (a background job: workspace
+//! facts first, git facts only for a trusted code folder). It is gathered
+//! when Home is entered, when Home is on top again (a screen above it left,
+//! a hand-over ended) and when the project changes; an update of an older
+//! request is dropped.
+//!
+//! # The top block at small sizes (decision)
+//!
+//! The block takes up to four rows, in this order: the next step, the
+//! reminders in their order (the git-hints offer and the "reading git" line
+//! are reminders here), the code folder. When the lines do not fit, the
+//! last row says how many more there are and m opens the full list; so the
+//! code folder goes first, then the last reminders, and the next step stays.
+//! The command list keeps at least `MIN_LIST_ROWS` rows; when the body is
+//! too short for that and four top rows, the block gives up rows (never the
+//! next step). The list scrolls by its own rule (`scroll_offset`), which
+//! keeps the selected row in view. At 80 x 24 the block keeps its four
+//! rows and the list scrolls.
 
 use std::any::Any;
+use std::path::PathBuf;
 
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use super::hints::{HintsScreen, TrustChoice, TrustDialog};
 use super::{
-    ProjectChosen, findings::FindingsScreen, projects::ProjectsScreen, run_view, runs::RunsScreen,
-    start_command,
+    ProjectChosen, findings::FindingsScreen, guide::GuideScreen, projects::ProjectsScreen,
+    recipes::RecipesScreen, run_view, runs::RunsScreen, start_command,
 };
+use crate::advice;
 use crate::app::ctx::Ctx;
+use crate::app::guidance::{self, GitHints, Guidance, Request, Update};
 use crate::app::keys::{KeyId, apply_nav, nav};
 use crate::app::screen::{Action, Msg, Screen};
 use crate::deepsec::{CommandId, ModelUse};
@@ -23,7 +47,11 @@ use crate::ui::topblock::{self, Mark, TopLine};
 use crate::ui::widgets::{
     draw_lines, list_row_cols, pane, pane_marks, row_area, scroll_offset, tilde,
 };
-use crate::workspace::{self, ProjectSummary, RunPhase, RunRecord};
+use crate::workspace::{self, ProjectSummary};
+
+/// Rows the command list keeps (inside its box) before the top block
+/// gives up a row.
+pub const MIN_LIST_ROWS: u16 = 6;
 
 /// What a Home row opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +59,8 @@ pub enum Entry {
     Command(CommandId),
     Findings,
     PastRuns,
+    Recipes,
+    Guide,
 }
 
 struct Row {
@@ -38,12 +68,27 @@ struct Row {
     entry: Entry,
     label: &'static str,
     desc: &'static str,
-    /// One line for the context line (DESIGN.md §8.1), at most 78 cells.
+    /// One line for the context line (DESIGN.md §8.1), at most 78 cells
+    /// (paid commands add the cost sentence after it).
     summary: &'static str,
 }
 
 /// DESIGN.md §9 "Home commands" and the one-line summaries.
 const ROWS: &[Row] = &[
+    Row {
+        group: "Start here",
+        entry: Entry::Recipes,
+        label: "recipes",
+        desc: "Ready-made checks for everyday cases",
+        summary: "Pick a situation, such as checking what you are about to push; its settings are filled in.",
+    },
+    Row {
+        group: "Start here",
+        entry: Entry::Guide,
+        label: "guide",
+        desc: "How deepsec works, step by step",
+        summary: "What each step does, what it costs and when to repeat it.",
+    },
     Row {
         group: "Set up",
         entry: Entry::Command(CommandId::Init),
@@ -144,24 +189,24 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// Result of the background load of projects and runs.
+/// Result of the background load of projects.
 struct Loaded {
     projects: Result<Vec<ProjectSummary>, String>,
     project: Option<String>,
-    last_run: Option<RunRecord>,
 }
 
-struct RunsLoaded {
-    project: String,
-    last_run: Option<RunRecord>,
-}
+/// The result of Home's own trust job (the dialog's yes).
+struct TrustSet(Result<(), String>);
 
 pub struct HomeScreen {
     cursor: usize,
     loading: bool,
     load_error: Option<String>,
-    last_run: Option<RunRecord>,
     page: usize,
+    /// The generation of the newest guidance request; older updates are
+    /// dropped.
+    generation: u64,
+    guidance: Option<Guidance>,
 }
 
 impl Default for HomeScreen {
@@ -180,8 +225,9 @@ impl HomeScreen {
             cursor,
             loading: false,
             load_error: None,
-            last_run: None,
             page: 10,
+            generation: 0,
+            guidance: None,
         }
     }
 
@@ -190,9 +236,32 @@ impl HomeScreen {
         ROWS[self.cursor].entry
     }
 
+    /// The guidance shown now, if any arrived.
+    pub fn guidance(&self) -> Option<&Guidance> {
+        self.guidance.as_ref()
+    }
+
+    /// A new guidance request for the current project of ctx.
+    fn refresh(&mut self, ctx: &Ctx) -> Action {
+        self.generation += 1;
+        guidance::job(Request::new(ctx, self.generation))
+    }
+
+    /// Takes a guidance update unless a newer request was made since.
+    /// Returns whether it was taken.
+    pub fn take_update(&mut self, u: Update) -> bool {
+        if u.generation != self.generation {
+            return false;
+        }
+        self.guidance = Some(u.guidance);
+        true
+    }
+
     fn open(&self, ctx: &Ctx) -> Action {
         match self.selected() {
             Entry::Command(c) => start_command(c, ctx),
+            Entry::Recipes => Action::Push(Box::new(RecipesScreen::new(ctx))),
+            Entry::Guide => Action::Push(Box::new(GuideScreen::new(ctx))),
             Entry::Findings | Entry::PastRuns if ctx.workspace.is_none() => Action::Push(Box::new(
                 super::error::ErrorScreen::no_workspace(ctx, false),
             )),
@@ -206,11 +275,11 @@ impl HomeScreen {
     /// command without AI cost (no mark means none).
     fn cost(entry: Entry) -> &'static str {
         let Entry::Command(c) = entry else {
-            return "No AI cost. Reads the workspace; nothing runs.";
+            return "No AI cost. Nothing runs.";
         };
         let spec = c.spec();
         if spec.takes_over_terminal {
-            "Costs money. deepsec takes over the terminal until it ends."
+            "Uses AI and costs money. deepsec takes over the terminal until it ends."
         } else if spec.warning.is_some() {
             "No AI cost, but it ends with a git commit and push of the data folder."
         } else if spec.costs_money {
@@ -248,12 +317,13 @@ impl HomeScreen {
                     ]),
                 ));
             }
-            // Only a paid command carries a mark, and enrich its git
-            // warning; a row without a mark has no AI cost.
+            // Only a paid command carries a mark (the bare cost glyph,
+            // explained in help and on the context line), and enrich its
+            // git warning; a row without a mark has no AI cost.
             let tag: Vec<Span<'static>> = match r.entry {
                 Entry::Command(c) if c.spec().costs_money => vec![
                     Span::styled(t.g.cost.to_string(), t.cost()),
-                    Span::raw(" costs money"),
+                    Span::raw(" ".repeat(12)),
                 ],
                 Entry::Command(c) if c.spec().warning.is_some() => vec![
                     Span::styled(t.g.warn.to_string(), t.warn()),
@@ -275,64 +345,116 @@ impl HomeScreen {
         out
     }
 
-    /// The unfinished process or revalidate run of the project, as the
-    /// sentence of DESIGN.md §8.1.
-    fn resumable(&self) -> Option<String> {
-        let r = self.last_run.as_ref().filter(|r| r.resumable())?;
-        let kind = r.kind.as_ref().map(|k| k.as_str().to_string())?;
-        Some(format!(
-            "Last {kind} run is unfinished. Past runs, then r, resumes it."
-        ))
-    }
-
-    /// The lines of the top block (DESIGN.md §8.1): the code folder of the
-    /// project, then the unfinished run or the last run. Without a
-    /// workspace, why only init works.
-    pub fn top_lines(&self, ctx: &Ctx) -> Vec<TopLine> {
+    /// Every line the top block could show, in order (module docs): the
+    /// next step, the reminders, the code folder.
+    pub fn all_top_lines(&self, ctx: &Ctx) -> Vec<TopLine> {
         let t = &ctx.theme;
         let a = t.ascii;
-        if ctx.workspace.is_none() {
-            return vec![TopLine::new(
-                Mark::Warn,
-                "No deepsec workspace here. Only init works.",
-            )];
-        }
-        let label = |l: &str| pad(l, 13, t);
         let mut out = Vec::new();
         if let Some(e) = &self.load_error {
             out.push(TopLine::new(Mark::Err, clean_line(e, a)));
         }
-        let root = match ctx.project_summary().and_then(|s| s.root_path.as_deref()) {
-            Some(r) => clean_line(&tilde(r), a).into_string(),
-            None if self.loading => format!("loading{}", t.g.ellipsis),
-            None => "unknown".into(),
-        };
-        out.push(
-            TopLine::new(
+        match &self.guidance {
+            None => out.push(TopLine::new(
                 Mark::None,
-                clean_line(&format!("{}{root}", label("Code folder")), a),
-            )
-            .cut(Fit::Mid),
-        );
-        match (self.resumable(), &self.last_run) {
-            (Some(sentence), _) => out.push(TopLine::new(Mark::Warn, clean_line(&sentence, a))),
-            (None, Some(r)) => out.push(TopLine::new(
-                Mark::None,
-                clean_line(&format!("{}{}", label("Last run"), describe_run(r)), a),
+                clean_line(&format!("Looking at this project{}", t.g.ellipsis), a),
             )),
-            (None, None) => {
-                let none = if self.loading {
-                    format!("loading{}", t.g.ellipsis)
-                } else {
-                    "none yet".into()
-                };
-                out.push(TopLine::new(
-                    Mark::None,
-                    clean_line(&format!("{}{none}", label("Last run")), a),
-                ));
+            Some(g) => {
+                if let Some(s) = &g.advice.next {
+                    let mark = if s.costs_money {
+                        Mark::Cost
+                    } else {
+                        Mark::None
+                    };
+                    out.push(
+                        TopLine::new(mark, clean_line(&format!("Next: {}", s.words), a))
+                            .hint(KeyId::NextStep, "open"),
+                    );
+                }
+                for r in &g.advice.reminders {
+                    let mark = if r.count.is_some() {
+                        Mark::Warn
+                    } else {
+                        Mark::None
+                    };
+                    let mut line = TopLine::new(mark, clean_line(&r.words, a));
+                    if r.id == advice::REMINDER_GIT_HINTS_OFF {
+                        line = line.hint(KeyId::GitHints, "turn on");
+                    }
+                    out.push(line);
+                }
+                if g.git == GitHints::Loading {
+                    out.push(TopLine::new(
+                        Mark::None,
+                        clean_line(
+                            &format!(
+                                "Reading git for changes deepsec has not reviewed{}",
+                                t.g.ellipsis
+                            ),
+                            a,
+                        ),
+                    ));
+                }
             }
         }
+        if ctx.workspace.is_some() {
+            let root = match ctx.project_summary().and_then(|s| s.root_path.as_deref()) {
+                Some(r) => clean_line(&tilde(r), a).into_string(),
+                None if self.loading => format!("loading{}", t.g.ellipsis),
+                None => "unknown".into(),
+            };
+            out.push(
+                TopLine::new(
+                    Mark::None,
+                    clean_line(&format!("{}{root}", pad("Code folder", 13, t)), a),
+                )
+                .cut(Fit::Mid),
+            );
+        }
         out
+    }
+
+    /// The lines of the top block within rows (at most
+    /// topblock::MAX_LINES): when they do not all fit, the last row says how
+    /// many more there are, with the key of the full list.
+    pub fn top_lines(&self, ctx: &Ctx, rows: usize) -> Vec<TopLine> {
+        let rows = rows.clamp(1, topblock::MAX_LINES);
+        let mut all = self.all_top_lines(ctx);
+        if all.len() <= rows {
+            return all;
+        }
+        if rows == 1 {
+            all.truncate(1);
+            return all;
+        }
+        let more = all.len() - (rows - 1);
+        all.truncate(rows - 1);
+        all.push(
+            TopLine::new(
+                Mark::None,
+                clean_line(
+                    &format!("{more} more line{}", if more == 1 { "" } else { "s" }),
+                    ctx.theme.ascii,
+                ),
+            )
+            .hint(KeyId::AllHints, "all hints"),
+        );
+        all
+    }
+
+    /// Rows the top block may take in a body this high.
+    fn top_rows(height: u16) -> usize {
+        (height.saturating_sub(MIN_LIST_ROWS + 2) as usize).clamp(1, topblock::MAX_LINES)
+    }
+
+    /// Whether git hints are off for a code folder (Home offers them).
+    fn hints_offered(&self) -> bool {
+        self.guidance.as_ref().is_some_and(|g| {
+            matches!(
+                g.git,
+                GitHints::Off | GitHints::Changed | GitHints::Failed(_)
+            ) && g.root.is_some()
+        })
     }
 
     /// Help about the selected row (DESIGN.md §8.1): its cost, where it
@@ -388,32 +510,12 @@ impl HomeScreen {
     }
 }
 
-/// '<kind>, <date time, local>, <state>' for the top block.
-fn describe_run(r: &RunRecord) -> String {
-    let kind = r
-        .kind
-        .as_ref()
-        .map(|k| k.as_str().to_string())
-        .unwrap_or_else(|| "run".into());
-    // The same short form as the Project picker ('Nov 24 13:15').
-    let when = r
-        .created_at
-        .as_deref()
-        .map(crate::ui::time::iso_short_local)
-        .unwrap_or_else(|| "unknown time".into());
-    let state = match r.phase {
-        Some(RunPhase::Done) => "done",
-        Some(RunPhase::Error) => "failed",
-        Some(RunPhase::Running) => "unfinished",
-        _ => "unknown state",
-    };
-    format!("{kind}, {when}, {state}")
-}
-
-fn load_runs(ws: &workspace::Workspace, project: &str) -> Option<RunRecord> {
-    workspace::list_runs(ws, project)
-        .ok()
-        .and_then(|l| l.runs.into_iter().next())
+/// The code folder of a project in a list.
+fn root_of(projects: &[ProjectSummary], id: &str) -> Option<PathBuf> {
+    projects
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.root_path.clone())
 }
 
 impl Screen for HomeScreen {
@@ -422,7 +524,22 @@ impl Screen for HomeScreen {
     }
 
     fn keys(&self) -> Vec<KeyId> {
-        vec![KeyId::Move, KeyId::Open, KeyId::Project, KeyId::Quit]
+        let mut k = vec![KeyId::Move, KeyId::Open];
+        if self
+            .guidance
+            .as_ref()
+            .is_some_and(|g| g.advice.next.is_some())
+        {
+            k.push(KeyId::NextStep);
+        }
+        if self.guidance.is_some() {
+            k.push(KeyId::AllHints);
+        }
+        if self.hints_offered() {
+            k.push(KeyId::GitHints);
+        }
+        k.extend([KeyId::Project, KeyId::Quit]);
+        k
     }
 
     fn key_help(&self, key: KeyId) -> Option<&'static str> {
@@ -432,8 +549,10 @@ impl Screen for HomeScreen {
     }
 
     fn on_enter(&mut self, ctx: &Ctx) -> Action {
+        self.generation += 1;
+        let req = Request::new(ctx, self.generation);
         let Some(ws) = ctx.workspace.clone() else {
-            return Action::None;
+            return guidance::job(req);
         };
         self.loading = true;
         let current = ctx.project.clone();
@@ -448,71 +567,102 @@ impl Screen for HomeScreen {
                     .and_then(|p| p.first())
                     .map(|p| p.id.clone())
             });
-            let last_run = project.as_deref().and_then(|p| load_runs(&ws, p));
-            r.send(Loaded {
+            let root = match (&projects, &project) {
+                (Ok(list), Some(id)) => root_of(list, id),
+                _ => None,
+            };
+            if !r.send(Loaded {
                 projects,
-                project,
-                last_run,
-            });
+                project: project.clone(),
+            }) {
+                return;
+            }
+            let req = req.with_project(project, root);
+            guidance::gather(&req, |u| r.send(u));
         })
     }
 
+    fn on_resume(&mut self, ctx: &Ctx) -> Action {
+        if self.loading {
+            // The first load is still going; it gathers the guidance itself.
+            return Action::None;
+        }
+        self.refresh(ctx)
+    }
+
     fn on_message(&mut self, msg: Msg, ctx: &Ctx) -> Action {
-        let msg = match msg.downcast::<Loaded>() {
-            Ok(l) => {
-                self.loading = false;
-                // The last run belongs to the project the load chose; a
-                // project picked meanwhile loads its own (RunsLoaded).
-                if ctx.project.is_none() || ctx.project == l.project {
-                    self.last_run = l.last_run;
-                }
-                let mut actions = Vec::new();
-                match l.projects {
-                    Ok(p) => actions.push(Action::SetProjects(p)),
-                    Err(e) => self.load_error = Some(format!("cannot read projects: {e}")),
-                }
-                // A project made current meanwhile (the picker, or the app
-                // reading the list for an early launch) stays current.
-                if let Some(p) = l.project
-                    && ctx.project.is_none()
-                {
-                    actions.push(Action::SetProject(p));
-                }
-                return Action::Batch(actions);
+        let msg = match msg.downcast::<Update>() {
+            Ok(u) => {
+                self.take_update(*u);
+                return Action::None;
             }
             Err(m) => m,
         };
-        if let Ok(r) = msg.downcast::<RunsLoaded>()
-            && ctx.project.as_deref() == Some(r.project.as_str())
-        {
-            self.last_run = r.last_run;
+        let msg = match msg.downcast::<TrustSet>() {
+            Ok(t) => return super::hints::trust_result_note(true, &t.0, ctx.theme.ascii),
+            Err(m) => m,
+        };
+        if let Ok(l) = msg.downcast::<Loaded>() {
+            let l = *l;
+            self.loading = false;
+            let mut actions = Vec::new();
+            match l.projects {
+                Ok(p) => actions.push(Action::SetProjects(p)),
+                Err(e) => self.load_error = Some(format!("cannot read projects: {e}")),
+            }
+            // A project made current meanwhile (the picker, or the app
+            // reading the list for an early launch) stays current; its
+            // guidance is its own request.
+            match l.project {
+                Some(p) if ctx.project.is_none() => actions.push(Action::SetProject(p)),
+                p if ctx.project.is_some() && ctx.project != p => {
+                    actions.push(self.refresh(ctx));
+                }
+                _ => {}
+            }
+            return Action::Batch(actions);
         }
         Action::None
     }
 
     fn on_return(&mut self, value: Box<dyn Any>, ctx: &Ctx) -> Action {
+        let value = match value.downcast::<TrustChoice>() {
+            Ok(c) => {
+                self.generation += 1;
+                let req = Request::new(ctx, self.generation);
+                let dir = guidance::trust_dir(ctx);
+                let root = c.root;
+                return Action::spawn(move |r| {
+                    let set = dir.and_then(|d| guidance::set_trust(&d, &root, true));
+                    let ok = set.is_ok();
+                    if !r.send(TrustSet(set)) || !ok {
+                        return;
+                    }
+                    guidance::gather(&req, |u| r.send(u));
+                });
+            }
+            Err(v) => v,
+        };
         let Ok(p) = value.downcast::<ProjectChosen>() else {
             return Action::None;
         };
         let id = p.0;
-        self.last_run = None;
-        let mut actions = vec![
+        self.guidance = None;
+        self.generation += 1;
+        let req = Request::for_project(
+            ctx,
+            self.generation,
+            Some(id.clone()),
+            root_of(&ctx.projects, &id),
+        );
+        Action::Batch(vec![
             Action::SetProject(id.clone()),
             Action::ok(format!(
                 "Project is now {}.",
                 clean_line(&id, ctx.theme.ascii)
             )),
-        ];
-        if let Some(ws) = ctx.workspace.clone() {
-            actions.push(Action::spawn(move |r| {
-                let last_run = load_runs(&ws, &id);
-                r.send(RunsLoaded {
-                    project: id,
-                    last_run,
-                });
-            }));
-        }
-        Action::Batch(actions)
+            guidance::job(req),
+        ])
     }
 
     fn on_key(&mut self, key: KeyId, ev: &KeyEvent, ctx: &Ctx) -> Action {
@@ -524,6 +674,21 @@ impl Screen for HomeScreen {
                 Action::None
             }
             KeyId::Open => self.open(ctx),
+            KeyId::NextStep => match &self.guidance {
+                Some(g) => match &g.advice.next {
+                    Some(s) => guidance::activate(s.answer, g, ctx),
+                    None => Action::None,
+                },
+                None => Action::None,
+            },
+            KeyId::AllHints => match &self.guidance {
+                Some(g) => Action::Push(Box::new(HintsScreen::new(g.clone(), ctx))),
+                None => Action::None,
+            },
+            KeyId::GitHints => match self.guidance.as_ref().and_then(TrustDialog::for_guidance) {
+                Some(d) => Action::Push(Box::new(d)),
+                None => Action::None,
+            },
             KeyId::Project => match &ctx.workspace {
                 Some(_) => Action::Push(Box::new(ProjectsScreen::new(ctx))),
                 None => Action::err("There is no workspace here, so there is no project to pick."),
@@ -538,7 +703,7 @@ impl Screen for HomeScreen {
     /// beside it (the summary is on the context line, the rest under ?).
     fn draw(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
         let t = &ctx.theme;
-        let top = self.top_lines(ctx);
+        let top = self.top_lines(ctx, Self::top_rows(area.height));
         let top_h = topblock::draw(f, area, t, &top);
         let below_top = Rect {
             y: area.y + top_h,
@@ -575,9 +740,18 @@ impl Screen for HomeScreen {
         draw_lines(f, rows, visible);
     }
 
-    /// The one-line summary of the selected row (DESIGN.md §8.1).
-    fn context(&self, _ctx: &Ctx) -> Line<'static> {
-        Line::raw(ROWS[self.cursor].summary)
+    /// The one-line summary of the selected row (DESIGN.md §8.1); a paid
+    /// command adds what its mark means.
+    fn context(&self, ctx: &Ctx) -> Line<'static> {
+        let r = &ROWS[self.cursor];
+        match r.entry {
+            Entry::Command(c) if c.spec().costs_money => Line::from(vec![
+                Span::raw(format!("{} ", r.summary)),
+                Span::styled(ctx.theme.g.cost.to_string(), ctx.theme.cost()),
+                Span::raw(" Uses AI and costs money."),
+            ]),
+            _ => Line::raw(r.summary),
+        }
     }
 
     fn help_extra(&self, ctx: &Ctx) -> Vec<crate::ui::help::Section> {
@@ -586,3 +760,6 @@ impl Screen for HomeScreen {
         out
     }
 }
+
+#[cfg(test)]
+mod tests;

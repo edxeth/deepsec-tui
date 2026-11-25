@@ -121,12 +121,11 @@ fn typ(app: &mut App, s: &str) {
     }
 }
 
-/// Move the Home cursor from process (row 4) to a row.
+/// Move the Home cursor to a command row (0: init, the first row after
+/// the two rows of 'Start here', recipes and guide).
 fn home_to(app: &mut App, row: usize) {
-    for _ in 0..4 {
-        key(app, KeyCode::Up);
-    }
-    for _ in 0..row {
+    key(app, KeyCode::Char('g'));
+    for _ in 0..row + 2 {
         key(app, KeyCode::Down);
     }
 }
@@ -913,8 +912,8 @@ fn current_project_reaches_launched_commands() {
 }
 
 // DESIGN.md §6 Row columns and §8.1: the cost tag ends one cell before the border (the last
-// cell is padding); the top block shows the last run as '<kind>, Nov 24 13:15, <state>' (the
-// time in local time, validation 2 defect 4).
+// cell is padding); the cost mark is the bare $ in the list and its meaning is on the context
+// line of a paid command; the top block starts with the next step and holds the code folder.
 #[test]
 fn home_matches_the_design_rows() {
     let (fx, ctx) = fixture();
@@ -932,13 +931,34 @@ fn home_matches_the_design_rows() {
     let cells: Vec<char> = init.chars().collect();
     assert_eq!(cells[71], '┃', "{init}");
     assert_eq!(cells[70], ' ', "{init}");
-    assert!(init.contains("audit $ costs money ┃"), "{init}");
-    // The top block shows the last run as '<kind>, Nov 24 13:15, <state>'.
-    let when = crate::ui::time::iso_short_local("2026-11-24T13:15:02.000Z");
+    // The cost mark is the bare $ (its meaning is in help and on the
+    // context line of a paid command).
+    assert!(init.contains("audit $ "), "{init}");
     assert!(
-        all.contains(&format!("Last run     scan, {when}, done")),
+        !rows
+            .iter()
+            .any(|r| r.contains('┃') && r.contains("costs money")),
         "{all}"
     );
+    // The top block starts with the next step and ends with the code folder.
+    assert!(rows[1].contains("Next: "), "{all}");
+    assert!(all.contains("Code folder  /x"), "{all}");
+    key(&mut app, KeyCode::Char('g'));
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        seen.push(app.context_text().join(" "));
+        key(&mut app, KeyCode::Down);
+    }
+    let process = seen
+        .iter()
+        .find(|c| c.starts_with("An AI agent reads each candidate"))
+        .unwrap();
+    assert!(process.ends_with("$ Uses AI and costs money."), "{process}");
+    let scan = seen
+        .iter()
+        .find(|c| c.starts_with("Records candidate"))
+        .unwrap();
+    assert!(!scan.contains("costs money"), "{scan}");
 }
 
 // DESIGN.md §3: with the ASCII glyph set every cell the shell draws is ASCII: hints (the run view's
@@ -2050,4 +2070,66 @@ fn enrich_launch_refuses_a_remote_changed_after_the_review() {
     assert!(matches!(o, Outcome::Continue), "{o:?}");
     assert!(app.note().unwrap().text.contains("only from its review"));
     assert!(!fx.root.join("bin/log").exists(), "deepsec was started");
+}
+
+// Brief item 1: Home gathers its guidance again when it is on top again (a screen above it
+// left) and after a hand-over ended (a run ends), so the next step follows the workspace.
+#[test]
+fn home_reads_the_guidance_again_on_return_and_after_a_run() {
+    let (fx, ctx) = fixture();
+    write_run(
+        &fx,
+        "20261120100000-scan",
+        "scan",
+        "2026-11-20T10:00:00.000Z",
+        "{}",
+    );
+    let mut app = home(ctx);
+    let top = |app: &mut App| render(app, 120, 36)[1].clone();
+    assert!(
+        top(&mut app).contains("Next: Nothing waits"),
+        "{}",
+        top(&mut app)
+    );
+    let files = fx.root.join("repo/.deepsec/data/web-store/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(
+        files.join("a.ts.json"),
+        r#"{"filePath":"a.ts","projectId":"web-store","status":"pending","findings":[]}"#,
+    )
+    .unwrap();
+    key(&mut app, KeyCode::Char('p'));
+    key(&mut app, KeyCode::Esc);
+    app.wait_jobs();
+    assert!(
+        top(&mut app).contains("Next: 1 file waits"),
+        "{}",
+        top(&mut app)
+    );
+    // A hand-over (init) that ended: Home reads again.
+    std::fs::write(
+        files.join("b.ts.json"),
+        r#"{"filePath":"b.ts","projectId":"web-store","status":"pending","findings":[]}"#,
+    )
+    .unwrap();
+    home_to(&mut app, 0);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Enter);
+    }
+    key(&mut app, KeyCode::Char('r'));
+    key(&mut app, KeyCode::Right);
+    let plan = plan_of(key(&mut app, KeyCode::Enter));
+    app.after_handoff(
+        &plan,
+        Ok(ExitOutcome {
+            code: Some(0),
+            signal: None,
+        }),
+    );
+    app.wait_jobs();
+    assert!(
+        top(&mut app).contains("Next: 2 files wait"),
+        "{}",
+        top(&mut app)
+    );
 }

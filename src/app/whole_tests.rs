@@ -121,13 +121,17 @@ fn world(d: Deco) -> World {
         ),
     );
     let data = repo.join(".deepsec/data");
+    // Code folders that exist: the current project's is a git repository
+    // with changes deepsec has not reviewed (for the git hints states).
+    let code_of = |id: &str| root.join(d.seg("code")).join(d.seg(id));
     for id in [&project, &empty] {
+        std::fs::create_dir_all(code_of(id)).unwrap();
         write(
             &data.join(id).join("project.json"),
-            &json!({"projectId": id, "rootPath": format!("/srv/{}/{}", d.seg("code"), d.seg(id))})
-                .to_string(),
+            &json!({"projectId": id, "rootPath": code_of(id).to_str().unwrap()}).to_string(),
         );
     }
+    code_repo(d, &root, &code_of(&project));
     let files = data.join(&project).join("files");
     let run = d.s("20261124131502-a1b2c3d4e5f60718");
     let checked = d.s("20261125090000-bbbbbbbbbbbbbbbb");
@@ -303,10 +307,65 @@ impl World {
     }
 }
 
+/// The code folder as a repository with an upstream and origin/HEAD: one
+/// commit pushed on a feature branch, one ahead of it, and staged,
+/// unstaged and new files, all with the world's file names.
+fn code_repo(d: Deco, root: &Path, code: &Path) {
+    let origin = root.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare"]);
+    git(code, &["init", "-q", "-b", "main"]);
+    let file = |name: &str| format!("src/{}/{}.ts", d.seg("services"), d.seg(name));
+    write(&code.join(file("base")), "base");
+    git(code, &["add", "-A"]);
+    git(code, &["commit", "-q", "-m", "base"]);
+    git(code, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(code, &["push", "-q", "-u", "origin", "main"]);
+    git(code, &["remote", "set-head", "origin", "main"]);
+    git(code, &["checkout", "-q", "-b", "feature"]);
+    write(&code.join(file("pushed")), "pushed");
+    git(code, &["add", "-A"]);
+    git(code, &["commit", "-q", "-m", "pushed"]);
+    git(code, &["push", "-q", "-u", "origin", "feature"]);
+    write(&code.join(file("ahead")), "ahead");
+    git(code, &["add", "-A"]);
+    git(code, &["commit", "-q", "-m", "ahead"]);
+    write(&code.join(file("staged")), "staged");
+    git(code, &["add", "-A"]);
+    write(&code.join(file("base")), "base changed");
+    write(&code.join(file("new")), "new");
+}
+
+/// Git hints on for the current project (its code folder trusted in a
+/// config folder of its own, so other states stay untrusted), then Home
+/// gathers again (a screen above it left).
+fn trusted(a: &mut App) {
+    let dir = a
+        .ctx
+        .presets_dir
+        .clone()
+        .unwrap()
+        .with_file_name("trusted-config");
+    let root = a.ctx.project_summary().unwrap().root_path.clone().unwrap();
+    crate::trust::TrustStore::new(&dir).trust(&root).unwrap();
+    a.ctx.presets_dir = Some(dir);
+    a.ctx.path_env = std::env::var_os("PATH");
+    ch(a, 'p');
+    key(a, KeyCode::Esc);
+}
+
 /// Run git in a folder of the synthetic world; it must succeed.
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", dir)
@@ -331,12 +390,11 @@ fn typ(app: &mut App, s: &str) {
     app.wait_jobs();
 }
 
-/// Move the Home cursor from process (row 4) to a row.
+/// Move the Home cursor to a command row (0: init).
 fn home_to(app: &mut App, row: usize) {
-    for _ in 0..4 {
-        key(app, KeyCode::Up);
-    }
-    for _ in 0..row {
+    // 0 is init, the first row after 'Start here' (recipes, guide).
+    ch(app, 'g');
+    for _ in 0..row + 2 {
         key(app, KeyCode::Down);
     }
 }
@@ -383,6 +441,35 @@ fn states() -> Vec<(&'static str, Step)> {
         ("home-init", |a| home_to(a, 0)),
         ("home-past-runs", |a| home_to(a, 9)),
         ("help-home", |a| ch(a, '?')),
+        // Git hints: the offer's dialog, then hints on with the block full
+        // (next step, three reminders, the code folder), the full list
+        // with the files of each reminder, and the two stubs.
+        ("trust-dialog", |a| ch(a, 't')),
+        ("trust-dialog-yes", |a| {
+            ch(a, 't');
+            key(a, KeyCode::Right);
+        }),
+        ("home-git-full", trusted),
+        ("hints-git-full", |a| {
+            trusted(a);
+            ch(a, 'm');
+        }),
+        ("hints-git-full-end", |a| {
+            trusted(a);
+            ch(a, 'm');
+            ch(a, 'G');
+        }),
+        ("hints-untrusted", |a| ch(a, 'm')),
+        // The stubs have nothing to select yet ("empty" for the focus check).
+        ("recipes-stub-empty", |a| {
+            ch(a, 'g');
+            key(a, KeyCode::Enter);
+        }),
+        ("guide-stub-empty", |a| {
+            ch(a, 'g');
+            key(a, KeyCode::Down);
+            key(a, KeyCode::Enter);
+        }),
         ("projects", |a| ch(a, 'p')),
         ("projects-no-match", |a| {
             ch(a, 'p');
@@ -1089,6 +1176,11 @@ fn whole_app_states_reach_their_screens() {
         ("review-enrich-git-env", "GIT_WORK_TREE"),
         ("review-enrich-typed-wrong", "push.example.invalid"),
         ("error-relative-path", "relative PATH entry"),
+        ("trust-dialog", "Turn on git hints?"),
+        ("home-git-full", "files changed, not committed"),
+        ("hints-git-full", "deepsec-tui  What now"),
+        ("recipes-stub-empty", "Recipes will be here"),
+        ("guide-stub-empty", "The guide will be here"),
     ];
     let all = states();
     for (name, want) in expect {
@@ -1170,7 +1262,9 @@ fn a_run_time_is_local_on_home_picker_and_past_runs() {
     let want = libc_local(1_795_536_120);
     let all = states();
     let get = |n: &str| all.iter().find(|(m, _)| *m == n).unwrap().1;
-    for name in ["home", "projects", "past-runs"] {
+    // Home no longer shows the last run (its top block is the next step,
+    // the reminders and the code folder); the picker and Past runs do.
+    for name in ["projects", "past-runs"] {
         let mut app = app_at(&w, (160, 40), get(name));
         let s = screen(&mut app, 160, 40);
         let ctx = app.context_text().join(" ");
@@ -1331,5 +1425,32 @@ fn field_help_is_on_the_context_line_and_in_help() {
             overlay.contains(&format!("Flag      {flag} ")),
             "{flag}: {overlay}"
         );
+    }
+}
+
+/// Text renderings of Home for the record (brief: untrusted and full at 80x24 and 120x36; the
+/// loading state is written by home's own tests), plus the dialog and the full list, when
+/// DEEPSEC_TUI_SAVE_RENDERINGS names a folder. Plain world names (Deco::Long).
+#[test]
+fn save_home_renderings() {
+    let Some(dir) = std::env::var_os("DEEPSEC_TUI_SAVE_RENDERINGS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = world(Deco::Long);
+    let all = states();
+    for (file, state) in [
+        ("home-untrusted", "home"),
+        ("home-full", "home-git-full"),
+        ("trust-dialog", "trust-dialog"),
+        ("hints-full", "hints-git-full"),
+    ] {
+        let step = all.iter().find(|(n, _)| *n == state).unwrap().1;
+        for (cols, rows) in [(80u16, 24u16), (120, 36)] {
+            let mut app = app_at(&w, (cols, rows), step);
+            let s = screen(&mut app, cols, rows);
+            std::fs::write(dir.join(format!("{file}-{cols}x{rows}.txt")), s + "\n").unwrap();
+        }
     }
 }

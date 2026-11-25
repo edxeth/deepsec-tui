@@ -233,6 +233,14 @@ pub trait Screen {
         Action::None
     }
 
+    /// Called when the screen is on top again: the screen above it left
+    /// (Action::Pop or PopWith, before on_return), or a hand-over to
+    /// deepsec ended and the app came back to it. Home gathers its
+    /// guidance again here (the user may have run something).
+    fn on_resume(&mut self, _ctx: &Ctx) -> Action {
+        Action::None
+    }
+
     /// Called about four times a second (for clocks; no animation).
     fn on_tick(&mut self, _ctx: &Ctx) -> Action {
         Action::None

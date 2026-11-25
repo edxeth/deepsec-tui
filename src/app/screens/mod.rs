@@ -5,10 +5,13 @@
 pub mod error;
 pub mod findings;
 pub mod form;
+pub mod guide;
+pub mod hints;
 pub mod home;
 pub mod models;
 pub mod presets;
 pub mod projects;
+pub mod recipes;
 pub mod review;
 pub mod run_view;
 pub mod runs;

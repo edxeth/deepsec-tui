@@ -73,7 +73,8 @@ pub struct Ctx {
     pub path_env: Option<OsString>,
     /// Where presets.json lives. None: presets::default_dir() (the user
     /// config dir). Tests set their own folder (Ctx::for_tests does), so a
-    /// test never touches the real store.
+    /// test never touches the real store. The trust store of git hints
+    /// (trusted.json) lives in the same folder (app::guidance::trust_dir).
     pub presets_dir: Option<PathBuf>,
 }
 
