@@ -76,6 +76,10 @@ pub struct Ctx {
     /// test never touches the real store. The trust store of git hints
     /// (trusted.json) lives in the same folder (app::guidance::trust_dir).
     pub presets_dir: Option<PathBuf>,
+    /// The tool's cache folder (recipe file lists, the pull-request
+    /// comment). None: [cache_dir_from] the environment. Tests set their
+    /// own folder (Ctx::for_tests does).
+    pub cache_dir: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -97,6 +101,7 @@ impl Ctx {
             program: OsString::from("deepsec"),
             path_env: None,
             presets_dir: Some(test_presets_dir()),
+            cache_dir: Some(test_cache_dir()),
         }
     }
 
@@ -116,6 +121,18 @@ impl Ctx {
         match &self.presets_dir {
             Some(d) => Ok(d.clone()),
             None => crate::presets::default_dir(),
+        }
+    }
+
+    /// The cache folder: the injected one, else `$XDG_CACHE_HOME/deepsec-tui`
+    /// (absolute only), else `$HOME/.cache/deepsec-tui`.
+    pub fn cache_dir(&self) -> Result<PathBuf, String> {
+        match &self.cache_dir {
+            Some(d) => Ok(d.clone()),
+            None => cache_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+                .ok_or_else(|| {
+                    "neither XDG_CACHE_HOME (an absolute folder) nor HOME is set, so deepsec-tui has no cache folder".to_string()
+                }),
         }
     }
 
@@ -244,6 +261,31 @@ pub fn find_program(
     } else {
         ProgramLookup::OnlyRelative(relative)
     }
+}
+
+/// `$XDG_CACHE_HOME/deepsec-tui` when it is an absolute path (the XDG spec
+/// says to ignore a relative one), else `$HOME/.cache/deepsec-tui`.
+pub fn cache_dir_from(xdg_cache_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let xdg = xdg_cache_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let base = match xdg {
+        Some(p) => p,
+        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache"),
+    };
+    Some(base.join("deepsec-tui"))
+}
+
+/// A fresh cache folder name under the system temp dir for one test
+/// context; created only when something is written there.
+fn test_cache_dir() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "deepsec-tui-test-cache-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ))
 }
 
 /// A fresh folder name under the system temp dir for one test context; it

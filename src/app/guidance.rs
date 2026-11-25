@@ -144,6 +144,8 @@ impl FileSets {
             F::Staged => self.staged.as_ref(),
             F::Unpushed => self.unpushed.as_ref(),
             F::Branch => self.branch.as_ref(),
+            // Not a git set: read from the workspace when a recipe opens.
+            F::Failed => None,
         }
     }
 }

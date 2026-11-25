@@ -903,7 +903,10 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
         ..flag(
             "diff",
             "Git ref",
-            "Compared with HEAD. Examples: origin/main, HEAD~3, v2.1.0.",
+            // git diff --name-only --diff-filter=AMRC <ref> in the project
+            // root (resolveFiles, 78853-78855): the ref against the working
+            // folder, so uncommitted edits count and untracked files do not.
+            "Files that differ between this ref and your working folder, uncommitted edits included; new untracked files are not. Example: origin/main.",
             Kind::Text(TextRule::GitRef),
             "all waiting files",
             Common,
@@ -912,7 +915,10 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
     flag(
         "diff-staged",
         "Staged changes (git index)",
-        "Investigates the files in the git index, compared with HEAD.",
+        // git diff --name-only --diff-filter=AMRC --cached (78856-78858)
+        // names the files; the scan and the AI then read each one from the
+        // working folder (scanFiles reads the path on disk, 66786).
+        "Files whose staged version differs from HEAD. The AI reads them as they are in your working folder, unstaged edits included.",
         Kind::Toggle,
         "off",
         Common,
@@ -920,7 +926,10 @@ const PROCESS_FIELDS: &[FieldSpec] = &[
     flag(
         "diff-working",
         "Uncommitted and untracked files",
-        "Investigates files changed but not committed, and new files.",
+        // git diff --name-only --diff-filter=AMRC (working folder against
+        // the index) plus git ls-files --others --exclude-standard
+        // (78859-78863): changes that are only staged are left out.
+        "Files with unstaged edits, and new untracked files. Changes you already staged are not included.",
         Kind::Toggle,
         "off",
         Common,

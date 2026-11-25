@@ -322,7 +322,18 @@ fn step_words_carry_counts_limits_and_reasons() {
     });
     assert_eq!(
         next(&f).words,
-        "A check of your staged files stopped before it finished (3 files left): run the same check again"
+        "A check of your staged files stopped before it finished (3 files left): run it again with the list of files made again now"
+    );
+    // A direct run whose list nobody kept says so (brief: an interrupted
+    // direct run keeps no file list in its record).
+    runs(&mut f).interrupted = Some(Interrupted::Direct {
+        run_id: "r".into(),
+        source: Some("files:cli".into()),
+        files_left: 2,
+    });
+    assert_eq!(
+        next(&f).words,
+        "A check of a list of files stopped before it finished (2 files left): deepsec kept no list of its files, so choose them again"
     );
 
     let mut f = base();
@@ -624,6 +635,16 @@ const GIT_REMINDERS: [&str; 10] = [
 /// Every rule the advice must never break; returns the first broken one.
 fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     let s = a.next.as_ref().ok_or("no next step")?;
+    // Brief (recipes screen, item 3): every recipe the advice opens is in
+    // the recipe table.
+    let answers = std::iter::once(s.answer).chain(a.reminders.iter().map(|r| r.answer));
+    for answer in answers {
+        if let Answer::Recipe(id) = answer
+            && crate::deepsec::recipe(id).is_none()
+        {
+            return Err(format!("opens recipe {id}, which is not in the table"));
+        }
+    }
     let paid = PAID_STEPS.contains(&s.id);
     if s.costs_money != paid {
         return Err(format!(
@@ -945,4 +966,45 @@ fn oracle_rejects_bad_advice() {
         oracle(&f2, &good).is_err(),
         "everything checked while files wait"
     );
+    let mut unknown = good.clone();
+    if let Some(s) = unknown.next.as_mut() {
+        s.answer = Answer::Recipe("no-such-recipe");
+    }
+    assert!(oracle(&f, &unknown).is_err(), "a recipe outside the table");
+}
+
+// Brief (recipes screen, item 3): one source of truth for recipe ids;
+// every id the advice can name is a recipe of the table.
+#[test]
+fn every_recipe_the_advice_names_is_in_the_table() {
+    for id in RECIPES {
+        assert!(crate::deepsec::recipe(id).is_some(), "{id}");
+    }
+}
+
+// Brief item 3: a stopped direct run is run again by the check that makes
+// the same kind of list now; a list nobody kept is lost. Labels from
+// deepsec's resolveFiles (78852-78869).
+#[test]
+fn rerun_follows_the_source_label() {
+    assert_eq!(
+        rerun_of(Some("git-diff:working")),
+        Rerun::Recipe(RECIPE_CHECK_UNCOMMITTED)
+    );
+    assert_eq!(
+        rerun_of(Some("git-diff:staged")),
+        Rerun::Recipe("check-staged")
+    );
+    assert_eq!(
+        rerun_of(Some("git-diff:origin/main")),
+        Rerun::Diff("origin/main".into())
+    );
+    assert_eq!(rerun_of(Some("files:cli")), Rerun::Lost);
+    assert_eq!(rerun_of(Some("files-from:/tmp/mine.txt")), Rerun::Lost);
+    assert_eq!(rerun_of(None), Rerun::Lost);
+    let ours = format!(
+        "files-from:/home/u/.cache/deepsec-tui/lists/{}",
+        crate::deepsec::list_file_name("check-branch", 41, 1_700_000_000_000, 3)
+    );
+    assert_eq!(rerun_of(Some(&ours)), Rerun::Recipe(RECIPE_CHECK_BRANCH));
 }

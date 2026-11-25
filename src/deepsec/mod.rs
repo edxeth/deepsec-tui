@@ -27,8 +27,9 @@ pub use commands::{
 };
 pub use fields::{Arg, FieldSpec, Kind, Level, LineRule, ListItem, MAX_SAFE_INTEGER, TextRule};
 pub use recipes::{
-    FileList, FileSet, Input, Recipe, RecipeContext, RecipeError, RecipeSettings, recipe, recipes,
-    settings_for,
+    FAILED_LIMIT, FileList, FileSet, Input, LIST_SUFFIX, Recipe, RecipeContext, RecipeError,
+    RecipeSettings, Unfit, ids as recipe_ids, list_file_name, list_line_unfit,
+    parse_list_file_name, recipe, recipe_of_source, recipes, settings_for,
 };
 pub use rules::{Cond, Group, GroupOption, Rule};
 pub use thinking::{

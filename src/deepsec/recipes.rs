@@ -47,7 +47,16 @@ pub enum FileSet {
     /// Files changed on this branch since the merge base with the default
     /// branch, up to HEAD.
     Branch,
+    /// Files whose last AI review failed (file records with status
+    /// `error`), read from the workspace, at most [FAILED_LIMIT]. Paths are
+    /// the records' own `filePath`, relative to the project root.
+    Failed,
 }
+
+/// The most failed files one recipe passes (the owner's careful value for
+/// process: 50 files per run). deepsec ignores a file limit in direct mode
+/// (process2 call, 79317-79328), so the app cuts the list itself.
+pub const FAILED_LIMIT: usize = 50;
 
 /// Where a recipe's file list goes. The field is always `files-from`: the app
 /// writes the list to a file in its own cache directory (never inside the
@@ -143,6 +152,10 @@ pub struct Recipe {
     pub file_list: Option<FileList>,
     /// The values the app supplies at launch.
     pub inputs: &'static [Input],
+    /// Shown on the recipes screen. The re-run recipes are reached only
+    /// from the advice (a run that stopped), so the list does not repeat
+    /// the recipes they share their settings with.
+    pub listed: bool,
 }
 
 impl Recipe {
@@ -242,118 +255,319 @@ const fn list(set: FileSet) -> Option<FileList> {
     })
 }
 
-const CHECK_INPUTS: &[Input] = &[Input::FileList, Input::CodeFolder];
+/// A file-list recipe names its project: in direct mode deepsec without a
+/// project id takes the only declared project, and with none declared
+/// derives a new project id from the folder name (resolveProjectIdForDirect,
+/// 74085-74099), which is not the project the list was made for.
+const CHECK_INPUTS: &[Input] = &[Input::FileList, Input::CodeFolder, Input::Project];
+
+/// Recipe ids. The advice names its recipes with these (advice::RECIPE_*),
+/// so the two cannot drift apart.
+pub mod ids {
+    pub const FIRST_AUDIT: &str = "first-audit";
+    pub const CONTINUE_SETUP: &str = "continue-setup";
+    pub const PROCESS_WAITING: &str = "process-waiting";
+    pub const PROCESS_ERRORS: &str = "process-errors";
+    pub const RERUN_PROCESS: &str = "rerun-process";
+    pub const RERUN_DIRECT: &str = "rerun-direct";
+    pub const RERUN_REVALIDATE: &str = "rerun-revalidate";
+    pub const RERUN_TRIAGE: &str = "rerun-triage";
+    pub const CHECK_UNCOMMITTED: &str = "check-uncommitted";
+    pub const CHECK_STAGED: &str = "check-staged";
+    pub const CHECK_UNPUSHED: &str = "check-unpushed";
+    pub const CHECK_BRANCH: &str = "check-branch";
+    pub const NEW_PASS: &str = "new-pass";
+    pub const RECHECK_SERIOUS: &str = "recheck-serious";
+    pub const RECHECK_AFTER_FIX: &str = "recheck-after-fix";
+    pub const WRITE_REPORT: &str = "write-report";
+    pub const EXPORT_MARKDOWN: &str = "export-markdown";
+}
 
 static RECIPES: &[Recipe] = &[
     Recipe {
-        id: "first-audit",
+        id: ids::FIRST_AUDIT,
         name: "First audit of this repository",
         when: "No deepsec workspace here yet. Sets everything up and stops before the AI reads files one by one.",
         command: CommandId::Init,
         values: &[("through", "coverage")],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "continue-setup",
+        id: ids::CONTINUE_SETUP,
         name: "Continue a setup that stopped",
         when: "The first setup was interrupted. Finishes it up to the same point; then investigate the waiting files.",
         command: CommandId::Setup,
         values: &[("through", "coverage")],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "investigate-waiting",
+        id: ids::PROCESS_WAITING,
         name: "Investigate waiting files",
         when: "Files are waiting for the AI. Takes the first 50, so one run stays small; run it again for more.",
         command: CommandId::Process,
         values: &[("limit", "50")],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "check-uncommitted",
+        id: ids::PROCESS_ERRORS,
+        name: "Investigate files that failed",
+        when: "The AI review failed on some files. Reads exactly those files again, at most 50 in one run.",
+        command: CommandId::Process,
+        values: &[],
+        file_list: list(FileSet::Failed),
+        inputs: CHECK_INPUTS,
+        listed: true,
+    },
+    Recipe {
+        id: ids::CHECK_UNCOMMITTED,
         name: "Check my uncommitted changes",
         when: "Before you commit: the AI reads every changed, staged and new file.",
         command: CommandId::Process,
         values: &[],
         file_list: list(FileSet::Uncommitted),
         inputs: CHECK_INPUTS,
+        listed: true,
     },
     Recipe {
-        id: "check-staged",
+        id: ids::CHECK_STAGED,
         name: "Check what is staged",
         when: "Before you commit: the AI reads only the files you added to the next commit.",
         command: CommandId::Process,
         values: &[],
         file_list: list(FileSet::Staged),
         inputs: CHECK_INPUTS,
+        listed: true,
     },
     Recipe {
-        id: "check-unpushed",
+        id: ids::CHECK_UNPUSHED,
         name: "Check what I am about to push",
         when: "Before you push: the AI reads the files that your unpushed commits change.",
         command: CommandId::Process,
         values: &[],
         file_list: list(FileSet::Unpushed),
         inputs: CHECK_INPUTS,
+        listed: true,
     },
     Recipe {
-        id: "check-branch",
+        id: ids::CHECK_BRANCH,
         name: "Check this branch like a pull request",
         when: "The AI reads the files this branch changed since it left the main branch. Can also write a review comment.",
         command: CommandId::Process,
         values: &[],
         file_list: list(FileSet::Branch),
-        inputs: &[Input::FileList, Input::CodeFolder, Input::CommentFile],
+        inputs: &[
+            Input::FileList,
+            Input::CodeFolder,
+            Input::Project,
+            Input::CommentFile,
+        ],
+        listed: true,
     },
     Recipe {
-        id: "new-pass",
+        id: ids::NEW_PASS,
         name: "Look at everything again with a new pass",
         when: "Every file was investigated once. Reads 50 files again in a fresh pass; run it again to continue the pass.",
         command: CommandId::Process,
         values: &[("limit", "50")],
         file_list: None,
         inputs: &[Input::Wave],
+        listed: true,
     },
     Recipe {
-        id: "recheck-serious",
+        id: ids::RECHECK_SERIOUS,
         name: "Re-check serious findings",
         when: "Before you act on findings: the AI checks again whether the high and critical ones are real.",
         command: CommandId::Revalidate,
         values: &[("min-severity", "HIGH")],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "recheck-after-fix",
+        id: ids::RECHECK_AFTER_FIX,
         name: "Re-check serious findings after a fix",
         when: "You fixed findings: the AI checks every high and critical finding again, also ones it checked before.",
         command: CommandId::Revalidate,
         values: &[("min-severity", "HIGH"), ("force", "true")],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "write-report",
+        id: ids::WRITE_REPORT,
         name: "Write the report",
         when: "Writes a markdown and JSON summary of the current findings into the workspace.",
         command: CommandId::Report,
         values: &[],
         file_list: None,
         inputs: &[],
+        listed: true,
     },
     Recipe {
-        id: "export-markdown",
+        id: ids::EXPORT_MARKDOWN,
         name: "Save findings as markdown files",
         when: "One file per open finding, in a folder of the workspace that git does not track.",
         command: CommandId::Export,
         values: &[("format", "md-dir")],
         file_list: None,
         inputs: &[Input::ExportFolder, Input::Project],
+        listed: true,
+    },
+    // The re-runs: reached from the advice when a run stopped early.
+    // A new run, not a resume with the old run id: a resumed process run
+    // skips the files the old run still holds ('r.lockedByRunId !== runId',
+    // 72756), while a new run takes them back once their run has ended
+    // (isReclaimableLock 72703-72717).
+    Recipe {
+        id: ids::RERUN_PROCESS,
+        name: "Finish an AI review that stopped",
+        when: "An AI review stopped early. A new review takes the waiting files and the ones it left, at most 50.",
+        command: CommandId::Process,
+        values: &[("limit", "50")],
+        file_list: None,
+        inputs: &[],
+        listed: false,
+    },
+    // A direct-mode run keeps no file list in its record (only a source
+    // label and a count, 72685-72686), so the app opens the change check
+    // that matches the label, and that check lists the files again.
+    Recipe {
+        id: ids::RERUN_DIRECT,
+        name: "Run a stopped change check again",
+        when: "A change check stopped early. deepsec keeps no list of its files, so the matching check lists the changed files again now.",
+        command: CommandId::Process,
+        values: &[],
+        file_list: None,
+        inputs: &[],
+        listed: false,
+    },
+    Recipe {
+        id: ids::RERUN_REVALIDATE,
+        name: "Finish a re-check that stopped",
+        when: "A re-check of findings stopped early. A new one takes the high and critical findings not checked yet.",
+        command: CommandId::Revalidate,
+        values: &[("min-severity", "HIGH")],
+        file_list: None,
+        inputs: &[],
+        listed: false,
+    },
+    // triage records no severity in its run (72428-72433), so the stopped
+    // one cannot be repeated exactly; the form starts on deepsec's default.
+    Recipe {
+        id: ids::RERUN_TRIAGE,
+        name: "Finish a triage that stopped",
+        when: "A triage stopped early. Sorts findings not sorted yet; deepsec does not record which severity the stopped one sorted.",
+        command: CommandId::Triage,
+        values: &[("limit", "50")],
+        file_list: None,
+        inputs: &[],
+        listed: false,
     },
 ];
+
+/// Why deepsec cannot take a path as one line of a list file.
+///
+/// deepsec reads the list with `readFileSync(path, "utf-8").split("\n")`
+/// (readLinesFromFile, 78912-78928), then trims every line, skips empty
+/// ones, turns `\\` into `/` and looks each path up below the project root
+/// (resolveFiles, 78872-78888). Nothing else is special: there are no
+/// comment lines and no quoting. So a name cannot be passed when it is not
+/// UTF-8 (decoded with U+FFFD, it names no file), holds a newline (split in
+/// two), starts or ends with white space (trimmed away), or holds a
+/// backslash (read as a folder separator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    NotUtf8,
+    LineBreak,
+    EdgeSpace,
+    Backslash,
+    Empty,
+}
+
+impl Unfit {
+    /// Plain words for the review and the list view.
+    pub fn words(self) -> &'static str {
+        match self {
+            Unfit::NotUtf8 => "the name is not UTF-8 text",
+            Unfit::LineBreak => "the name holds a line break",
+            Unfit::EdgeSpace => "the name starts or ends with a space",
+            Unfit::Backslash => "the name holds a backslash",
+            Unfit::Empty => "the name is empty",
+        }
+    }
+}
+
+/// White space that JavaScript's `trim` removes, together with what Rust
+/// calls white space (the union, so no name that either trims is passed):
+/// ECMAScript WhiteSpace and LineTerminator (tab, VT, FF, space, NBSP,
+/// U+FEFF, the Zs spaces, LF, CR, U+2028, U+2029).
+fn trims(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// Whether a path (raw bytes as git gave them) can be one line of a list
+/// file that deepsec reads back as the same path; see [Unfit].
+pub fn list_line_unfit(name: &[u8]) -> Option<Unfit> {
+    if name.is_empty() {
+        return Some(Unfit::Empty);
+    }
+    if name.contains(&b'\n') {
+        return Some(Unfit::LineBreak);
+    }
+    let Ok(text) = std::str::from_utf8(name) else {
+        return Some(Unfit::NotUtf8);
+    };
+    let first = text.chars().next().is_some_and(trims);
+    let last = text.chars().next_back().is_some_and(trims);
+    if first || last {
+        return Some(Unfit::EdgeSpace);
+    }
+    if text.contains('\\') {
+        return Some(Unfit::Backslash);
+    }
+    None
+}
+
+/// The extension of the list files the app writes.
+pub const LIST_SUFFIX: &str = ".list";
+
+/// The file name of a list file: `<recipe id>.<pid>.<stamp>.<seq>.list`.
+/// The process id and a time stamp in nanoseconds make it unique among the
+/// running copies of the tool; the app also creates it exclusively.
+pub fn list_file_name(recipe: &str, pid: u32, stamp: u128, seq: u64) -> String {
+    format!("{recipe}.{pid}.{stamp}.{seq}{LIST_SUFFIX}")
+}
+
+/// The recipe and process id of a list file name made by [list_file_name];
+/// None for any other name.
+pub fn parse_list_file_name(name: &str) -> Option<(&'static Recipe, u32)> {
+    let stem = name.strip_suffix(LIST_SUFFIX)?;
+    let mut parts = stem.rsplitn(4, '.');
+    let seq = parts.next()?;
+    let stamp = parts.next()?;
+    let pid = parts.next()?;
+    let id = parts.next()?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(seq) || !digits(stamp) || !digits(pid) {
+        return None;
+    }
+    let r = recipe(id).filter(|r| r.file_list.is_some())?;
+    Some((r, pid.parse().ok()?))
+}
+
+/// The recipe whose list file a direct run read, from deepsec's source
+/// label `files-from:<path>` (72686, 78868).
+pub fn recipe_of_source(source: &str) -> Option<&'static Recipe> {
+    let path = source.strip_prefix("files-from:")?;
+    let name = std::path::Path::new(path).file_name()?.to_str()?;
+    parse_list_file_name(name).map(|(r, _)| r)
+}
 
 /// Every recipe, in the order to show.
 pub fn recipes() -> &'static [Recipe] {

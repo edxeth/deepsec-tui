@@ -169,6 +169,7 @@ pub fn run(cli: Cli) -> i32 {
     ctx.path_env = path_env;
     // The real presets folder (Ctx::for_tests points at a temp folder).
     ctx.presets_dir = None;
+    ctx.cache_dir = None;
     ctx.script = script_cmd.map(|_| cli.format);
 
     let app = match script_cmd {

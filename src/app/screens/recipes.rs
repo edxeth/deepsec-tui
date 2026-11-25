@@ -13,11 +13,10 @@
 //!   settings filled in (`deepsec::settings_for`), or a note that says why
 //!   it cannot (an unknown id, a missing input). Never a launch: the user
 //!   still passes the review step.
-//! - The ids come from `crate::advice` (`RECIPE_*`). Several are not (yet)
-//!   in the recipe table of `src/deepsec/recipes.rs`, which uses other names
-//!   for some: advice `process-waiting` is table `investigate-waiting`;
-//!   `rerun-process`, `rerun-direct`, `rerun-revalidate`, `rerun-triage` and
-//!   `process-errors` have no table entry. Map or add them.
+//! - The ids come from `crate::advice` (`RECIPE_*`), which are the ids of
+//!   the recipe table (`deepsec::recipe_ids`); every one is in the table.
+//!   `rerun-direct` has no settings of its own: open the change check that
+//!   `advice::rerun_of` names for the stopped run.
 //! - File sets: for a recipe with a file list (`Recipe::file_list`), take
 //!   `g.files.get(list.set)` and pass `SetList::to_check` (relative to
 //!   `g.root`, raw bytes; see `app::guidance`). Refuse when the set is

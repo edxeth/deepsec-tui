@@ -31,6 +31,7 @@
 //! no reminder. Without trust for git hints there is one line that offers
 //! them and no git reminder.
 
+use crate::deepsec::recipe_ids;
 use crate::workspace::{
     FileCounts, FileSummary, RunKind, RunPhase, RunRecord, RunScope, SetupPhase, SetupProgress,
     SetupRead, SetupStop,
@@ -265,20 +266,37 @@ pub const REMINDER_UNCOMMITTED_UNKNOWN: &str = "uncommitted-unknown";
 pub const REMINDER_GIT_UNKNOWN: &str = "git-unknown";
 pub const REMINDER_GIT_HINTS_OFF: &str = "git-hints-off";
 
-/// Recipe ids the steps and reminders open (the recipe table must define
-/// them).
-pub const RECIPE_FIRST_AUDIT: &str = "first-audit";
-pub const RECIPE_CONTINUE_SETUP: &str = "continue-setup";
-pub const RECIPE_RERUN_PROCESS: &str = "rerun-process";
-pub const RECIPE_RERUN_DIRECT: &str = "rerun-direct";
-pub const RECIPE_RERUN_REVALIDATE: &str = "rerun-revalidate";
-pub const RECIPE_RERUN_TRIAGE: &str = "rerun-triage";
-pub const RECIPE_PROCESS_ERRORS: &str = "process-errors";
-pub const RECIPE_PROCESS_WAITING: &str = "process-waiting";
-pub const RECIPE_RECHECK_SERIOUS: &str = "recheck-serious";
-pub const RECIPE_CHECK_UNCOMMITTED: &str = "check-uncommitted";
-pub const RECIPE_CHECK_UNPUSHED: &str = "check-unpushed";
-pub const RECIPE_CHECK_BRANCH: &str = "check-branch";
+/// Recipe ids the steps and reminders open: the ids of the recipe table
+/// itself (`deepsec::recipe_ids`), so the two cannot name different
+/// things. [RECIPES] lists every one the advice can name.
+pub const RECIPE_FIRST_AUDIT: &str = recipe_ids::FIRST_AUDIT;
+pub const RECIPE_CONTINUE_SETUP: &str = recipe_ids::CONTINUE_SETUP;
+pub const RECIPE_RERUN_PROCESS: &str = recipe_ids::RERUN_PROCESS;
+pub const RECIPE_RERUN_DIRECT: &str = recipe_ids::RERUN_DIRECT;
+pub const RECIPE_RERUN_REVALIDATE: &str = recipe_ids::RERUN_REVALIDATE;
+pub const RECIPE_RERUN_TRIAGE: &str = recipe_ids::RERUN_TRIAGE;
+pub const RECIPE_PROCESS_ERRORS: &str = recipe_ids::PROCESS_ERRORS;
+pub const RECIPE_PROCESS_WAITING: &str = recipe_ids::PROCESS_WAITING;
+pub const RECIPE_RECHECK_SERIOUS: &str = recipe_ids::RECHECK_SERIOUS;
+pub const RECIPE_CHECK_UNCOMMITTED: &str = recipe_ids::CHECK_UNCOMMITTED;
+pub const RECIPE_CHECK_UNPUSHED: &str = recipe_ids::CHECK_UNPUSHED;
+pub const RECIPE_CHECK_BRANCH: &str = recipe_ids::CHECK_BRANCH;
+
+/// Every recipe id a step or reminder can name.
+pub const RECIPES: [&str; 12] = [
+    RECIPE_FIRST_AUDIT,
+    RECIPE_CONTINUE_SETUP,
+    RECIPE_RERUN_PROCESS,
+    RECIPE_RERUN_DIRECT,
+    RECIPE_RERUN_REVALIDATE,
+    RECIPE_RERUN_TRIAGE,
+    RECIPE_PROCESS_ERRORS,
+    RECIPE_PROCESS_WAITING,
+    RECIPE_RECHECK_SERIOUS,
+    RECIPE_CHECK_UNCOMMITTED,
+    RECIPE_CHECK_UNPUSHED,
+    RECIPE_CHECK_BRANCH,
+];
 
 /// Screen ids.
 pub const SCREEN_GUIDE: &str = "guide";
@@ -532,8 +550,54 @@ fn setup_step(setup: &SetupFact, has_full_scan: bool) -> Option<Step> {
     ))
 }
 
+/// How a stopped direct-mode run (a check of chosen files) can be run
+/// again. deepsec keeps only a label of where its files came from
+/// (`processorConfig.source`, 72686; labels 78852-78869), never the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rerun {
+    /// The recipe that makes the same kind of list again now: an app list
+    /// file (its name says which recipe made it), or deepsec's own
+    /// uncommitted (`git-diff:working`) and staged (`git-diff:staged`)
+    /// choices. Uncommitted maps to the recipe that also takes staged
+    /// files, because deepsec's choice skips them (78860-78863).
+    Recipe(&'static str),
+    /// `git-diff:<ref>`: the same command again; deepsec lists the files
+    /// changed against the ref again itself.
+    Diff(String),
+    /// Paths given on the command line or in a list file of someone else:
+    /// nothing says which files they were.
+    Lost,
+}
+
+/// See [Rerun].
+pub fn rerun_of(source: Option<&str>) -> Rerun {
+    match source {
+        Some("git-diff:working") => Rerun::Recipe(recipe_ids::CHECK_UNCOMMITTED),
+        Some("git-diff:staged") => Rerun::Recipe(recipe_ids::CHECK_STAGED),
+        Some(s) if s.starts_with("git-diff:") && s.len() > "git-diff:".len() => {
+            Rerun::Diff(s["git-diff:".len()..].to_string())
+        }
+        Some(s) => match crate::deepsec::recipe_of_source(s) {
+            Some(r) => Rerun::Recipe(r.id),
+            None => Rerun::Lost,
+        },
+        None => Rerun::Lost,
+    }
+}
+
 /// Plain words for deepsec's file-source label.
 fn source_words(source: Option<&str>) -> String {
+    if let Some(r) = source.and_then(crate::deepsec::recipe_of_source) {
+        return match r.id {
+            recipe_ids::CHECK_UNCOMMITTED => "your uncommitted changes",
+            recipe_ids::CHECK_STAGED => "your staged files",
+            recipe_ids::CHECK_UNPUSHED => "what you are about to push",
+            recipe_ids::CHECK_BRANCH => "this branch",
+            recipe_ids::PROCESS_ERRORS => "the files that failed",
+            _ => "a list of files",
+        }
+        .to_string();
+    }
     match source {
         Some("git-diff:working") => "your unstaged and new files".to_string(),
         Some("git-diff:staged") => "your staged files".to_string(),
@@ -563,9 +627,13 @@ fn rerun_step(i: &Interrupted) -> Step {
         } => step(
             STEP_RERUN_DIRECT,
             format!(
-                "A check of {} stopped before it finished ({} left): run the same check again",
+                "A check of {} stopped before it finished ({} left): {}",
                 source_words(source.as_deref()),
-                plural(*files_left, "file", "files")
+                plural(*files_left, "file", "files"),
+                match rerun_of(source.as_deref()) {
+                    Rerun::Lost => "deepsec kept no list of its files, so choose them again",
+                    _ => "run it again with the list of files made again now",
+                }
             ),
             true,
             Answer::Recipe(RECIPE_RERUN_DIRECT),

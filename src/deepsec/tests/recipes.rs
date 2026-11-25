@@ -127,7 +127,11 @@ fn paid_recipes_carry_careful_values() {
     let paid: &[(&str, &[(&str, &str)])] = &[
         ("first-audit", &[("through", "coverage")]),
         ("continue-setup", &[("through", "coverage")]),
-        ("investigate-waiting", &[("limit", "50")]),
+        ("process-waiting", &[("limit", "50")]),
+        ("process-errors", &[]),
+        ("rerun-process", &[("limit", "50")]),
+        ("rerun-revalidate", &[("min-severity", "HIGH")]),
+        ("rerun-triage", &[("limit", "50")]),
         ("check-uncommitted", &[]),
         ("check-staged", &[]),
         ("check-unpushed", &[]),
@@ -136,12 +140,16 @@ fn paid_recipes_carry_careful_values() {
         ("recheck-serious", &[("min-severity", "HIGH")]),
         ("recheck-after-fix", &[("min-severity", "HIGH")]),
     ];
-    let paid_ids: BTreeSet<&str> = paid.iter().map(|(id, _)| *id).collect();
+    let mut paid_ids: BTreeSet<&str> = paid.iter().map(|(id, _)| *id).collect();
     let costing: BTreeSet<&str> = recipes()
         .iter()
         .filter(|r| r.costs_money())
         .map(|r| r.id)
         .collect();
+    // rerun-direct is paid but has no settings of its own: the app opens
+    // the change check that matches the stopped run instead (its list is
+    // the bound), so it is checked outside the loop below.
+    paid_ids.insert("rerun-direct");
     assert_eq!(costing, paid_ids, "paid recipes differ from the list");
     for (id, bounds) in paid {
         let r = recipe(id).unwrap();
@@ -158,6 +166,8 @@ fn paid_recipes_carry_careful_values() {
             assert!(r.file_list.is_some(), "{id} has no bound at all");
         }
     }
+    let direct = recipe("rerun-direct").unwrap();
+    assert!(direct.values.is_empty() && direct.file_list.is_none() && !direct.listed);
 }
 
 // Requirement: ids are unique and stable (a removed or renamed id breaks
@@ -170,7 +180,8 @@ fn ids_are_stable_and_names_are_short_plain_words() {
         [
             "first-audit",
             "continue-setup",
-            "investigate-waiting",
+            "process-waiting",
+            "process-errors",
             "check-uncommitted",
             "check-staged",
             "check-unpushed",
@@ -180,6 +191,10 @@ fn ids_are_stable_and_names_are_short_plain_words() {
             "recheck-after-fix",
             "write-report",
             "export-markdown",
+            "rerun-process",
+            "rerun-direct",
+            "rerun-revalidate",
+            "rerun-triage",
         ]
     );
     let unique: BTreeSet<&str> = ids.iter().copied().collect();
@@ -240,17 +255,19 @@ fn missing_inputs() {
 }
 
 // Requirement: a recipe's preset-style values hold no NOT_SAVED field (the
-// preset path would drop it); only export is the legitimate source of one,
-// its project, which travels in context_values.
+// preset path would drop it). The legitimate sources of one, the project,
+// travel in context_values: export (its empty field means every project)
+// and every file-list recipe (direct mode without a project id takes
+// another project, cli.mjs 74085-74099).
 #[test]
-fn only_export_sets_a_not_saved_field() {
+fn only_export_and_file_lists_set_the_project() {
     for r in recipes() {
         let s = settings_for(r, &full_context()).unwrap();
         for k in s.settings.values.keys() {
             assert!(not_saved(k).is_none(), "{}: {k} is not saved", r.id);
         }
         let ctx_keys: Vec<&str> = s.context_values.keys().map(String::as_str).collect();
-        if r.id == "export-markdown" {
+        if r.id == "export-markdown" || r.file_list.is_some() {
             assert_eq!(ctx_keys, ["project-id"]);
             assert_eq!(s.context_values["project-id"], "app");
         } else {
