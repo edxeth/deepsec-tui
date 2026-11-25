@@ -12,36 +12,62 @@ So I built deepsec-tui. It shows the models I actually have, the settings that m
 
 ## What it does
 
-deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`. The others are free.
+deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`. The others use no AI. On Home a paid command carries the mark `# deepsec-tui
 
-The app opens on the Home screen. This is a text rendering with sample data:
+deepsec-tui is a terminal app for [deepsec](https://github.com/vercel-labs/deepsec), a tool that audits code for security problems. You pick a deepsec command, a model and the run settings in a few screens. deepsec-tui shows you the exact command line, runs it, and lets you read the results. It takes its models from the config of the [Pi coding agent](https://github.com/earendil-works/pi-coding-agent).
+
+## Why I built this
+
+I use deepsec to audit my repositories. deepsec uses the Pi agent as one of its backends, and it reads the models from the Pi config. A Pi config can hold many models from many providers. deepsec asks for a model, a thinking level, and run settings as command-line flags.
+
+The flags are hard to remember, and they have real costs. One provider rejects more than two parallel sessions. One model stops with a timeout at the highest thinking level. A wrong setting wastes money or stops a run.
+
+So I built deepsec-tui. It shows the models I actually have, the settings that matter, and the deepsec default for each field. It shows me the full command before anything runs. Then it runs the command, shows the progress, and lets me browse the findings.
+
+## What it does
+
+deepsec-tui covers 12 local deepsec commands: `init`, `setup`, `init-project`, `scan`, `process`, `report`, `revalidate`, `enrich`, `triage`, `status`, `export` and `metrics`. It does not cover `sandbox` and `sandbox-all`. Five commands call an AI service and cost money: `init`, `setup`, `process`, `revalidate` and `triage`.; a command without a mark has no AI cost.
+
+The app opens on the Home screen. This is a text rendering at 80 by 24 with sample data (a workspace whose 12 files wait for an AI review, git hints not yet on); the list scrolls:
 
 ```
- deepsec-tui › Home                                           project web-store
-┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ project web-store ━┓
+ deepsec-tui  Home               ~/src/web-store/.deepsec  ·  project web-store
+  $ Next: 12 files wait for an AI review: review them                    w open
+    Git hints are off for this project: turn them on to see change…   t turn on
+    Code folder  ~/src/web-store
+┏━ Commands ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑ 2 more ━┓
+┃   guide        How deepsec works, step by step                               ┃
 ┃ Set up                                                                       ┃
-┃   init         Create a workspace, run the first audit         $ costs money ┃
-┃   setup        Continue an interrupted init                    $ costs money ┃
-┃   init-project Add another project to this workspace           free          ┃
+┃   init         Create a workspace, run the first audit         $             ┃
+┃   setup        Continue an interrupted init                    $             ┃
+┃   init-project Add another project to this workspace                         ┃
 ┃ Find                                                                         ┃
-┃   scan         Find candidate spots with pattern rules         free          ┃
-┃›  process      Investigate candidates with AI                  $ costs money ┃
+┃   scan         Find candidate spots with pattern rules                       ┃
+┃›  process      Investigate candidates with AI                  $             ┃
 ┃ Check                                                                        ┃
-┃   revalidate   Re-check findings for false positives           $ costs money ┃
-┃   triage       Sort findings into P0, P1 and P2                $ costs money ┃
+┃   revalidate   Re-check findings for false positives           $             ┃
+┃   triage       Sort findings into P0, P1 and P2                $             ┃
 ┃ Share                                                                        ┃
-┃   enrich       Add git history and owners, then push           free          ┃
+┃   enrich       Add git history and owners, then push           ! git push    ┃
 ┃ Read results                                                                 ┃
 ┃   findings     Browse findings in this project                               ┃
-┃   past runs    See past runs, resume unfinished ones                         ┃
-┃   report       Write a markdown and JSON report                free          ┃
-┃   export       Save findings as JSON or markdown files         free          ┃
-┃   status       Show file and finding counts                    free          ┃
-┃   metrics      Totals and cost across all projects             free          ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
- $ Uses AI and costs money on your provider account.
- ? help   ↑↓ move   enter open   p project   q quit
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↓ 5 more ━┛
+ An AI agent reads each candidate file and writes findings with a fix. $ Uses
+ AI and costs money.
+ ? help   ↑↓ move   enter open   w next step   m all hints   t git hints
 ```
+
+## How the tool guides you
+
+The top of Home names the next step that fits the state of your workspace, for example files that wait for an AI review or serious findings that were never re-checked, and `w` opens it. Under it, reminders state what deepsec has not looked at: files changed and not committed, commits not pushed, and a branch not yet checked like a pull request, each with the number of files "not reviewed in their current version" (their content differs from what deepsec reviewed, or deepsec never reviewed them). "Ahead of your copy of origin/main" compares with the remote branch as your git last fetched it; the tool never contacts the server. A file the tool could not judge counts as "unknown", and the check includes it. `m` lists every hint with the files it counts.
+
+Git hints are off until you trust a code folder. The tool then uses only low-level read-only git commands, with the repository's own hooks, filters and other configured programs switched off. Until then Home reads only the workspace, and `t` asks before it turns git hints on for that folder; the answer is remembered in the tool's config folder, and hints go off again when the repository there is replaced.
+
+The row **recipes** lists everyday situations, such as "Check what I am about to push" or "Re-check serious findings", each opening the right command with careful values filled in (at most 50 files, high and critical findings only, a first audit that stops before the per-file AI work). The checks of your changes pass deepsec exactly the files the reminder counted. Every paid step, whether from a recipe, the next step or your own settings, still passes the Review screen before anything runs.
+
+The row **guide** shows [docs/GUIDE.md](docs/GUIDE.md) inside the app: the steps of deepsec in order, what each costs, routines for a commit, a push and a pull request, and common mistakes. `/` searches it and `tab` lists its sections.
+
+## Using the screens
 
 From Home you go through these steps:
 
@@ -52,7 +78,7 @@ From Home you go through these steps:
 5. **Review.** You see the exact command line and what the run will do. Nothing runs before you confirm here. `c` copies the command line. The copied line uses bash/zsh `$'...'` quoting when an argument holds a control or invisible character (or a non-ASCII character in ASCII mode), so paste such a line into bash or zsh, not dash or an older `sh`; the review says so when it applies.
 6. **Run.** `init` and `setup` hand the whole terminal to deepsec's own dashboard, and you return to deepsec-tui when they end. The other commands run inside a live view with a log, batch progress, finding counts and cost so far.
 
-Two more screens read results: a findings browser with filters, and a list of past runs, where you can resume an unfinished `process` or `revalidate` run. Run times on Home, in the project picker and in past runs are in local time.
+Two more screens read results: a findings browser with filters, and a list of past runs, where you can resume an unfinished `process` or `revalidate` run. Run times in the project picker and in past runs are in local time.
 
 `triage` always runs on a Claude model, so it has no Pi model step. You type the Claude model name in its settings form instead.
 
@@ -99,7 +125,8 @@ Pick settings for `process`, then run deepsec yourself. The printed flags are sh
 
 - `?` shows every key for the current screen. While you type in a field, press `esc` first, or `F1`.
 - `↑` `↓` (or `j` `k`) move, `enter` opens or chooses, `esc` goes back one screen.
-- `/` filters a list as you type.
+- `/` filters a list as you type; in the guide it searches, and `n` and `N` jump between matches.
+- `w` opens the next step on Home, `m` lists every hint, `t` turns git hints on (after asking) or off.
 - `r` goes to the review screen. On a past run it prepares a resume.
 - `q` quits. It asks first while a run is going, or when you would lose changed settings.
 
@@ -108,6 +135,7 @@ Pick settings for `process`, then run deepsec yourself. The printed flags are sh
 - **Pi config.** It reads `models.json`, `models-store.json` and `settings.json` from the Pi config folder. That folder is `--agent-dir`, else `$PI_CODING_AGENT_DIR`, else the older `$PI_AGENT_DIR`, else `~/.pi/agent`. It never writes these files. deepsec gets the same folder.
 - **deepsec workspace.** It reads projects, findings and past runs from the `.deepsec` workspace. Reading stays inside the data folder: each record is opened one folder at a time from the data folder without following links, only regular files are read (no FIFOs or devices), and a record over 64 MiB is skipped. The findings browser lists such a record as one that could not be read. It never writes in the workspace itself; only the deepsec commands you run change it.
 - **Run locks.** A resumed `process` or `revalidate` run takes a lock file in the `locks` folder next to the presets file while its deepsec runs.
+- **Git hints.** Only for a code folder you trusted, it runs read-only git commands there (see How the tool guides you). The trusted folders are in `trusted.json`, with a lock file `.trusted.lock`, in the same folder as the presets file. It never writes to your repository.
 - **Presets.** It writes `presets.json` and a lock file, `.presets.lock`, in `$XDG_CONFIG_HOME/deepsec-tui/`, else `~/.config/deepsec-tui/`. The last used settings are saved in the background at each launch; when that fails (for example while another deepsec-tui holds the lock for more than a second), you get a warning and the run starts anyway. The file holds your last-used settings and named presets: the model, the thinking level and the values you set in the settings form. The presets file never holds the values of extra request headers (`--ai-header`), the run to resume (`--run-id`) or the project (`--project-id`); a base URL cannot carry a user name or password, and the API key setting is the name of an environment variable, not the key. The provider override that deepsec-tui sets itself is not saved either.
 - **Display.** It draws on stderr, so stdout belongs to deepsec. If you redirect stdout (`deepsec-tui > out.txt`), the file receives deepsec's output for every command: the live view shows the output and also copies it to the file unchanged, and `init` and `setup`, which get the terminal, write their dashboard there. When that copy fails or does not finish, the live view says so, and quitting with `q` exits with code 74 instead of 0. A reader that closes the pipe early stops the copy; deepsec's own exit code is kept then. Script mode prints its result on stdout. It drops colour when `NO_COLOR` is set and not empty, when `TERM` is `dumb`, or with `--no-color`. It uses ASCII when you pass `--ascii`, set `DEEPSEC_TUI_ASCII=1`, `TERM` is `linux` or `dumb`, or your locale is not UTF-8 or is Chinese, Japanese or Korean.
 

@@ -205,6 +205,11 @@ impl Theme {
     pub fn input(&self) -> Style {
         Style::default().add_modifier(Modifier::UNDERLINED)
     }
+    /// A search match that is not the current one (the guide); the current
+    /// match is `sel`.
+    pub fn found(&self) -> Style {
+        Style::default().add_modifier(Modifier::UNDERLINED)
+    }
     pub fn changed(&self) -> Style {
         self.marker(Color::Cyan)
     }

@@ -38,6 +38,7 @@ One `theme.rs` with two variants. **neutral** is the default on dark and light t
 | button_focus | focused button | `REVERSED + BOLD` | same |
 | button_off | disabled button label | `DIM`; the reason after it is `text` | same |
 | input | text being typed | `UNDERLINED`; the real cursor sits after it (`Frame::set_cursor_position`) | same |
+| found | a search match in the guide that is not the current one (the current one is `sel`) | `UNDERLINED` | same |
 | changed | `●` marker of a changed setting | `fg(Color::Cyan)` | BOLD |
 | cost | `$` marker | `fg(Color::Yellow)` | BOLD |
 | err | `✗` marker | `fg(Color::Red)` | BOLD |
@@ -83,7 +84,7 @@ Unicode set by default. The ASCII set applies with `--ascii`, with `DEEPSEC_TUI_
 | radio off, toggle | `( )` `[x]` `[ ]` | ASCII | same |
 | section closed / open | `▸` `▾` | U+25B8 / U+25BE small triangles | `+` `-` |
 | choice arrows | `‹` `›` | U+2039 / U+203A | `<` `>` |
-| separator in text | `·` `—` | U+00B7 middle dot / U+2014 em dash | `-` `-` |
+| separator in text, bullet of a list in the guide | `·` `—` | U+00B7 middle dot / U+2014 em dash | `-` `-` |
 | broken token in a command line | `↩` | U+21A9 | `\` |
 | newline inside a one-line value | `⏎` | U+23CE | `|` |
 | removed control characters | `�` | U+FFFD | `?` |
@@ -159,7 +160,7 @@ Only `q`, `ctrl+c` and resize events act there. While a run is going, it keeps r
 - No text is cut without the ellipsis. A value is whole, wrapped, or cut by `fit()` with `…` (`...`) in a cell whose width the layout fixes.
 - No text is drawn on or over a border, and no line is wider than the screen.
 - The focused control (row, field, button, input) is fully on screen, with its error line when it has one. Every change of focus, size or content scrolls its pane so this holds.
-- A golden test (`app/whole_tests.rs`) renders every state it can reach with keys at 80×24, 100×30, 120×36 and 160×40, in the neutral and the mono theme, plus the too-small screen at 79×23, and fails on any of these faults; the same states are drawn in ASCII and with poisoned outside text at 80×24 and 120×36. `node docs/design/dump-screens.mjs --check` does the same for the prototype (also at 119, 121, 160 and 200 columns and in ASCII) and is its reference.
+- A golden test (`app/whole_tests.rs`) renders every state it can reach with keys at 80×24, 100×30, 120×36 and 160×40, in the neutral and the mono theme, plus the too-small screen at 79×23, and fails on any of these faults; the same states are drawn in ASCII and with poisoned outside text at 80×24 and 120×36, the guide's states (§8.13) at all four sizes. `node docs/design/dump-screens.mjs --check` does the same for the prototype (also at 119, 121, 160 and 200 columns and in ASCII) and is its reference.
 
 ## 5. Navigation model
 
@@ -170,7 +171,7 @@ Only `q`, `ctrl+c` and resize events act there. While a run is going, it keeps r
 - Arrows and vim keys both work everywhere a list is shown: `↑/k ↓/j`, `g/Home G/End`, `PgUp/ctrl+u PgDn/ctrl+d`; `←/h →/l` move between panes, buttons or choice values.
 - `/` filters any list: live, smart case (an uppercase letter makes it case-sensitive), enter keeps it, esc clears it. The context line shows `/ <text>   <n> of <total> <noun> match   enter keeps · esc clears`; the box title right shows `<n> of <total> match`.
 - `?` opens help for the current screen, built from the key table: "On this screen", "Everywhere", the severity and check-result legend on findings and run screens, and the symbols that screen can show. `esc` or `?` closes it; `↑↓` scrolls. Dialogs, the filters panel and option lists show no `? help` hint, and `?` does nothing there.
-- One meaning per key across the app: `p` project, `s` presets, `r` run (always via review, or resume a past run), `f` filters, `x` remove (every filter on Findings, a named preset after asking, every changed setting on the form), `e` files in error, `a` advanced, `d` default, `c` copy the command line (Review), `n` rename a preset, `o` show or hide owners (Findings), `G` last row / newest log line.
+- One meaning per key across the app: `p` project, `s` presets, `r` run (always via review, or resume a past run), `f` filters, `x` remove (every filter on Findings, a named preset after asking, every changed setting on the form), `e` files in error, `a` advanced, `d` default, `c` copy the command line (Review), `n` rename a preset, `o` show or hide owners (Findings), `G` last row / newest log line, `w` the next step, `m` all hints and `t` git hints (Home, the hints list). The guide has its own: `/` searches (it filters nowhere there), `n` and `N` jump between matches (no preset is on that screen), `tab` shows the contents.
 - `q` quits. It asks first while a run is going (the stop dialog, its second button reading `[ Stop run and quit ]`), and on Settings and Review when settings differ from the defaults and from the loaded preset: dialog `Discard <n> changed settings?` / `They are not saved. s on the settings screen saves them as a preset.` / `[ Keep editing ] [ Discard and quit ]`, safe button first and focused.
 - `ctrl+c` in browse mode does what `q` does, except in the run view while running, where it opens the stop dialog. A second `ctrl+c` while the stop dialog is open or while stopping sends SIGTERM, then SIGKILL after 5 s (said in the stop dialog, §8.7).
 
@@ -178,7 +179,12 @@ Only `q`, `ctrl+c` and resize events act there. While a run is going, it keeps r
 
 | Screen | Hints in priority order |
 |---|---|
-| Home | help, move, open, project, quit |
+| Home | help, move, open, next step, all hints, git hints, project, quit |
+| What now (hints list) | help, move, open, git hints, back |
+| Trust dialog | buttons, press, back |
+| Recipes | help, move, open, back, quit |
+| Guide, text | help, scroll, contents, search, next match (while a search has matches), back, quit |
+| Guide, contents list | help, move, open (jumps), contents, back, quit |
 | Project picker | help, move, pick, back, filter, quit |
 | Presets | help, move, load, back, remove, rename (named preset), quit |
 | Model, thinking | help, move, choose, back, filter, quit |
@@ -272,12 +278,19 @@ Dialogs: width min(64, w-4), centred; the screen behind gets `Modifier::DIM` on 
 Plain-text renderings of every state are in `docs/design/screens/` (`<nn>-<state>.<w>x<h>.txt`): every state at 120x36 and 80x24, the screens whose layout changes with width also at 100x30, the review screens with many settings at 80x24, and the too-small screen at 79x23. 80x24 is the minimum size. The notes below give the layout and the wording that the files do not make obvious.
 
 ### 8.1 Home (`01-home`, `37-home-resumable`, `38` to `40` hand-over results)
-- Top block (`ui::topblock`), at the top of the body at every width: up to 4 one-row lines: marker at b+2, text from b+4, optional key hint at the right end (key BOLD). Clip rules: lines after the fourth are left out (priority order); the hint stays whole while the text keeps 12 cells, else it is left out; the text is cut by `fit()` (`Fit::Mid` for a path, else `Fit::End`), one cell from the right edge. Home feeds it `Code folder  <root>` and then the resumable-run line or `Last run     <kind>, <Mon D HH:MM>, <state>`; an unreadable project list adds an `✗` line first; without a workspace it holds only `! No deepsec workspace here. Only init works.`. The 'what now' lines will share it (docs/SCREENS.md).
+- Top block (`ui::topblock`), at the top of the body at every width: up to 4 one-row lines: marker at b+2, text from b+4, optional key hint at the right end (key BOLD). Clip rules: the hint stays whole while the text keeps 12 cells, else it is left out; the text is cut by `fit()` (`Fit::Mid` for a path, else `Fit::End`), one cell from the right edge. The lines come from the guidance job (`app::guidance`, §8.12), in this order (`HomeScreen::all_top_lines`):
+  1. `✗ cannot read projects: <reason>`, only when the project list failed;
+  2. the next step: `Next: <words>`, marker `$` when the step is paid, hint `w open`; before the first update arrives the line reads `Looking at this project…`;
+  3. the reminders in the advice's order (uncommitted, ahead of the upstream, the branch against the default branch, then the information lines): a counted reminder has the marker `!`, an information line none; the line that offers git hints (`Git hints are off for this project: turn them on to see changes deepsec has not reviewed`, or why they are off: the repository changed since it was trusted, or the list of trusted folders cannot be used) has the hint `t turn on`; while git is read, `Reading git for changes deepsec has not reviewed…`;
+  4. `Code folder  <root>` (`loading…` while the project list is read, `unknown` without one), only with a workspace.
+  Overflow: the block takes `min(4, body height − 8)` rows, at least 1 (`HomeScreen::top_rows`; the Commands box keeps 6 rows inside its border, `MIN_LIST_ROWS`). When the lines do not fit, the last row reads `<n> more lines` with the hint `m all hints`, so the code folder goes first, then the last reminders; the next step stays. At 80 × 24 the block keeps its 4 rows and the list scrolls. Without a workspace the next step is the first audit (or installing deepsec when it is missing) and there is no code-folder line.
+- When the guidance is gathered: on entering Home, whenever Home is on top again (`Screen::on_resume`: a screen above it left, or a hand-over to deepsec ended), after the project changes, and after git hints were turned on from Home. Each request has a generation number; an update of an older request is dropped. Nothing is read in `draw`.
+- Keys of the top block: `w` opens what the next step names (`guidance::activate`: a recipe with its values filled in, or a screen: guide, past runs, findings, status, init-project, the trust dialog); `m` opens the full list (§8.12), listed once the first update arrived; `t` opens the trust dialog (§8.12), listed only while git hints are off for a code folder (never turned on, the repository changed, or the trust list unusable). Nothing runs from these keys: every command still passes its Review.
 - Below it the box `Commands`. At 120 columns and more it keeps its 72 cells, left-aligned under the full-width top block, with nothing beside it: the explanation pane is gone, the summary is on the context line and the facts are under `?`. Below 120 it takes the full width; at 80 × 24 the list scrolls.
 - Context line at every width: the one-line summary of the selected row (≤ 78 cells). Help adds a section for the selected row (summary, Cost, Runs, Needs, Command) and `This workspace` (Folder, Project, Projects).
-- Rows: group heading (BOLD, from b+2) then commands from b+4: name 13 (BOLD), description, cost tag 13. Paid: `$ costs money` (`$` in cost style). enrich: `! git push`. Every other row has no tag: no mark means no AI cost, which the `$` row of the help symbols says once. Wide puts a blank line between groups; narrow does not (5 headings + 14 commands = 19 rows = the inner height at 80 × 24).
-- Groups: Set up (init, setup, init-project), Find (scan, process), Check (revalidate, triage), Share (enrich), Read results (findings, past runs, report, export, status, metrics).
-- Resumable run: the top block shows `! Last process run is unfinished. Past runs, then r, resumes it.` in place of the last-run line.
+- Rows: group heading (BOLD, from b+2) then commands from b+4: name 13 (BOLD), description, cost tag 13. Paid: the bare cost mark `$` (cost style), no words; the context line of a paid row ends with `$ Uses AI and costs money.` and the help symbols say `Uses AI and costs money on your provider account. A command without this mark has no AI cost.` enrich: `! git push`. Every other row has no tag: no mark means no AI cost, which the `$` row of the help symbols says once. Wide puts a blank line between groups; narrow does not (5 headings + 14 commands = 19 rows = the inner height at 80 × 24).
+- Groups: Start here (recipes `Ready-made checks for everyday cases`, guide `How deepsec works, step by step`; neither has a mark), Set up (init, setup, init-project), Find (scan, process), Check (revalidate, triage), Share (enrich), Read results (findings, past runs, report, export, status, metrics). recipes opens §8.14, guide §8.13. With the two new rows the list no longer fits at 80 × 24 and scrolls.
+- No last-run and no unfinished-run line: a stopped run shows as the next step (`run it again`), and Past runs has the times.
 - Cursor starts on process. enter starts the flow of the row.
 - Hand-over: init and setup hand the terminal to deepsec after the review. On return the context line shows the true result and keeps it until a key is pressed:
   - exit 0: `✓ deepsec <cmd> finished.`
@@ -288,7 +301,7 @@ Plain-text renderings of every state are in `docs/design/screens/` (`<nn>-<state
   - exit 143: `✗ deepsec <cmd> was ended by SIGTERM (signal 15). Run setup to continue.`
   - any other signal: `✗ deepsec <cmd> was ended by <SIGNAME> (signal <n>). Run setup to continue.`
   - deepsec could not start: no hand-over happens; the Review stays (§8.11 Launch failure).
-- Hints: `? help   ↑↓ move   enter open   p project   q quit`
+- Hints: `? help   ↑↓ move   enter open   w next step   m all hints   t git hints   p project   q quit` (w, m and t only when they act; at 80 columns the last pairs drop).
 
 ### 8.2 Project picker (`02-projects`, `41-projects-empty`)
 - One box `Projects in <workspace>`, right: `<n> projects`. Columns wide: current marker at b+2 (`●` = current), Project 24 (mid), Code folder (fill, mid), Files 7 (right), Findings 10 (right), Last run 26 (end). Narrow: Project 24 (mid), Files 7, Findings 10, Last run (fill, end); the context line holds `<id>  ·  <code folder>  ·  last run <last run>` built from parts (§6). Last run is `<kind>, <Mon D HH:MM>, <state>` in local time, the same form as Home and Past runs (`ui/time.rs`).
@@ -388,7 +401,7 @@ One box `Review: <cmd>` in three bands. Label column 12 (`text`).
   - Opened from a command that needs a model (not at start), the last bullet of the three Pi errors reads `This command needs a model; esc goes back.` (No Pi config: `This command needs a model. Commands that need no model (…) work without it: esc goes back.`) and there is no enter key.
   - No models: `No models in your Pi config` / `Pi found no enabled models in <path>.` / `· Check enabledModels in settings.json, then press r.` `· Commands that need no model still work: enter continues.` Keys as above. `<path>` is the Pi config folder.
   - At start (before Home was ever shown) the header names the error (`deepsec-tui  No Pi config found`); the enter hint names where it leads: `enter go to Home` (Pi errors), `enter open init` (no workspace).
-  - No workspace: `No deepsec workspace here` / `deepsec-tui looked in <start folder> and in every folder above it for deepsec.config.ts (or .mjs, .js, .cjs), or a .deepsec folder holding one or a data folder, and found none.` (the search: in each folder from the start folder upwards, nearest first, a config file in the folder itself, else its `.deepsec` child when that holds a config file or a `data` folder) / `· Start deepsec-tui inside a folder that has a .deepsec workspace, or one of its parents.` `· Or set one up here with init (uses AI, costs money): enter opens init, starting with its model step.` enter opens the init flow at its Model step; nothing runs before its Review. esc leads to Home, whose context line then reads `! No deepsec workspace here. Only init works.`
+  - No workspace: `No deepsec workspace here` / `deepsec-tui looked in <start folder> and in every folder above it for deepsec.config.ts (or .mjs, .js, .cjs), or a .deepsec folder holding one or a data folder, and found none.` (the search: in each folder from the start folder upwards, nearest first, a config file in the folder itself, else its `.deepsec` child when that holds a config file or a `data` folder) / `· Start deepsec-tui inside a folder that has a .deepsec workspace, or one of its parents.` `· Or set one up here with init (uses AI, costs money): enter opens init, starting with its model step.` enter opens the init flow at its Model step; nothing runs before its Review. esc leads to Home, whose top block then names the first audit as the next step.
   - deepsec missing: `deepsec is not installed` / `The command deepsec is not on your PATH, so nothing can run. Nothing was started.` / `· Install it: npm install -g deepsec` `· Then press r to check again, or restart deepsec-tui.`
   - deepsec only on a relative PATH entry: `deepsec is only on a relative PATH entry` / `deepsec was found only through the relative entry <e> in PATH (or an empty entry (a leading, trailing or doubled :)). Such an entry points into whatever folder deepsec runs in, so deepsec-tui does not use it. Nothing was started.` / `· Put the folder that holds deepsec on PATH as an absolute path, or install deepsec: npm install -g deepsec` `· Remove relative and empty entries from PATH.` `· Then press r to check again, or restart deepsec-tui.` r: `✓ deepsec found.` or `✗ deepsec is still not in an absolute folder on your PATH.`
   - deepsec is looked up once at start, in the absolute PATH entries only (an executable file named deepsec); every launch starts that absolute path (the Review's Program row), and the Pi catalog is read from the Pi copy bundled with that deepsec. Each launch checks it again; a launch that finds it unusable stays on the Review with the reason.
@@ -403,7 +416,7 @@ One box `Review: <cmd>` in three bands. Label column 12 (`text`).
 | Before the first batch (`50`) | a batch command started, no batch line yet | `Batches   waiting for the first batch…` with no bar; Findings counts all 0. |
 | Stopping (`49`) | after the stop dialog, until the child exits | title right `□ stopping…`; status `□ Stopping. Waiting for <n> batches to finish; they still cost money.`; hints `? help   ctrl+c force stop   ↑↓ scroll log   G newest`; ctrl+c sends SIGTERM, then SIGKILL after 5 s, and the end state is stopped with `Forced stop: the batches in progress were lost.` |
 | Commands with no batches (`51`) | scan, report, export, status, metrics, enrich, init-project | summary box: status sentence, `Time` and, for a command that can cost, `Cost`; no Batches bar, no severity counts; the log gets the rest. |
-| Resumable run on Home (`37`) | an unfinished process or revalidate run exists | §8.1 |
+| Stopped run on Home (`37`) | an unfinished process, revalidate or triage run exists | the next step says to run it again (§8.1) |
 | Hand-over result (`38` ok, `39` exit code, `40` signal) | return from init or setup | §8.1 |
 | Preset with stale fields (`44`) | loading a preset or the last used settings whose model left the Pi config, whose level the model does not offer, whose field no longer exists, or whose value now fails validation | load what is valid; context line, one sentence per problem (up to 3 rows): `! Model <id> is no longer in your Pi config; kept <current>.` / `! Thinking <level> is not offered by <model>; kept <current>.` / `! <n> saved settings no longer exist and were skipped: <labels>.` Values that fail validation are loaded and shown with their error lines (§6), so the form shows them, never the Review. |
 | Review-step validation (`45`) | resume from Past runs, or any path into Review, with invalid values | the Review re-validates on open; Invalid block in the pinned top; Run disabled with `fix the settings first`; focus on `[ Back to settings ]`, which opens the form with the cursor on the first error. |
@@ -415,6 +428,21 @@ One box `Review: <cmd>` in three bands. Label column 12 (`text`).
 | Resume refused at launch | Run pressed with a run id set (`--run-id`) | checked just before the launch: the run must be a record of the project on the command line (with one project in the workspace it is that one); a record whose phase is running blocks while its process is alive (`Run <id> is still going in another terminal, so nothing was started. Resume it once it stops.`) or when it ran on another host; a run of another command is refused (`Run <id> is a <kind> run, not a <cmd> run, so <cmd> cannot resume it and nothing was started.`). A resume (process, revalidate) takes an exclusive lock on `<config>/locks/<hash of the run folder>-<run id>.lock` before it reads the record and holds it until its child has exited, also when the launch fails before a child exists; a second launch of that run from any deepsec-tui of this user on this machine is refused: `Run <id> is already running from deepsec-tui (here or in another terminal), so nothing was started. Resume it once that run has ended.` A resume started with deepsec itself, by another user or on another machine is not covered by the lock; against those only the running-record check applies, and it is not atomic with the launch. report's `Only this run` is a filter and is not checked. Each case stays on the Review with one sentence on the context line; nothing runs. |
 | Resized below the minimum | resize while any screen shows | too-small screen; a run keeps running (§4); the state comes back unchanged at the next big-enough resize. |
 
+### 8.12 What now: the hints list and the trust dialog (`hints.rs`)
+- **Hints list** (`m` on Home; header `What now`, one untitled box): the next step (marker `$` when paid), every reminder (`!` when counted) with up to 8 of the files it counts under it, indented and cut in the middle (`and <n> more` after them; file names come raw from git and pass `clean()`), then `Git hints are on for this code folder: t turns them off` (or the reading-git line), then `Code folder  <root>`. Rows in the shared columns (§6). Context line: the selected line in full. enter opens what the line names (`guidance::activate`, as `w`); on an information line: `This line is information only.` `t` asks first to turn hints on (the dialog), or turns them off at once: `✓ Git hints are off for this project. Nothing reads git here now.` Hints `? help   ↑↓ move   enter open   t git hints   esc back`.
+- **Trust dialog** (`t` on Home or in the list, or the next step's `trust-git` screen): title `Turn on git hints?`, rows `Code folder  <root>` and `Repository   <git folder>` (`none found yet`), both cut in the middle, then: `Git hints make this tool run read-only git commands in this folder to count changes deepsec has not reviewed. A repository's own git settings can make git run programs, so only do this for code you trust.` Buttons `[ Not now ]   [ Turn git hints on ]`; the focus starts on `Not now`; enter held down never turns hints on (a repeated press on the yes button is ignored, and yes needs a move to it first). Context: `enter closes; git hints stay off and no git command runs.` / `enter turns git hints on for this code folder.` q and esc close it. Yes stores the code folder in the trust list in the tool's config folder (`crate::trust`, next to the presets), then: `✓ Git hints are on. Home reads git now.`; a failure: `✗ Could not change git hints: <reason>`.
+- **When hints are off**: until the user says yes for that code folder; again when the repository in the folder is not the one trusted (replaced, created or removed; the offer line says so); when the trust list cannot be read; after `t` in the list. While off, no git command runs in the code folder. While on, git runs only through `gitfacts` (low-level read-only commands, the repository's configured programs switched off, no network).
+
+### 8.13 Guide (`guide.rs`, `ui/markdown.rs`)
+- Shows docs/GUIDE.md, built into the program (`include_str!`). Opened from Home's `guide` row and by the next step or a reminder whose answer is the guide; `GuideScreen::at_section(ctx, id)` opens it at a section (ids: the heading words, lower case, joined with `-`, without the number, e.g. `for-a-pull-request`; an unknown id opens the top with `✗ The guide has no section <id>; it opens at the top.`).
+- Renderer: headings (heading style), paragraphs, bullet lists (`·`, ASCII `-`) and numbered lists with continuation rows under the words, bold (`strong`), inline code (default ink, without backticks), tables, HTML comments (hidden). Anything else is shown as plain text. Prose wraps at the prose width (§4: the box width, 100 cells above 160 columns); no row is ever wider. A table is a grid (header in the heading style, a DIM rule, columns 2 cells apart) when every column gets at least 16 cells, its cells wrapping inside the column with a blank row between rows when any wrapped; below that each row becomes an entry: the first cell in BOLD, the others under it (`  <header>: <cell>`, the header left out with two columns).
+- Layout: at 120 columns and more the box `Contents` (32 cells; level-2 headings, level-3 indented 2, cut with `…`) on the left, the text in an untitled box beside it; tab moves the focus. Below 120 the text takes the body, and tab shows the contents in its place. In the contents, enter jumps to the section (its first row at the top, or the last page) and gives the focus back to the text; the cursor follows the text while the text has focus. Scroll marks on the border; ↑↓, PgUp/PgDn, g/G scroll within the text.
+- Search: `/` starts typing (hints `enter keep   esc clear   F1 help`); matches are found in the rendered rows as you type, smart case as the filters; the current match is `sel`, the others `found`, and the view moves to the current one. Context line: `/ <text>   match <i> of <n>   n next · N previous · esc clears` (while typing `enter keeps · esc clears`; none: `no match   esc clears`); the typed text passes `clean()`. n and N wrap around. Without a search the context line names the current section.
+- esc: cancels typing (back to where the search started), clears a kept search, closes the contents (narrow) or gives the focus back to the text (wide), then goes back.
+
+### 8.14 Recipes (`recipes.rs`)
+- A list like the other list screens: one box under the header (no title that repeats it), rows in the shared columns (§6: cursor b+1, marker b+2, name from b+4), the cost mark `$` on a paid recipe, the selected row's one-line `when` text on the context line; enter opens the recipe's command flow with its values filled in, and the Review before anything runs. Wording: see that screen's report (not settled here).
+
 ## 9. Wording tables
 
 Generated from the prototype data (the single source for the prototype; copy into the Rust tables). Labels are sentence case, ≤ 30 cells, plain words; flags only in the help area.
@@ -423,13 +451,15 @@ Generated from the prototype data (the single source for the prototype; copy int
 
 | Group | Row label | Description | Cost tag | Flow |
 |---|---|---|---|---|
-| Set up | init | Create a workspace, run the first audit | `$ costs money` | Model > Thinking > Settings > Review > hand over terminal |
-| Set up | setup | Continue an interrupted init | `$ costs money` | Model > Thinking > Settings > Review > hand over terminal |
+| Start here | recipes | Ready-made checks for everyday cases | (none, in-app) | in-app screen (§8.14) |
+| Start here | guide | How deepsec works, step by step | (none, in-app) | in-app screen (§8.13) |
+| Set up | init | Create a workspace, run the first audit | `$` | Model > Thinking > Settings > Review > hand over terminal |
+| Set up | setup | Continue an interrupted init | `$` | Model > Thinking > Settings > Review > hand over terminal |
 | Set up | init-project | Add another project to this workspace | (none) | Settings > Review > Run view |
 | Find | scan | Find candidate spots with pattern rules | (none) | Settings > Review > Run view |
-| Find | process | Investigate candidates with AI | `$ costs money` | Model > Thinking > Settings > Review > Run view |
-| Check | revalidate | Re-check findings for false positives | `$ costs money` | Model > Thinking > Settings > Review > Run view |
-| Check | triage | Sort findings into P0, P1 and P2 | `$ costs money` | Settings (its own Claude model field) > Review > Run view |
+| Find | process | Investigate candidates with AI | `$` | Model > Thinking > Settings > Review > Run view |
+| Check | revalidate | Re-check findings for false positives | `$` | Model > Thinking > Settings > Review > Run view |
+| Check | triage | Sort findings into P0, P1 and P2 | `$` | Settings (its own Claude model field) > Review > Run view |
 | Share | enrich | Add git history and owners, then push | (none) | Settings > Review > Run view |
 | Read results | findings | Browse findings in this project | (none, in-app) | in-app screen |
 | Read results | past runs | See past runs, resume unfinished ones | (none, in-app) | in-app screen |
@@ -563,6 +593,12 @@ About text (right pane at 120+ columns):
 | close | `enter` | `enter` | close | Close the filters panel. The filters you set stay; esc does the same. |
 | retry | `r` | `r` | check again | Check again after you fixed the cause. |
 | rename | `n` | `n` | rename | Give the selected preset a new name. |
+| nextstep | `w` | `w` | next step | Open what the next step names: a ready-made check with its settings filled in, or the screen to look at. Nothing runs before you confirm on the review screen. |
+| allhints | `m` | `m` | all hints | Show the next step and every reminder in a list; enter on a line opens what it names. |
+| githints | `t` | `t` | git hints | Turn git hints on or off for this project. Turning them on asks first: the tool then runs read-only git commands in the code folder. |
+| search | `/` | `/` | search | Search the text as you type. enter keeps the search, esc clears it. Lower case finds both cases; a capital letter makes the case count. (Guide.) |
+| nextmatch | `n N` | `n N` | next match | Jump to the next match of the search; N jumps to the previous one. (Guide.) |
+| contents | `tab` | `tab` | contents | Show the list of sections, or go back to the text. In the list, enter jumps to the section under the cursor. (Guide.) |
 | owners | `o` | `o` | owners | Show or hide the names of the people who own the file of this finding. They are personal data; e-mail addresses are never shown. |
 
 ### Thinking rows
@@ -699,6 +735,20 @@ Each line: what changed, where it is said, and the code.
 - Presets → a held lock gives up after 1 s; the last used settings are recorded in the background at launch (§8.5; `presets.rs`, `App::record_last_used`).
 - Resumes → a run lock per resumed run, held until the child has exited; a run of another command is refused (§8.11; `launch::RunLock`, `App::release_holds`, `App::after_handoff`).
 - Run view → the stdout copy has its own thread and exit code 74 when it fails; process groups for the monitored and the hand-over child (§8.7; `run/process.rs`, `run/process/handoff.rs`, `run_view/model.rs`).
+
+### Guidance on Home and the guide (2026-11-25)
+
+Each line: what changed, where it is said, and the code.
+
+- Top block → the next step, the reminders, the git-hints offer and the code folder, 4 rows at most, overflow line with `m all hints`; the last-run and unfinished-run lines are gone (§8.1; `home.rs`, `ui/topblock.rs`).
+- Guidance job → gathered on enter, on resume, on a project change and after trust; stale updates dropped (§8.1; `app/guidance.rs`, `Screen::on_resume`).
+- Keys → `w` next step, `m` all hints, `t` git hints; the guide's `/` search, `n N` next match, `tab` contents (§5, §9 key table; `keys.rs`).
+- Hints list and trust dialog → new screens; git hints off until a code folder is trusted (§8.12; `hints.rs`, `trust.rs`, `gitfacts`).
+- Home rows → group Start here with recipes and guide; the cost tag is the bare `$` (§8.1, §9; `home.rs`).
+- Guide → docs/GUIDE.md in the app with contents, search and section entry points (§8.13; `guide.rs`, `ui/markdown.rs`); theme token `found` (§2).
+- Recipes → a list screen (§8.14; `recipes.rs`).
+- No workspace → Home names the first audit instead of `Only init works.` (§8.10).
+- Golden tests → the guide's states in ASCII and with poisoned typed text at all four sizes (§4; `app/whole_tests.rs`).
 
 ### Clean-up of the screens (2026-11-25, owner decision)
 

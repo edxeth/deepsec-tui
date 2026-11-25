@@ -72,6 +72,12 @@ pub enum KeyId {
     AllHints,
     /// Home and the hints list: turn git hints on (after asking) or off.
     GitHints,
+    /// Guide: start a search.
+    Search,
+    /// Guide: n jumps to the next match, N to the previous one.
+    NextMatch,
+    /// Guide: the list of sections (tab).
+    Contents,
 }
 
 /// What the table says about one key.
@@ -353,6 +359,24 @@ impl KeyId {
                 "git hints",
                 "Turn git hints on or off for this project. Turning them on asks first: the tool then runs read-only git commands in the code folder.",
             ),
+            KeyId::Search => d(
+                "/",
+                "/",
+                "search",
+                "Search the text as you type. enter keeps the search, esc clears it. Lower case finds both cases; a capital letter makes the case count.",
+            ),
+            KeyId::NextMatch => d(
+                "n N",
+                "n N",
+                "next match",
+                "Jump to the next match of the search; N jumps to the previous one.",
+            ),
+            KeyId::Contents => d(
+                "tab",
+                "tab",
+                "contents",
+                "Show the list of sections, or go back to the text. In the list, enter jumps to the section under the cursor.",
+            ),
         }
     }
 
@@ -426,6 +450,9 @@ impl KeyId {
             KeyId::NextStep => ch('w'),
             KeyId::AllHints => ch('m'),
             KeyId::GitHints => ch('t'),
+            KeyId::Search => ch('/'),
+            KeyId::NextMatch => ch('n') || ch('N'),
+            KeyId::Contents => matches!(ev.code, KeyCode::Tab | KeyCode::BackTab),
         }
     }
 }
@@ -495,7 +522,10 @@ pub fn horizontal(ev: &KeyEvent) -> i32 {
 mod tests {
     use super::*;
 
-    const ALL: [KeyId; 49] = [
+    const ALL: [KeyId; 52] = [
+        KeyId::Search,
+        KeyId::NextMatch,
+        KeyId::Contents,
         KeyId::NextStep,
         KeyId::AllHints,
         KeyId::GitHints,

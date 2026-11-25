@@ -5,6 +5,7 @@ pub mod clean;
 #[cfg(test)]
 pub mod cliptest;
 pub mod help;
+pub mod markdown;
 pub mod text;
 pub mod theme;
 pub mod time;

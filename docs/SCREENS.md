@@ -22,7 +22,10 @@ One file per screen under src/app/screens/ (larger ones have a folder with helpe
 | Live run view | `run_view::RunViewScreen::new(plan, ctx)` via `run_view::launch(plan, ctx)` | the app, on `Action::Launch` |
 | Project picker | `projects::ProjectsScreen::new(ctx)` | Home, key `p` |
 | Findings | `findings::FindingsScreen::new(ctx)`; detail `findings::detail::FindingScreen`, files in error `findings::errors::ErrorsScreen` and `ErrorDetail` | Home, Run view (`enter` after a run with findings) |
-| Past runs | `runs::RunsScreen::new(ctx)` | Home |
+| Past runs | `runs::RunsScreen::new(ctx)` | Home; `guidance::activate` |
+| What now (hints list), trust dialog | `hints::HintsScreen::new(guidance, ctx)`, `hints::TrustDialog::for_guidance(&guidance)` | Home, keys `m` and `t`; the list's `t`; `guidance::activate` (`trust-git`) |
+| Recipes | `recipes::RecipesScreen::new(ctx)`; `recipes::open_recipe(id, &guidance, ctx)` | Home's `recipes` row; `guidance::activate` for a recipe answer |
+| Guide | `guide::GuideScreen::new(ctx)`, `guide::GuideScreen::at_section(ctx, id)` | Home's `guide` row; `guidance::activate` (`guide`) |
 
 To add a screen: create its file, add `pub mod <name>;` to src/app/screens/mod.rs, and push it from the screen that leads to it with `Action::Push(Box::new(...))`. Nothing else in the shell needs a change.
 
@@ -37,6 +40,7 @@ A screen is a value behind `trait Screen`. It changes only its own fields; every
 - `context(ctx)`: the context line when no note is showing. Give whole values; the app wraps them to 1 to 3 rows and ends a fourth with `…`. `widgets::context_parts` keeps the whole parts that fit and drops the rest from the end.
 - `on_enter(ctx)`: called once when pushed; start background work here.
 - `on_return(value, ctx)`: the value the screen above handed back with `Action::PopWith`.
+- `on_resume(ctx)`: the screen is on top again: the screen above it left (`Pop` or `PopWith`; called before `on_return`), or a hand-over to deepsec ended (`App::after_handoff`). Use it to read again what a run or another screen may have changed; Home asks for its guidance here. Not called on the first push (that is `on_enter`).
 - `on_message(msg, ctx)`: a message from background work this screen started.
 - `on_tick(ctx)`: about four times a second, for clocks.
 - `help_extra(ctx)`: extra help sections (legends).
@@ -77,13 +81,21 @@ What every screen can read: `theme`, `size`, `start_dir`, `agent_dir`, `pi` (`Pi
 
 ## The top block of Home (src/ui/topblock.rs)
 
-Home draws up to four one-row lines above the command list; today they are the code folder and the last or unfinished run (`HomeScreen::top_lines`). To add a line (the 'what now' advice, a reminder):
+Home draws up to four one-row lines above the command list: the next step, the reminders and the code folder (`HomeScreen::all_top_lines`, cut to the rows there are by `top_lines`, whose last row then reads `<n> more lines` with `m all hints`). The words come from the guidance (below); to add a line:
 
 - build a `TopLine::new(Mark::Warn, text)` (marks: `None`, `Warn`, `Danger`, `Cost`, `Ok`, `Err`); text from outside must pass `clean_line` first; add `.cut(Fit::Mid)` for a line that ends in a path and `.hint(KeyId::…, "label")` for a key that acts on Home (add the key to `HomeScreen::keys` too);
 - put it into the vector `top_lines` returns, in priority order: `topblock::MAX_LINES` (4) are drawn, the rest are left out; the list box gives up the rows the block takes (at 80 × 24 it scrolls);
 - the block keeps the clip rule itself: one row per line, the hint whole while the text keeps 12 cells, the text cut with `…`. Its tests are in `ui/topblock.rs`; the whole-app tests cover Home at every size.
 
-Background facts for a line are read in `HomeScreen::on_enter` (a job) like the last run, never in `draw`.
+Background facts for a line are read by the guidance job, never in `draw`.
+
+## The guidance job (src/app/guidance.rs)
+
+`guidance::job(Request::new(ctx, generation))` returns an `Action::Spawn` that sends `Update`s (each with the request's generation) to the screen that started it: first the advice from the workspace facts (`crate::advice::advise`), then, only for a code folder the user trusted (`crate::trust`), a second one with the git facts (`crate::gitfacts`) and the file sets (`Guidance::files`). Home starts it in `on_enter`, `on_resume`, after a project change and after trust was turned on, and keeps only the update of its newest request (`HomeScreen::take_update`). A screen that shows guidance holds a `Guidance` value (the hints list gets a clone) and never runs git itself.
+
+## Opening the guide or a recipe
+
+The next step and each reminder carry an `advice::Answer`: `Recipe(id)` or `Screen(id)`. `guidance::activate(answer, &guidance, ctx)` turns it into an action: a recipe goes to `recipes::open_recipe(id, &guidance, ctx)` (the command flow with the recipe's values, or a note why not; never a launch), a screen id to its screen (`guide`, `past-runs`, `findings`, `status`, `init-project`, `trust-git`). From your own screen, push `guide::GuideScreen::new(ctx)`, or `GuideScreen::at_section(ctx, id)` with an id of `guide::section_ids()` (the stable ones are `guide::STABLE_IDS`, kept by a test); call `open_recipe` with an id of `crate::deepsec::recipes()`.
 
 ## Background work
 

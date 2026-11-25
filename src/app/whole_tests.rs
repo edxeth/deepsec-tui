@@ -390,6 +390,13 @@ fn typ(app: &mut App, s: &str) {
     app.wait_jobs();
 }
 
+/// Home > guide.
+fn open_guide(app: &mut App) {
+    ch(app, 'g');
+    key(app, KeyCode::Down);
+    key(app, KeyCode::Enter);
+}
+
 /// Move the Home cursor to a command row (0: init).
 fn home_to(app: &mut App, row: usize) {
     // 0 is init, the first row after 'Start here' (recipes, guide).
@@ -465,10 +472,37 @@ fn states() -> Vec<(&'static str, Step)> {
             ch(a, 'g');
             key(a, KeyCode::Enter);
         }),
-        ("guide-stub-empty", |a| {
-            ch(a, 'g');
-            key(a, KeyCode::Down);
+        // The guide: its top, scrolled to the cheat sheet (a table), a search with matches and
+        // one with none (the typed text poisoned), and the contents list (beside the text at
+        // 120 columns, in its place below).
+        ("guide-top", open_guide),
+        ("guide-scrolled", |a| {
+            open_guide(a);
+            ch(a, '/');
+            typ(a, "Situation");
             key(a, KeyCode::Enter);
+            key(a, KeyCode::Esc);
+        }),
+        ("guide-end", |a| {
+            open_guide(a);
+            ch(a, 'G');
+        }),
+        ("guide-search", |a| {
+            open_guide(a);
+            ch(a, '/');
+            typ(a, "recipe");
+            key(a, KeyCode::Enter);
+            ch(a, 'n');
+        }),
+        ("guide-search-no-match", |a| {
+            open_guide(a);
+            ch(a, '/');
+            typ(a, &format!("zz{POISON}日"));
+        }),
+        ("guide-contents", |a| {
+            open_guide(a);
+            key(a, KeyCode::Tab);
+            ch(a, 'G');
         }),
         ("projects", |a| ch(a, 'p')),
         ("projects-no-match", |a| {
@@ -888,6 +922,16 @@ fn app_at(w: &World, size: (u16, u16), step: Step) -> App {
 
 const SIZES: [(u16, u16); 4] = [(80, 24), (100, 30), (120, 36), (160, 40)];
 
+/// Sizes of the ASCII and poisoned-text tests: the guide's states at every size (its layout
+/// changes at 120 and its prose width above 160), every other state at 80x24 and 120x36.
+fn sizes_for(name: &str) -> Vec<(u16, u16)> {
+    if name.starts_with("guide") {
+        SIZES.to_vec()
+    } else {
+        vec![(80, 24), (120, 36)]
+    }
+}
+
 // DESIGN.md §4 Clip rule, whole app: every screen and state at 80x24, 100x30, 120x36 and
 // 160x40 with long ids, paths, names and messages draws no text cut without the ellipsis,
 // nothing over a box side; the too-small screen at 79x23 too.
@@ -932,7 +976,7 @@ fn outside_text_never_reaches_the_buffer_raw() {
     let w = world(Deco::Poison);
     let mut faults = Vec::new();
     for (name, step) in states() {
-        for (cols, rows) in [(80u16, 24u16), (120, 36)] {
+        for (cols, rows) in sizes_for(name) {
             let mut app = app_at(&w, (cols, rows), step);
             let mut t = Terminal::new(TestBackend::new(cols, rows)).unwrap();
             t.draw(|f| app.draw(f)).unwrap();
@@ -975,7 +1019,7 @@ fn ascii_theme_draws_only_ascii_everywhere() {
     for deco in [Deco::Long, Deco::Unicode] {
         let w = world(deco);
         for (name, step) in states() {
-            for (cols, rows) in [(80u16, 24u16), (120, 36)] {
+            for (cols, rows) in sizes_for(name) {
                 let mut ctx = w.ctx();
                 ctx.theme = crate::ui::theme::Theme::new(false, true);
                 ctx.size = (cols, rows);
@@ -1096,9 +1140,10 @@ fn mono_theme_keeps_the_clip_rule_and_shows_focus() {
                     {
                         focus = true;
                     }
-                    // The finding detail pane has focus but no row to select: its thick
-                    // border set is a glyph, not a colour.
-                    if name == "findings-detail" && c.symbol() == "┏" {
+                    // The finding detail pane and the guide's text have focus but no row
+                    // to select: their thick border set is a glyph, not a colour.
+                    if (name == "findings-detail" || name.starts_with("guide")) && c.symbol() == "┏"
+                    {
                         focus = true;
                     }
                 }
@@ -1180,7 +1225,12 @@ fn whole_app_states_reach_their_screens() {
         ("home-git-full", "files changed, not committed"),
         ("hints-git-full", "deepsec-tui  What now"),
         ("recipes-stub-empty", "Recipes will be here"),
-        ("guide-stub-empty", "The guide will be here"),
+        ("guide-top", "Using deepsec step by step"),
+        ("guide-scrolled", "Situation"),
+        ("guide-end", "What this guide does not know"),
+        ("guide-search", "match 2 of"),
+        ("guide-search-no-match", "no match"),
+        ("guide-contents", "Contents"),
     ];
     let all = states();
     for (name, want) in expect {
@@ -1429,7 +1479,7 @@ fn field_help_is_on_the_context_line_and_in_help() {
 }
 
 /// Text renderings of Home for the record (brief: untrusted and full at 80x24 and 120x36; the
-/// loading state is written by home's own tests), plus the dialog and the full list, when
+/// loading state is written by home's own tests), plus the dialog, the full list and the guide, when
 /// DEEPSEC_TUI_SAVE_RENDERINGS names a folder. Plain world names (Deco::Long).
 #[test]
 fn save_home_renderings() {
@@ -1445,6 +1495,11 @@ fn save_home_renderings() {
         ("home-full", "home-git-full"),
         ("trust-dialog", "trust-dialog"),
         ("hints-full", "hints-git-full"),
+        ("guide-top", "guide-top"),
+        ("guide-scrolled", "guide-scrolled"),
+        ("guide-search", "guide-search"),
+        ("guide-search-no-match", "guide-search-no-match"),
+        ("guide-contents", "guide-contents"),
     ] {
         let step = all.iter().find(|(n, _)| *n == state).unwrap().1;
         for (cols, rows) in [(80u16, 24u16), (120, 36)] {
