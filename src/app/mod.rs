@@ -536,6 +536,9 @@ impl App {
         if self.stack.is_empty() {
             return Outcome::Quit(QUIT_CODE);
         }
+        if self.stack.len() == 1 {
+            self.reread_workspace();
+        }
         let id = self.top_id();
         let resumed = self.with_top(|s, ctx| s.on_resume(ctx));
         if let o @ (Outcome::Quit(_) | Outcome::Handoff(_) | Outcome::Print(_)) =
@@ -552,20 +555,43 @@ impl App {
 
     /// A flow opened before Home's project load arrived
     /// still gets the current project at launch (launch::with_current_project
-    /// needs the list). The app then reads the list itself, by Home's rule:
-    /// the current project stays, else the first one becomes current. A
-    /// read error leaves ctx as it is; Home shows that error.
+    /// needs the list). The app then reads the list itself (read_projects).
     fn ensure_projects(&mut self) {
-        if self.projects_known {
+        if !self.projects_known {
+            self.read_projects();
+        }
+    }
+
+    /// The workspace and its projects as they are on disk now, read each
+    /// time Home is shown again (after a hand-over, a run or any screen
+    /// above it): init and setup create the workspace, init-project adds
+    /// a project. A workspace not found at start is looked for again from
+    /// start_dir as at start (workspace::discover); a found one stays.
+    /// Script mode has no Home and reads no workspace.
+    fn reread_workspace(&mut self) {
+        if self.ctx.script.is_some() {
             return;
         }
+        if self.ctx.workspace.is_none() {
+            self.ctx.workspace = crate::workspace::discover(&self.ctx.start_dir).ok();
+        }
+        self.read_projects();
+    }
+
+    /// Reads the project list, by Home's rule: the current project stays
+    /// while it is in the list, else the first one becomes current. A read
+    /// error leaves ctx as it is; Home shows that error.
+    fn read_projects(&mut self) {
         let Some(ws) = &self.ctx.workspace else {
             return;
         };
         if let Ok(list) = crate::workspace::list_projects(ws) {
-            if self.ctx.project.is_none() {
-                self.ctx.project = list.projects.first().map(|p| p.id.clone());
-            }
+            let kept = self
+                .ctx
+                .project
+                .take()
+                .filter(|id| list.projects.iter().any(|p| &p.id == id));
+            self.ctx.project = kept.or_else(|| list.projects.first().map(|p| p.id.clone()));
             self.ctx.projects = list.projects;
             self.projects_known = true;
         }
@@ -744,6 +770,7 @@ impl App {
         self.help = None;
         self.note_page = None;
         self.note = Some(handover_note(&self.ctx.theme, plan, &exit));
+        self.reread_workspace();
         let id = self.top_id();
         let resumed = self.with_top(|s, ctx| s.on_resume(ctx));
         let o = self.apply(id, resumed);

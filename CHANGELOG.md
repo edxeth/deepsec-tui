@@ -103,6 +103,7 @@ If the tool itself is ended or killed, the run it was watching is ended too. Wit
 - Fixed the model list differing from Pi's own: overrides, `enabledModels` patterns, comments in `models.json` and the default provider now follow Pi's rules.
 - Fixed a crash when pressing Right on the "start" row.
 - Fixed `--for enrich` being rejected although the menu offered enrich.
+- Fixed Home still saying there is no workspace after `init` made one, until the tool was restarted. Home now shows the workspace and projects as they are on disk each time you come back to it, also a project that `init-project` added.
 
 ### Removed
 

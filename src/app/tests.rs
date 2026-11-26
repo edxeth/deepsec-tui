@@ -883,6 +883,74 @@ fn review_validates_on_open() {
     assert!(all.contains("1 field needs fixing"), "{all}");
 }
 
+// Bug: after init made the first workspace, Home still said there was none until a restart.
+// After a hand-over Home reads the workspace and its projects as they are on disk now.
+#[test]
+fn home_sees_the_workspace_init_made() {
+    let (fx, mut ctx) = fixture_with(1, false);
+    std::fs::remove_dir_all(ctx.start_dir.join(".deepsec")).unwrap();
+    ctx.workspace = None;
+    // A fake deepsec that logs and, like init, makes the workspace in its folder.
+    crate::testprog::write_program(
+        &fx.root.join("bin/deepsec"),
+        &format!(
+            "{FAKE}mkdir -p .deepsec/data/fresh-app\n: > .deepsec/deepsec.config.ts\nprintf '{{\"projectId\":\"fresh-app\",\"rootPath\":\"%s\"}}' \"$(pwd -P)\" > .deepsec/data/fresh-app/project.json\n"
+        ),
+    );
+    let mut app = home(ctx);
+    let before = render(&mut app, 120, 36).join("\n");
+    assert!(before.contains("No deepsec workspace here yet"), "{before}");
+    home_to(&mut app, 0);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Enter);
+    }
+    key(&mut app, KeyCode::Char('r'));
+    key(&mut app, KeyCode::Right);
+    let plan = plan_of(key(&mut app, KeyCode::Enter));
+    let log = run_fake(&fx, &plan);
+    assert!(log.starts_with("argv: [init]"), "{log}");
+    let o = app.after_handoff(
+        &plan,
+        Ok(ExitOutcome {
+            code: Some(0),
+            signal: None,
+        }),
+    );
+    assert!(matches!(o, Outcome::Continue), "{o:?}");
+    app.wait_jobs();
+    let s = render(&mut app, 120, 36).join("\n");
+    assert!(!s.contains("No deepsec workspace here yet"), "{s}");
+    assert!(s.lines().next().unwrap().contains("fresh-app"), "{s}");
+}
+
+// init-project adds a project to the workspace in the run view: back on Home the
+// project list has it, and the current project stays the one picked before.
+#[test]
+fn home_sees_the_project_init_project_added() {
+    let (fx, ctx) = fixture_with(1, false);
+    crate::testprog::write_program(
+        &fx.root.join("bin/deepsec"),
+        &format!(
+            "{FAKE}mkdir -p data/api\nprintf '{{\"projectId\":\"api\",\"rootPath\":\"/y\"}}' > data/api/project.json\n"
+        ),
+    );
+    let mut app = home(ctx);
+    assert_eq!(app.ctx.project.as_deref(), Some("web-store"));
+    let mut d = Draft::new(CommandId::InitProject);
+    d.values.insert("id".into(), "api".into());
+    d.values.insert("arg:target-root".into(), "/y".into());
+    let o = app.launch(d);
+    let log = ran(&fx, &mut app, o);
+    assert!(log.starts_with("argv: [init-project]"), "{log}");
+    app.tick();
+    key(&mut app, KeyCode::Esc);
+    app.wait_jobs();
+    assert_eq!(app.titles(), vec!["Home"]);
+    let ids: Vec<&str> = app.ctx.projects.iter().map(|p| p.id.as_str()).collect();
+    assert!(ids.contains(&"api"), "{ids:?}");
+    assert_eq!(app.ctx.project.as_deref(), Some("web-store"));
+}
+
 // DESIGN.md §8.1: one hand-over message per way deepsec ends; the app returns to Home.
 #[test]
 fn handover_results_on_home() {
