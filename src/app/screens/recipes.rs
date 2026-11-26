@@ -29,6 +29,7 @@ mod facts;
 mod open;
 #[cfg(test)]
 mod tests;
+mod worktrees;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -37,7 +38,7 @@ use ratatui::text::Line;
 
 pub use facts::DiskFacts;
 pub(crate) use open::rerun_check_draft;
-pub use open::{Blocked, check_base, check_files, prepare};
+pub use open::{Blocked, check_base, check_files, check_git, prepare, worktree_draft};
 
 use super::models::smart_match;
 use crate::app::ctx::Ctx;
@@ -248,6 +249,13 @@ impl RecipesScreen {
     fn fact(&self, r: &Recipe, ctx: &Ctx) -> Fact {
         if let Err(b) = check_base(r, ctx) {
             return Fact::Blocked(b);
+        }
+        if r.id == deepsec::recipe_ids::WORKTREE_FINDINGS {
+            // The worktrees are listed with git once it is opened.
+            return match check_git(self.guidance.as_ref(), open::WORKTREES_UNLISTED, ctx) {
+                Ok(_) => Fact::None,
+                Err(b) => Fact::Blocked(b),
+            };
         }
         if r.file_list.is_some() {
             return match check_files(r, self.guidance.as_ref(), self.disk.as_ref(), ctx) {

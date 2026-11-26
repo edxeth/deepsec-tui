@@ -1855,3 +1855,82 @@ fn timing_on_a_large_repository() {
     );
     assert_eq!(set(&f.unstaged).total(), 50);
 }
+
+// Requirement (recipe "Send findings to a worktree"): every worktree git
+// has registered for the repository is listed with its path and branch,
+// wherever it lives; one whose folder is gone is marked prunable; the work
+// tree the code folder is in is named as the top. A repository replaced
+// since the grant lists nothing.
+#[test]
+fn worktrees_of_the_granted_repository() {
+    let Some(fx) = Fx::new_or_skip("worktrees_of_the_granted_repository") else {
+        return;
+    };
+    let m = fx.repo("m");
+    fx.commit_all(&m, "base");
+    let far = fx.base().join("elsewhere/worktrees/m");
+    std::fs::create_dir_all(&far).unwrap();
+    let fix = far.join("fix");
+    fx.git(
+        &m,
+        &["worktree", "add", "-q", "-b", "fix", fix.to_str().unwrap()],
+    );
+    fx.git(&m, &["worktree", "add", "-q", "--detach", "../gone"]);
+    std::fs::remove_dir_all(fx.base().join("gone")).unwrap();
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&m).unwrap());
+    let w = fx
+        .reader()
+        .worktrees_granted(&grant, &Cancel::new())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(w.top, m);
+    // The main worktree first; git lists the linked ones in no set order.
+    let mut list = w.list.clone();
+    list[1..].sort_by(|a, b| a.path.cmp(&b.path));
+    let gone = fx.base().join("gone");
+    let paths: Vec<&Path> = list.iter().map(|t| t.path.as_path()).collect();
+    assert_eq!(paths, [m.as_path(), fix.as_path(), &gone]);
+    assert_eq!(
+        list[0].branch.as_deref(),
+        Some(OsStr::new("refs/heads/main"))
+    );
+    assert_eq!(
+        list[1].branch.as_deref(),
+        Some(OsStr::new("refs/heads/fix"))
+    );
+    assert!(list[2].detached && list[2].branch.is_none());
+    assert_eq!(
+        list.iter()
+            .map(|t| t.prunable.is_some())
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    assert!(list.iter().all(|t| !t.bare));
+
+    // From the linked one: the same worktrees, its own folder as the top.
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&fix).unwrap());
+    let w = fx
+        .reader()
+        .worktrees_granted(&grant, &Cancel::new())
+        .unwrap();
+    assert_eq!(w.top, fix);
+    assert_eq!(w.list.len(), 3);
+
+    // Replaced after the grant: refused before git runs.
+    let grant = crate::trust::TrustEntry::granted(&crate::trust::resolve(&m).unwrap());
+    std::fs::rename(m.join(".git"), fx.base().join("old.git")).unwrap();
+    fx.git(&m, &["init", "-q"]);
+    let e = fx
+        .reader()
+        .worktrees_granted(&grant, &Cancel::new())
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            NotAvailable::NotTheTrustedRepository {
+                part: "git folder",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}

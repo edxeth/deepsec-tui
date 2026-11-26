@@ -6,6 +6,7 @@
 
 - **Next step and reminders**: Home tells you what to do next and which changed files deepsec has not looked at. See [How the tool guides you](README.md#how-the-tool-guides-you).
 - **Recipes**: Everyday checks, such as your uncommitted changes or a branch like a pull request, open filled in with careful limits. See [Recipes](docs/GUIDE.md#recipes).
+- **Send findings to a worktree**: Pick one of your repository's git worktrees and get the open findings there as markdown files, so a coding agent fixing them in that worktree never needs your main checkout's `.deepsec`. See [Recipes](docs/GUIDE.md#recipes).
 - **In-app guide**: Learn the deepsec steps in order, what each costs and which mistakes to avoid, without leaving the tool. See [Using deepsec step by step](docs/GUIDE.md).
 - **Live run view**: Watch a run inside the tool, with findings by severity, cost and a stop that really stops. See [Using the screens](README.md#using-the-screens).
 - **Findings browser**: Search, filter and read findings and their suggested fixes in the terminal. See [Using the screens](README.md#using-the-screens).
@@ -36,6 +37,7 @@ Refs: `5555cae`, `f0d7213`, `63847b6`
 - Added the commands `triage` and `init-project`, and every flag deepsec 2.3.16 offers for the twelve local commands, with rarely used flags behind an "Advanced" row.
 - Added a project picker (`p` on Home) for workspaces that hold several projects. Commands receive the picked project.
 - Added presets: the last settings of each command are remembered per workspace, and you can save, load, rename and delete named presets (`s` in a settings form). They live in `~/.config/deepsec-tui/presets.json` and never hold a run id, the project or request header values.
+- Added the recipe "Send findings to a worktree". It lists the worktrees with `git worktree list` (git hints must be on), leaves out the checkout of the code folder and worktrees that are gone, and runs `deepsec export --format md-dir --out <worktree>/.deepsec-findings`. Before the export it writes `.deepsec-findings/.gitignore` holding `*`, so git ignores the folder by itself. This folder is the only place deepsec-tui writes into a repository, and only when you run this recipe in a worktree you picked. See [What it reads and writes](README.md#what-it-reads-and-writes).
 - Added a findings browser: search with `/`, filter by severity, check result, type, path and agent, and read the full text and the suggested fix. Owner names stay hidden until you press `o`.
 - Added a past runs screen that shows each run as done, running, ended early or killed, and offers to run a stopped run again.
 - Added a review step before every launch. It shows the exact command line, who bills a paid run and the resolved path of `deepsec`, and it starts with the focus on "Back to settings".

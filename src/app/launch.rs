@@ -16,6 +16,7 @@ use crate::ui::text::width;
 use crate::workspace::{self, RunPhase};
 
 pub mod list;
+pub mod worktree;
 pub use list::{ListFile, fit_names, sweep_lists, with_recipe_list};
 
 /// Everything needed to start one deepsec command.
@@ -74,7 +75,8 @@ pub enum LaunchError {
     /// listable, not writable); cleaned text.
     ListRefused(String),
     /// The export recipe's folder holds files deepsec would delete, or
-    /// cannot be made; cleaned text.
+    /// cannot be made; the worktree recipe's folder is not the tool's or
+    /// its worktree is no longer offered ([worktree::check]); cleaned text.
     FolderRefused(String),
 }
 
@@ -796,51 +798,60 @@ fn check_export_folder(draft: &Draft, ctx: &Ctx, cwd: &Path) -> Result<(), Launc
         }
         Ok(_) => {}
     }
-    let foreign = |what: &str| {
-        refuse(format!(
-            "The folder {shown} holds {what}. The export deletes markdown files there that it does not write, so it runs only in a folder of its own. Choose an empty or new folder. Nothing was started."
-        ))
-    };
+    match foreign_export_entry(&dir, &project, &[]) {
+        Ok(None) => Ok(()),
+        Ok(Some(what)) => refuse(format!(
+            "The folder {shown} holds {}. The export deletes markdown files there that it does not write, so it runs only in a folder of its own. Choose an empty or new folder. Nothing was started.",
+            clean_line(&what, a)
+        )),
+        Err(e) => refuse(format!(
+            "The folder {shown} cannot be read ({e}). Nothing was started."
+        )),
+    }
+}
+
+/// The first entry of an `export --format md-dir` folder that this
+/// project's export did not write, in words (raw; the caller cleans it), or
+/// None when every entry is its own: folders named in capitals and `_`
+/// (a severity; deepsec makes a folder for one it does not know too,
+/// 74343-74346) holding only regular files with [export_file_name]s, and
+/// the top-level names in `extra` as regular files. Links are never
+/// followed (`DirEntry::file_type` does not follow them): a linked severity
+/// folder would make the export's stale-file cleanup delete `.md` files
+/// outside the folder (writeMdDir, cli.mjs 74316-74340). The one check of
+/// the two export recipes ([check_export_folder], [worktree]).
+pub(crate) fn foreign_export_entry(
+    dir: &Path,
+    project: &str,
+    extra: &[&str],
+) -> std::io::Result<Option<String>> {
     let entries =
         |d: &Path| -> std::io::Result<Vec<std::fs::DirEntry>> { std::fs::read_dir(d)?.collect() };
-    let top = match entries(&dir) {
-        Ok(e) => e,
-        Err(e) => {
-            return refuse(format!(
-                "The folder {shown} cannot be read ({e}). Nothing was started."
-            ));
-        }
-    };
-    for e in top {
+    for e in entries(dir)? {
         let name = e.file_name().to_string_lossy().into_owned();
-        let sev = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
-        if !sev || !e.file_type().is_ok_and(|t| t.is_dir()) {
-            return foreign(&format!(
-                "{} that the export did not write",
-                clean_line(&name, a)
-            ));
+        let kind = e.file_type()?;
+        if extra.contains(&name.as_str()) && kind.is_file() {
+            continue;
         }
-        let inner = match entries(&e.path()) {
-            Ok(i) => i,
-            Err(err) => {
-                return refuse(format!(
-                    "The folder {shown} cannot be read ({err}). Nothing was started."
-                ));
-            }
-        };
-        for f in inner {
+        let sev = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+        if !sev || !kind.is_dir() {
+            let what = if kind.is_symlink() {
+                "a symbolic link"
+            } else {
+                "an entry"
+            };
+            return Ok(Some(format!("{what} {name} that the export did not write")));
+        }
+        for f in entries(&e.path())? {
             let n = f.file_name().to_string_lossy().into_owned();
-            if !f.file_type().is_ok_and(|t| t.is_file()) || !export_file_name(&n, &project) {
-                return foreign(&format!(
-                    "{}/{} that the export of project {} did not write",
-                    clean_line(&name, a),
-                    clean_line(&n, a),
-                    clean_line(&project, a)
-                ));
+            if !f.file_type()?.is_file() || !export_file_name(&n, project) {
+                return Ok(Some(format!(
+                    "{name}/{n} that the export of project {project} did not write"
+                )));
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Build the plan. Fails when the form is invalid, the workspace is
@@ -869,6 +880,8 @@ pub fn prepare(draft: &Draft, ctx: &Ctx) -> Result<(LaunchPlan, Option<RunLock>)
     check_git(&launched, ctx)?;
     let lock = check_resume(&launched, ctx)?;
     check_export_folder(&launched, ctx, &cwd)?;
+    // Writes the worktree's folder and its .gitignore before deepsec runs.
+    worktree::check(&launched, ctx)?;
     // Last: it writes the list file, which the plan then owns (a later
     // refusal drops it, and the file goes).
     let list = list::prepare_list(&launched, ctx)?.map(std::sync::Arc::new);

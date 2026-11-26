@@ -295,9 +295,15 @@ fn each_recipe_opens_with_the_values_of_the_table() {
         return;
     };
     let data = fx.ws_dir.join("data/app");
+    // The worktree recipe opens its list of worktrees first (its own tests
+    // are in app::recipe_tests).
+    assert!(matches!(
+        prepare(ids::WORKTREE_FINDINGS, Some(&g), Some(&disk), &ctx),
+        Err(Action::Push(s)) if s.title() == "Worktrees"
+    ));
     for r in deepsec::recipes()
         .iter()
-        .filter(|r| r.id != ids::RERUN_DIRECT)
+        .filter(|r| r.id != ids::RERUN_DIRECT && r.id != ids::WORKTREE_FINDINGS)
     {
         let d = prepare(r.id, Some(&g), Some(&disk), &ctx)
             .unwrap_or_else(|a| panic!("{}: {a:?}", r.id));

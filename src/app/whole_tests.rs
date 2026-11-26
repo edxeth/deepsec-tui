@@ -339,6 +339,14 @@ fn code_repo(d: Deco, root: &Path, code: &Path) {
     git(code, &["add", "-A"]);
     write(&code.join(file("base")), "base changed");
     write(&code.join(file("new")), "new");
+    // A linked worktree outside the code folder (the recipe Send findings
+    // to a worktree offers it; the code folder's own checkout it does not).
+    let wt = root.join(d.seg("worktrees")).join(d.seg("fix"));
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        code,
+        &["worktree", "add", "-q", "-b", "fix", wt.to_str().unwrap()],
+    );
 }
 
 /// Git hints on for the current project (its code folder trusted in a
@@ -393,6 +401,16 @@ fn typ(app: &mut App, s: &str) {
         app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
     app.wait_jobs();
+}
+
+/// Home > recipes > Send findings to a worktree.
+fn open_worktrees(app: &mut App) {
+    ch(app, 'g');
+    key(app, KeyCode::Enter);
+    ch(app, '/');
+    typ(app, "worktree");
+    key(app, KeyCode::Enter);
+    key(app, KeyCode::Enter);
 }
 
 /// Home > guide.
@@ -472,6 +490,18 @@ fn states() -> Vec<(&'static str, Step)> {
             ch(a, 'G');
         }),
         ("hints-untrusted", |a| ch(a, 'm')),
+        // The worktrees of the recipe Send findings to a worktree, and its
+        // Review for the one offered.
+        ("worktrees-list", |a| {
+            trusted(a);
+            open_worktrees(a);
+        }),
+        ("review-worktree", |a| {
+            trusted(a);
+            open_worktrees(a);
+            key(a, KeyCode::Enter);
+            ch(a, 'r');
+        }),
         // The stubs have nothing to select yet ("empty" for the focus check).
         ("recipes-stub-empty", |a| {
             ch(a, 'g');
@@ -1256,7 +1286,9 @@ fn whole_app_states_reach_their_screens() {
         ("trust-dialog", "Turn on git hints?"),
         ("home-git-full", "files changed, not committed"),
         ("hints-git-full", "deepsec-tui  What now"),
-        ("recipes-stub-empty", "13 recipes"),
+        ("recipes-stub-empty", "14 recipes"),
+        ("worktrees-list", "2 worktrees"),
+        ("review-worktree", "ignored by git"),
         ("guide-top", "Using deepsec step by step"),
         ("guide-scrolled", "Situation"),
         ("guide-end", "What this guide does not know"),

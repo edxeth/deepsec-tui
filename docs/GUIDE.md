@@ -56,7 +56,7 @@ Deleted files are not counted. Files that deepsec skips by default (tests, `dist
 
 Some lines say that git could not give a fact, and why:
 
-- **Cannot tell which files are not committed: the git setting core.splitIndex is on ...** git changes a file in the git folder whenever it reads a split index. The tool never writes to your repository, so it does not count staged, unstaged and new files there. Once that setting is off, git hints list these files again.
+- **Cannot tell which files are not committed: the git setting core.splitIndex is on ...** git changes a file in the git folder whenever it reads a split index. Git hints never write to your repository, so they do not count staged, unstaged and new files there. Once that setting is off, git hints list these files again.
 - **1 commit ahead of your copy of origin/main; git cannot list their files here (the git setting core.splitIndex is on ...)** in the same repository: the commits ahead and behind are still counted, for the upstream and for the branch, but their files are not listed, so no check of them is offered.
 - **Cannot tell which unstaged or new files are not committed: ...** the staged files could still be listed. They get their own line, "files staged, not committed", and the recipe "Check what is staged".
 - **This repository has no remote** and **This branch has no upstream** say what git reports; each shows on its own, also when another fact could not be read.
@@ -81,6 +81,8 @@ The four checks of your changes ("Check my uncommitted changes", "Check what is 
 - One run passes at most 50 files. Run the check again for the next 50: the files reviewed in the first run drop out of the list.
 - A check refuses to start when git could list only part of the files, or when nothing is left to pass.
 - When git cannot list the files at all, the recipe says why: "Git cannot list these files here: ..." with git's reason, for example "the branch has no upstream", or on the default branch "this is the default branch, so there is nothing to compare (a pull request compares a branch with origin/main); switch to the branch you want to check".
+
+"Send findings to a worktree" is for a coding agent that fixes findings in a git worktree of its own (a Ralph loop, for example): it gets its own copy of the open findings and never needs to read or touch the `.deepsec` folder of your main checkout. The recipe needs git hints (`t`): it asks git for every worktree of the repository of the code folder (`git worktree list`, read-only, through the same safeguards as the reminders), wherever the worktree lives. You pick one from the list. The checkout of the code folder itself is not offered (it holds the workspace), and neither is a worktree inside the workspace, one whose folder is gone or that git calls prunable, or git's own folder, which git lists as the main worktree of a repository with a separate git folder or of a submodule; the list says why. On Run, the tool makes the folder `.deepsec-findings` in that worktree and writes `.deepsec-findings/.gitignore` holding `*` first, so git ignores the whole folder by itself: it changes no `.gitignore` of yours and nothing outside that folder. Then it runs `deepsec export --format md-dir --out <worktree>/.deepsec-findings --project-id <project>`: one markdown file per open finding, in a folder per severity. Run it again for a fresh copy; the export removes the files of findings no longer open. It refuses when `.deepsec-findings` is a symbolic link, not a folder, or a folder without that `.gitignore` (not made by the tool) or with anything in it but earlier export files (a link inside it included), and when the worktree is gone from git since the Review. Export files a branch committed in that folder are replaced by the export. This folder is the only place where the tool writes into a repository, and only when you run this recipe.
 
 "Investigate files that failed" works the same way for the files whose AI review failed. Its list is made against the folder deepsec reads the project in, the same folder the run gets as `--root`; a run set to another folder does not start. The list is made again when you press Run. If it changed since the Review, nothing starts and the Review shows the new list. The list file sits in the tool's cache folder and is removed when the run ends.
 
@@ -261,6 +263,7 @@ places.
 | Changed code that was already investigated | Look at everything again with a new pass | `process --reinvestigate <N> --limit 50`, with the N of a pass that still has files left |
 | A summary to read | Write the report | `report` |
 | One file per finding to share | Save findings as markdown files | `export --format md-dir --out <own folder>` |
+| An agent fixes findings in another worktree | Send findings to a worktree | `export --format md-dir --out <worktree>/.deepsec-findings`, after writing `*` to its `.gitignore` |
 | Fixed and rejected findings too | - | `export --include-resolved` |
 | Owner data | - | Leave `enrich` out unless you have an ownership plugin |
 

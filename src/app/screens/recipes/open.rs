@@ -79,6 +79,48 @@ fn current_scope(ctx: &Ctx) -> (Option<String>, Option<PathBuf>) {
     (r.project, r.root)
 }
 
+/// The guidance when git hints have been read for the current project, or
+/// why a recipe that needs git cannot run now; `unlisted` says what is not
+/// listed without git ("has not listed these files").
+pub fn check_git<'a>(
+    g: Option<&'a Guidance>,
+    unlisted: &str,
+    ctx: &Ctx,
+) -> Result<&'a Guidance, Blocked> {
+    let Some(g) = g else {
+        return Err(blocked(
+            "reading git",
+            "Git is still being read. Try again in a moment.",
+        ));
+    };
+    let (project, root) = current_scope(ctx);
+    if g.project != project || g.root != root {
+        return Err(blocked(
+            "reading git",
+            "The git facts are for another project. Wait until they are read for this one, then try again.",
+        ));
+    }
+    match &g.git {
+        GitHints::Off | GitHints::Changed => Err(blocked(
+            "git hints off",
+            format!("Git hints are off, so deepsec-tui {unlisted}. Turn them on with t on Home."),
+        )),
+        GitHints::NoFolder => Err(blocked(
+            "no code folder",
+            "This project has no code folder that git can read.",
+        )),
+        GitHints::Loading => Err(blocked(
+            "reading git",
+            "Git is still being read. Try again in a moment.",
+        )),
+        GitHints::Failed(e) => Err(blocked(
+            "git hints off",
+            format!("Git hints are off: the list of trusted folders cannot be used ({e})."),
+        )),
+        GitHints::Read => Ok(g),
+    }
+}
+
 /// The file set of a recipe with a file list, or why it cannot run now.
 /// `disk` is needed for the failed files; `None` there means not read yet.
 pub fn check_files(
@@ -107,46 +149,7 @@ pub fn check_files(
             }
         }
     } else {
-        let Some(g) = g else {
-            return Err(blocked(
-                "reading git",
-                "Git is still being read. Try again in a moment.",
-            ));
-        };
-        let (project, root) = current_scope(ctx);
-        if g.project != project || g.root != root {
-            return Err(blocked(
-                "reading git",
-                "The git facts are for another project. Wait until they are read for this one, then try again.",
-            ));
-        }
-        match &g.git {
-            GitHints::Off | GitHints::Changed => {
-                return Err(blocked(
-                    "git hints off",
-                    "Git hints are off, so deepsec-tui has not listed these files. Turn them on with t on Home.",
-                ));
-            }
-            GitHints::NoFolder => {
-                return Err(blocked(
-                    "no code folder",
-                    "This project has no code folder that git can read.",
-                ));
-            }
-            GitHints::Loading => {
-                return Err(blocked(
-                    "reading git",
-                    "Git is still being read. Try again in a moment.",
-                ));
-            }
-            GitHints::Failed(e) => {
-                return Err(blocked(
-                    "git hints off",
-                    format!("Git hints are off: the list of trusted folders cannot be used ({e})."),
-                ));
-            }
-            GitHints::Read => {}
-        }
+        let g = check_git(g, "has not listed these files", ctx)?;
         match (g.files.get(list.set), g.files.why_unlisted(list.set)) {
             (Some(s), _) => s.clone(),
             (None, Some(why)) => {
@@ -238,6 +241,15 @@ pub fn prepare(
         )));
     };
     check_base(recipe, ctx).map_err(|b| Action::warn(b.long))?;
+    if recipe.id == ids::WORKTREE_FINDINGS {
+        // The user picks the worktree first; its screen lists them with git.
+        if g.is_some() {
+            check_git(g, WORKTREES_UNLISTED, ctx).map_err(|b| Action::warn(b.long))?;
+        }
+        return Err(Action::Push(Box::new(
+            super::worktrees::WorktreesScreen::new(),
+        )));
+    }
     if needs_disk(recipe) {
         let Some(disk) = disk else {
             return Err(Action::Push(Box::new(Opening::new(recipe.id, g.cloned()))));
@@ -287,6 +299,38 @@ pub fn prepare(
         draft = with_stopped_model(draft, disk, ctx);
     }
     Ok(draft)
+}
+
+/// What the worktree recipe cannot list without git hints ([check_git]).
+pub const WORKTREES_UNLISTED: &str = "cannot list the worktrees of this repository";
+
+/// The draft of the recipe Send findings to a worktree for the worktree
+/// the user picked (`launch::worktree`): the export into
+/// `<worktree>/.deepsec-findings`, loaded the way a preset is.
+pub fn worktree_draft(worktree: &Path, ctx: &Ctx) -> Result<Draft, String> {
+    let Some(recipe) = deepsec::recipe(ids::WORKTREE_FINDINGS) else {
+        return Err(format!(
+            "deepsec-tui has no recipe named {:?}.",
+            ids::WORKTREE_FINDINGS
+        ));
+    };
+    let out = worktree.join(crate::app::launch::worktree::FOLDER);
+    let rc = RecipeContext {
+        project: ctx.project.clone(),
+        export_folder: Some(
+            out.to_str()
+                .ok_or_else(|| format!("The folder {} is not UTF-8 text.", out.to_string_lossy()))?
+                .to_string(),
+        ),
+        ..RecipeContext::default()
+    };
+    let built = deepsec::settings_for(recipe, &rc)
+        .map_err(|e| format!("This recipe cannot be filled in: {e}"))?;
+    let link = RecipeRef {
+        id: recipe.id.to_string(),
+        file_set: None,
+    };
+    load(&built.settings, built.context_values, link, None, ctx)
 }
 
 /// The re-run of a stopped run starts on that run's model and thinking

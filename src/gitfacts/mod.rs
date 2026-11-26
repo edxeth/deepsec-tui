@@ -143,6 +143,7 @@
 //! | `ls-files -z --others --exclude-standard` | directories, ignore files | does not read file contents or enter nested repositories |
 //! | `ls-files -z --cached` | index | index only (the tracked files, for the app's refresh stamp) |
 //! | `diff-tree -r --raw -z --no-renames --ignore-submodules=all --relative <oid> <oid>` | trees | no work tree, raw output |
+//! | `worktree list --porcelain -z` ([Reader::worktrees_granted], its own reading) | the worktree records in the shared git folder, HEAD of each | lists and checks folders only; never prunes or repairs (measured on git 2.56.1: every time in the git folder stays the same) |
 //!
 //! Never used: `status`, `diff` (measured: porcelain `git diff --name-only`
 //! writes the refreshed index even with `--no-optional-locks`), `log`, `show`,
@@ -495,6 +496,40 @@ impl Facts {
     }
 }
 
+/// One worktree git has registered for the repository (`git worktree list
+/// --porcelain -z`), raw as git printed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    /// The top of its work tree, absolute, as git recorded it.
+    pub path: PathBuf,
+    /// The full ref it has checked out (`refs/heads/<name>`); None when
+    /// detached or bare.
+    pub branch: Option<OsString>,
+    /// HEAD is detached there.
+    pub detached: bool,
+    /// The main worktree of a bare repository: no work tree.
+    pub bare: bool,
+    /// git says it can be pruned (its folder or its git file is gone), with
+    /// git's reason (may be empty).
+    pub prunable: Option<String>,
+}
+
+/// The worktrees of a repository, and the top of the work tree the read
+/// folder is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktrees {
+    /// The top of the work tree that holds the read folder, as git prints it.
+    pub top: PathBuf,
+    /// The git folder of that work tree and the shared git folder (as
+    /// [Repo::git_dir] and [Repo::common_dir]): git names the shared one's
+    /// parent as the main worktree, also when it is no work tree (a
+    /// separate git folder, a submodule's `.git/modules/<name>`).
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    /// Every registered worktree, the main one first, in git's order.
+    pub list: Vec<Worktree>,
+}
+
 /// A located git and the limits of a reading. Locate once, read many times.
 #[derive(Clone, Debug)]
 pub struct Reader {
@@ -605,6 +640,71 @@ impl Reader {
         f
     }
 
+    /// The worktrees of the repository of a trust grant (`git worktree
+    /// list --porcelain -z`): every worktree git has registered, wherever
+    /// it lives, with the same checks as [Reader::read_granted] before and
+    /// between the commands (the folder and the repository must be the
+    /// granted ones, the configured programs switched off). Blocking; run
+    /// it off the interface thread, or where a launch check may wait for a
+    /// few git commands.
+    pub fn worktrees_granted(
+        &self,
+        grant: &crate::trust::TrustEntry,
+        cancel: &Cancel,
+    ) -> Fact<Worktrees> {
+        let stopped = || NotAvailable::Cancelled { why: cancel.why() };
+        let project_root = grant.root();
+        let granted = grant.repo.as_ref();
+        let root =
+            std::fs::canonicalize(project_root).map_err(|e| NotAvailable::RootUnreadable {
+                detail: e.to_string(),
+            })?;
+        if root != project_root {
+            return Err(NotAvailable::NotTheTrustedRepository {
+                part: "project folder",
+                found: Some(root),
+                granted: Some(project_root.to_path_buf()),
+            });
+        }
+        if cancel.check_now() {
+            return Err(stopped());
+        }
+        let refused = std::cell::RefCell::new(None);
+        let mut run = Run {
+            git: &self.git,
+            dir: &root,
+            extra: Vec::new(),
+            deadline: Instant::now() + self.opts.total_budget,
+            cancel,
+            granted,
+            refused: &refused,
+            config_moved: std::cell::Cell::new(false),
+        };
+        let listed = run.start().map_err(|(why, _)| why).and_then(|repo| {
+            let args = ["worktree", "list", "--porcelain", "-z"];
+            let out = run.ok(&args)?;
+            let list = parse::worktrees(&out).map_err(|e| {
+                let os: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+                NotAvailable::from(unexpected(&os, e.as_bytes()))
+            })?;
+            Ok(Worktrees {
+                top: repo.top,
+                git_dir: repo.git_dir,
+                common_dir: repo.common_dir,
+                list,
+            })
+        });
+        // The repository changed between two commands, or the reading was
+        // stopped: nothing read from it is returned.
+        if let Some(why) = refused.take() {
+            return Err(why);
+        }
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        listed
+    }
+
     /// [Reader::read_granted] for a folder as it is now (the grant made
     /// from a fresh look at it), for tests of the reading itself.
     #[cfg(test)]
@@ -634,11 +734,6 @@ impl Reader {
         refs_same: &mut bool,
     ) -> Facts {
         let root = root.to_path_buf();
-        // The repository on disk (found without git) must be the granted
-        // one before git runs at all.
-        if let Err(why) = on_disk_as_granted(&root, granted) {
-            return Facts::unavailable(root, why);
-        }
         let mut run = Run {
             git: &self.git,
             dir: &root,
@@ -649,26 +744,16 @@ impl Reader {
             refused,
             config_moved: std::cell::Cell::new(false),
         };
-        let repo = match run.repo_state() {
+        let repo = match run.start() {
             Ok(r) => r,
-            Err(why) => return Facts::unavailable(root.clone(), why),
-        };
-        // git must use the repository the user granted, not one it found
-        // some other way.
-        if let Err(why) = same_as_granted(&root, &repo, granted) {
-            let mut facts = Facts::unavailable(root.clone(), why);
-            facts.repo = Ok(repo);
-            return facts;
-        }
-        match run.config_overrides() {
-            Ok(extra) => run.extra = extra,
-            // Without the list of drivers no further command is run.
-            Err(e) => {
-                let mut facts = Facts::unavailable(root.clone(), e.into());
-                facts.repo = Ok(repo);
+            Err((why, repo)) => {
+                let mut facts = Facts::unavailable(root.clone(), why);
+                if let Some(repo) = repo {
+                    facts.repo = Ok(*repo);
+                }
                 return facts;
             }
-        }
+        };
         let max = self.opts.max_files;
         let head = run.head();
         #[cfg(test)]
@@ -764,6 +849,27 @@ fn unexpected(args: &[&OsStr], output: &[u8]) -> GitError {
 }
 
 impl Run<'_> {
+    /// The first steps of every reading: the repository on disk (found
+    /// without git) must be the granted one before git runs at all; then
+    /// the one git reports, and the overrides that switch off its
+    /// configured programs are made ([Run::extra]). Err: why nothing else
+    /// may run, with the repository when git had named it.
+    fn start(&mut self) -> Result<Repo, (NotAvailable, Option<Box<Repo>>)> {
+        on_disk_as_granted(self.dir, self.granted).map_err(|why| (why, None))?;
+        let repo = self.repo_state().map_err(|why| (why, None))?;
+        // git must use the repository the user granted, not one it found
+        // some other way.
+        if let Err(why) = same_as_granted(self.dir, &repo, self.granted) {
+            return Err((why, Some(Box::new(repo))));
+        }
+        match self.config_overrides() {
+            Ok(extra) => self.extra = extra,
+            // Without the list of drivers no further command is run.
+            Err(e) => return Err((e.into(), Some(Box::new(repo)))),
+        }
+        Ok(repo)
+    }
+
     /// One command, after the checks of [Reader::read_granted]: the cancel
     /// signal (with its own check), then the repository on disk must still
     /// be the granted one; a failed identity check gives the signal.

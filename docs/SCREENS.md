@@ -25,6 +25,7 @@ One file per screen under src/app/screens/ (larger ones have a folder with helpe
 | Past runs | `runs::RunsScreen::new(ctx)` | Home; `guidance::activate` |
 | What now (hints list), trust dialog | `hints::HintsScreen::new(guidance, ctx)`, `hints::TrustDialog::for_guidance(&guidance)` | Home, keys `m` and `t`; the list's `t`; `guidance::activate` (`trust-git`) |
 | Recipes | `recipes::RecipesScreen::new(ctx)`; `recipes::open_recipe(id, &guidance, ctx)` | Home's `recipes` row; `guidance::activate` for a recipe answer |
+| Worktrees | `recipes::worktrees::WorktreesScreen::new()`; an offered row opens `recipes::worktree_draft(path, ctx)` | `recipes::prepare` for the recipe Send findings to a worktree |
 | Guide | `guide::GuideScreen::new(ctx)`, `guide::GuideScreen::at_section(ctx, id)` | Home's `guide` row; `guidance::activate` (`guide`) |
 
 To add a screen: create its file, add `pub mod <name>;` to src/app/screens/mod.rs, and push it from the screen that leads to it with `Action::Push(Box::new(...))`. Nothing else in the shell needs a change.

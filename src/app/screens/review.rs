@@ -1099,6 +1099,26 @@ impl ReviewScreen {
             let name = deepsec::recipe(&r.id).map_or(r.id.as_str(), |x| x.name);
             row("Recipe", &clean_line(name, a), &mut lines);
         }
+        // Send findings to a worktree: where it writes, and why git
+        // ignores it (launch::worktree).
+        if launch::worktree::is_worktree_recipe(&self.draft)
+            && let Some(wt) = launch::worktree::worktree_of(&self.draft)
+        {
+            use launch::worktree::{FOLDER, MARKER};
+            path_row("Worktree", &clean_line(&tilde(&wt), a), &mut lines);
+            path_row(
+                "Writes to",
+                &clean_line(&tilde(&wt.join(FOLDER)), a),
+                &mut lines,
+            );
+            row(
+                "Git",
+                &format!(
+                    "The folder is ignored by git through its own {MARKER} (*), written before the export. A folder already there must hold only that file and earlier export files, no link; the export replaces those files."
+                ),
+                &mut lines,
+            );
+        }
         if let Some(files) = self.recipe_files() {
             let (fit, left) = files.split();
             let total = fit.len() + files.later();

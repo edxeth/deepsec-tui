@@ -38,6 +38,18 @@ for a in "$@"; do
   if [ "$prev" = "--comment-out" ] && [ -e "$bin/write-comment" ]; then
     printf 'comment\n' > "$a"
   fi
+  if [ "$prev" = "--out" ] && [ -e "$bin/md-dir-cleanup" ]; then
+    # writeMdDir's stale-file cleanup (cli.mjs 74316-74340), links followed.
+    for sev in CRITICAL HIGH HIGH_BUG MEDIUM BUG LOW; do
+      d="$a/$sev"
+      [ -e "$d" ] || continue
+      for f in "$d"/*.md; do [ -f "$f" ] && [ ! -L "$f" ] && rm -- "$f"; done
+    done
+  fi
+  if [ "$prev" = "--out" ] && [ -e "$bin/write-export" ]; then
+    cat "$a/.gitignore" > "$bin/marker-seen" 2>/dev/null
+    mkdir -p "$a/HIGH" && printf '# x\n' > "$a/HIGH/web-store-xss-0123456789.md"
+  fi
   prev="$a"
 done
 { printf 'argv:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$bin/log"
@@ -1138,4 +1150,267 @@ fn the_hints_list_explains_its_words() {
     for term in crate::glossary::ADVICE {
         assert!(help.contains(&term.line()), "{} not in help", term.words);
     }
+}
+
+/// The fixture's repository with a linked worktree `<root>/wt` on branch
+/// fix, and one whose folder is gone (`<root>/gone`).
+fn with_worktrees(fx: &Fx) -> PathBuf {
+    let wt = fx.root.join("wt");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", "-b", "fix", wt.to_str().unwrap()],
+    );
+    git(&fx.repo, &["worktree", "add", "-q", "--detach", "../gone"]);
+    std::fs::remove_dir_all(fx.root.join("gone")).unwrap();
+    wt
+}
+
+// Recipe "Send findings to a worktree": every worktree git registered is
+// listed; offered are those other than the checkout of the code folder
+// (it holds the workspace), and not one git calls prunable; each refusal
+// says why.
+#[test]
+fn worktrees_are_offered_except_the_workspace_checkout() {
+    let Some((fx, ctx)) = fixture_or_skip("worktrees_are_offered_except_the_workspace_checkout")
+    else {
+        return;
+    };
+    let wt = with_worktrees(&fx);
+    let list = launch::worktree::offers(&super::guidance::Request::new(&ctx, 0)).unwrap();
+    let paths: Vec<&Path> = list.iter().map(|o| o.path.as_path()).collect();
+    // The main worktree first, then by path.
+    assert_eq!(paths, [fx.repo.as_path(), &fx.root.join("gone"), &wt]);
+    assert!(
+        list[0]
+            .refused
+            .as_deref()
+            .is_some_and(|w| w.contains("code folder")),
+        "{list:?}"
+    );
+    assert!(
+        list[1]
+            .refused
+            .as_deref()
+            .is_some_and(|w| w.contains("pruned")),
+        "{list:?}"
+    );
+    assert_eq!(list[2].refused, None);
+    assert_eq!(list[2].branch, "fix");
+}
+
+// Without git hints for the code folder no git runs: the listing says
+// they are off and names the key that turns them on; the recipe offers
+// nothing and its launch is refused.
+#[test]
+fn worktrees_need_git_hints() {
+    let Some((fx, ctx)) = fixture_or_skip("worktrees_need_git_hints") else {
+        return;
+    };
+    let wt = with_worktrees(&fx);
+    let d = super::screens::recipes::worktree_draft(&wt, &ctx).unwrap();
+    super::guidance::set_trust(&fx.root.join("config"), &fx.repo, false).unwrap();
+    let e = launch::worktree::offers(&super::guidance::Request::new(&ctx, 0)).unwrap_err();
+    assert!(
+        e.contains("git hints are off") && e.contains("t on Home"),
+        "{e}"
+    );
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(e.contains("git hints are off"), "{e}");
+    assert!(!wt.join(".deepsec-findings").exists());
+}
+
+// The target folder is the tool's own: a link there (never followed),
+// a file, or a folder without the tool's .gitignore refuses the launch and
+// writes nothing; a worktree removed since the Review is refused too.
+#[test]
+fn a_linked_or_foreign_target_folder_is_refused() {
+    let Some((fx, ctx)) = fixture_or_skip("a_linked_or_foreign_target_folder_is_refused") else {
+        return;
+    };
+    let wt = with_worktrees(&fx);
+    let d = super::screens::recipes::worktree_draft(&wt, &ctx).unwrap();
+    let target = wt.join(".deepsec-findings");
+    let elsewhere = fx.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(
+        e.contains("symbolic link") && e.contains("Nothing was started"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(&target, "x").unwrap();
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(e.contains("not a folder"), "{e}");
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(e.contains("without its own .gitignore"), "{e}");
+    std::fs::write(target.join(".gitignore"), "*.md\n").unwrap();
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(e.contains("did not write"), "{e}");
+    std::fs::write(target.join(".gitignore"), "*\n").unwrap();
+    launch::prepare(&d, &ctx).unwrap();
+    // Gone from git since the Review.
+    git(
+        &fx.repo,
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(e.contains("no longer a worktree"), "{e}");
+}
+
+// The launch writes <worktree>/.deepsec-findings/.gitignore holding * before
+// deepsec runs, then runs export --format md-dir --out <that folder>
+// --project-id <id>; git status in the worktree stays clean afterwards.
+#[test]
+fn findings_go_to_the_worktree_and_git_ignores_them() {
+    let Some((fx, ctx)) = fixture_or_skip("findings_go_to_the_worktree_and_git_ignores_them")
+    else {
+        return;
+    };
+    let wt = with_worktrees(&fx);
+    std::fs::write(fx.root.join("bin/write-export"), "").unwrap();
+    let d = super::screens::recipes::worktree_draft(&wt, &ctx).unwrap();
+    let mut app = home(ctx);
+    let o = app.launch(d);
+    assert!(matches!(o, Outcome::Continue), "{o:?}");
+    assert_eq!(app.titles(), vec!["Home", "Run"], "{:?}", app.note());
+    app.wait_jobs();
+    let log = std::fs::read_to_string(fx.root.join("bin/log")).unwrap();
+    let target = wt.join(".deepsec-findings");
+    assert!(
+        log.contains(&format!(
+            "argv: [export] [--format] [md-dir] [--project-id] [web-store] [--out] [{}]\n",
+            target.display()
+        )),
+        "{log}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.root.join("bin/marker-seen")).unwrap(),
+        "*\n"
+    );
+    assert!(target.join("HIGH/web-store-xss-0123456789.md").is_file());
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+}
+
+// Review F1: git names the git folder, not a work tree, as the main
+// worktree of a repository with a separate git folder (and of a
+// submodule). It is not offered, and the launch writes nothing in it; a
+// worktree inside the deepsec workspace is not offered either.
+#[test]
+fn a_git_folder_named_as_a_worktree_is_not_offered() {
+    let Some((fx, ctx)) = fixture_or_skip("a_git_folder_named_as_a_worktree_is_not_offered") else {
+        return;
+    };
+    let sep = fx.root.join("sep.git");
+    git(
+        &fx.repo,
+        &["init", "-q", "--separate-git-dir", sep.to_str().unwrap()],
+    );
+    super::guidance::set_trust(&fx.root.join("config"), &fx.repo, true).unwrap();
+    let wt = fx.root.join("wt");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", "-b", "fix", wt.to_str().unwrap()],
+    );
+    let inside = fx.repo.join(".deepsec/data/wt");
+    git(
+        &fx.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            inside.to_str().unwrap(),
+        ],
+    );
+    let list = launch::worktree::offers(&super::guidance::Request::new(&ctx, 0)).unwrap();
+    let find = |p: &Path| {
+        list.iter()
+            .find(|o| o.path == p)
+            .unwrap_or_else(|| panic!("{p:?} in {list:?}"))
+    };
+    assert!(
+        find(&sep)
+            .refused
+            .as_deref()
+            .is_some_and(|w| w.contains("git folder")),
+        "{list:?}"
+    );
+    assert!(
+        find(&inside)
+            .refused
+            .as_deref()
+            .is_some_and(|w| w.contains("workspace")),
+        "{list:?}"
+    );
+    assert_eq!(find(&wt).refused, None);
+    let d = super::screens::recipes::worktree_draft(&sep, &ctx).unwrap();
+    let e = launch::prepare(&d, &ctx).unwrap_err().to_string();
+    assert!(
+        e.contains("git folder") && e.contains("Nothing was started"),
+        "{e}"
+    );
+    assert!(!sep.join(".deepsec-findings").exists());
+}
+
+// Review F2: an existing .deepsec-findings is the tool's only when it holds
+// its .gitignore and the export's own severity folders of export files, none
+// a link. A branch that commits the marker and a severity folder linked
+// outside is refused, so the export's stale-file cleanup deletes nothing
+// outside the folder; a folder of an earlier export is kept.
+#[test]
+fn an_existing_folder_with_a_linked_severity_folder_is_refused() {
+    let Some((fx, ctx)) =
+        fixture_or_skip("an_existing_folder_with_a_linked_severity_folder_is_refused")
+    else {
+        return;
+    };
+    let wt = with_worktrees(&fx);
+    let target = wt.join(".deepsec-findings");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join(".gitignore"), "*\n").unwrap();
+    std::os::unix::fs::symlink("..", target.join("HIGH")).unwrap();
+    git(
+        &wt,
+        &[
+            "add",
+            "-f",
+            ".deepsec-findings/.gitignore",
+            ".deepsec-findings/HIGH",
+        ],
+    );
+    git(&wt, &["commit", "-q", "-m", "plant"]);
+    std::fs::write(wt.join("NOTES.md"), "mine\n").unwrap();
+    std::fs::write(fx.root.join("bin/md-dir-cleanup"), "").unwrap();
+    let d = super::screens::recipes::worktree_draft(&wt, &ctx).unwrap();
+    let mut app = home(ctx);
+    app.launch(d.clone());
+    app.wait_jobs();
+    assert!(wt.join("NOTES.md").exists(), "the export deleted NOTES.md");
+    assert_eq!(app.titles(), vec!["Home"], "the launch was not refused");
+    let ctx = &app.ctx;
+    let e = launch::prepare(&d, ctx).unwrap_err().to_string();
+    assert!(
+        e.contains("HIGH") && e.contains("Nothing was started"),
+        "{e}"
+    );
+    // Another file there is named too; an earlier export is the tool's.
+    std::fs::remove_file(target.join("HIGH")).unwrap();
+    std::fs::write(target.join("notes.txt"), "x").unwrap();
+    let e = launch::prepare(&d, ctx).unwrap_err().to_string();
+    assert!(e.contains("notes.txt"), "{e}");
+    std::fs::remove_file(target.join("notes.txt")).unwrap();
+    std::fs::create_dir(target.join("HIGH")).unwrap();
+    std::fs::write(target.join("HIGH/web-store-xss-0123456789.md"), "# x\n").unwrap();
+    launch::prepare(&d, ctx).unwrap();
 }

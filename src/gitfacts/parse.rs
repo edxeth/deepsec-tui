@@ -110,6 +110,62 @@ pub fn one_line(out: &[u8]) -> &[u8] {
     out.strip_suffix(b"\n").unwrap_or(out)
 }
 
+/// The records of `git worktree list --porcelain -z`: one attribute per
+/// NUL-terminated item, a record ended by an empty item. Each record starts
+/// with `worktree <path>`; `branch <ref>`, `detached`, `bare` and
+/// `prunable[ <reason>]` are kept; `HEAD`, `locked` and attributes a
+/// later git adds are skipped.
+pub fn worktrees(out: &[u8]) -> Result<Vec<super::Worktree>, String> {
+    let mut list = Vec::new();
+    let mut cur: Option<super::Worktree> = None;
+    let mut items: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    // The output ends in NUL: the last split piece is empty.
+    if items.last().is_some_and(|i| i.is_empty()) {
+        items.pop();
+    }
+    for item in items {
+        if item.is_empty() {
+            list.extend(cur.take());
+            continue;
+        }
+        let (key, value) = match item.iter().position(|b| *b == b' ') {
+            Some(i) => (&item[..i], Some(&item[i + 1..])),
+            None => (item, None),
+        };
+        if key == b"worktree" {
+            let path = value
+                .filter(|v| !v.is_empty())
+                .ok_or("a worktree without a path")?;
+            list.extend(cur.take());
+            cur = Some(super::Worktree {
+                path: path_of(path),
+                branch: None,
+                detached: false,
+                bare: false,
+                prunable: None,
+            });
+            continue;
+        }
+        let Some(w) = cur.as_mut() else {
+            return Err(format!(
+                "{} before the first worktree",
+                String::from_utf8_lossy(item)
+            ));
+        };
+        match key {
+            b"branch" => w.branch = value.map(os_of),
+            b"detached" => w.detached = true,
+            b"bare" => w.bare = true,
+            b"prunable" => {
+                w.prunable = Some(String::from_utf8_lossy(value.unwrap_or_default()).into_owned());
+            }
+            _ => {}
+        }
+    }
+    list.extend(cur);
+    Ok(list)
+}
+
 /// Raw bytes as a path (Unix: any bytes but NUL).
 pub fn path_of(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes.to_vec()))
@@ -259,6 +315,68 @@ mod tests {
             prop_assert_eq!(set.deleted, deleted);
             prop_assert_eq!(set.total(), listed);
             prop_assert!(set.files.len() <= max);
+        }
+    }
+
+    fn worktree() -> impl Strategy<Value = super::super::Worktree> {
+        (
+            prop::collection::vec(1u8..=255, 1..30),
+            prop::option::of(prop::collection::vec(1u8..=255, 1..20)),
+            any::<bool>(),
+            any::<bool>(),
+            prop::option::of("[a-z ]{0,10}"),
+        )
+            .prop_map(|(p, b, detached, bare, prunable)| super::super::Worktree {
+                path: path_of(&p),
+                branch: b.map(|b| os_of(&b)),
+                detached,
+                bare,
+                prunable,
+            })
+    }
+
+    /// One record as `git worktree list --porcelain -z` prints it, with the
+    /// HEAD and locked lines the parser skips.
+    fn encode_worktree(w: &super::super::Worktree) -> Vec<u8> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut v = b"worktree ".to_vec();
+        v.extend_from_slice(w.path.as_os_str().as_bytes());
+        v.push(0);
+        v.extend_from_slice(b"HEAD 0123456789abcdef0123456789abcdef01234567\0");
+        if w.bare {
+            v.extend_from_slice(b"bare\0");
+        }
+        if let Some(b) = &w.branch {
+            v.extend_from_slice(b"branch ");
+            v.extend_from_slice(b.as_bytes());
+            v.push(0);
+        }
+        if w.detached {
+            v.extend_from_slice(b"detached\0");
+        }
+        v.extend_from_slice(b"locked some reason\0");
+        match w.prunable.as_deref() {
+            Some("") => v.extend_from_slice(b"prunable\0"),
+            Some(p) => {
+                v.extend_from_slice(b"prunable ");
+                v.extend_from_slice(p.as_bytes());
+                v.push(0);
+            }
+            None => {}
+        }
+        v.push(0);
+        v
+    }
+
+    proptest! {
+        // Requirement (worktree recipe): every record of `git worktree list
+        // --porcelain -z` comes back with its path and branch bytes unchanged
+        // (spaces, newlines, non-UTF-8; only NUL is impossible), its bare,
+        // detached and prunable marks, and unknown lines skipped.
+        #[test]
+        fn worktrees_round_trip_any_path(list in prop::collection::vec(worktree(), 0..6)) {
+            let out: Vec<u8> = list.iter().flat_map(encode_worktree).collect();
+            prop_assert_eq!(worktrees(&out).unwrap(), list);
         }
     }
 

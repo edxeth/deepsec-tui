@@ -199,6 +199,7 @@ fn ids_are_stable_and_names_are_short_plain_words() {
             "recheck-after-fix",
             "write-report",
             "export-markdown",
+            "worktree-findings",
             "rerun-process",
             "rerun-direct",
             "rerun-revalidate",
@@ -264,8 +265,8 @@ fn missing_inputs() {
 
 // Requirement: a recipe's preset-style values hold no NOT_SAVED field (the
 // preset path would drop it). The legitimate sources of one, the project,
-// travel in context_values: export (its empty field means every project)
-// and every file-list recipe (direct mode without a project id takes
+// travel in context_values: the two exports (an empty field means every
+// project) and every file-list recipe (direct mode without a project id takes
 // another project, cli.mjs 74085-74099).
 #[test]
 fn only_export_and_file_lists_set_the_project() {
@@ -275,7 +276,7 @@ fn only_export_and_file_lists_set_the_project() {
             assert!(not_saved(k).is_none(), "{}: {k} is not saved", r.id);
         }
         let ctx_keys: Vec<&str> = s.context_values.keys().map(String::as_str).collect();
-        if r.id == "export-markdown" || r.file_list.is_some() {
+        if r.command == CommandId::Export || r.file_list.is_some() {
             assert_eq!(ctx_keys, ["project-id"]);
             assert_eq!(s.context_values["project-id"], "app");
         } else {

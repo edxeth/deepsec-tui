@@ -189,6 +189,8 @@ pub struct RecipeContext {
     /// (74316-74340), so the folder must belong to the export alone.
     /// Suggested: `<workspace>/data/<project>/reports/findings-md`, absolute; the
     /// workspace scaffold ignores `data/*/reports/` in git (78376-78390).
+    /// The worktree recipe: `<worktree>/.deepsec-findings` of the worktree
+    /// the user picked (`app::launch::worktree`).
     pub export_folder: Option<String>,
     /// The current project id.
     pub project: Option<String>,
@@ -284,6 +286,7 @@ pub mod ids {
     pub const RECHECK_AFTER_FIX: &str = "recheck-after-fix";
     pub const WRITE_REPORT: &str = "write-report";
     pub const EXPORT_MARKDOWN: &str = "export-markdown";
+    pub const WORKTREE_FINDINGS: &str = "worktree-findings";
 }
 
 static RECIPES: &[Recipe] = &[
@@ -416,6 +419,21 @@ static RECIPES: &[Recipe] = &[
         id: ids::EXPORT_MARKDOWN,
         name: "Save findings as markdown files",
         when: "One file per open finding, in a folder of the workspace that git does not track.",
+        command: CommandId::Export,
+        values: &[("format", "md-dir")],
+        file_list: None,
+        inputs: &[Input::ExportFolder, Input::Project],
+        listed: true,
+    },
+    // The same export into `<worktree>/.deepsec-findings` of a git
+    // worktree the user picks (the app lists them with git and fills the
+    // folder; `app::launch::worktree` writes the folder's own .gitignore
+    // before the export), so an agent fixing findings there gets its own
+    // copy and never reads the workspace.
+    Recipe {
+        id: ids::WORKTREE_FINDINGS,
+        name: "Send findings to a worktree",
+        when: "Copies the open findings as markdown files into a git worktree you pick, in a folder git ignores, for an agent that fixes them there.",
         command: CommandId::Export,
         values: &[("format", "md-dir")],
         file_list: None,

@@ -422,6 +422,56 @@ fn located(
     kept
 }
 
+/// The trust grant of the code folder as saved, looked up now: the reader
+/// compares what git reports with it, not with a fresh look at the folder.
+/// Err: why git does not run there.
+fn grant_of(req: &Request, root: &Path) -> Result<crate::trust::TrustEntry, String> {
+    let dir = req
+        .trust_dir
+        .as_ref()
+        .map_err(|e| format!("the list of trusted folders cannot be used ({e})"))?;
+    match TrustStore::new(dir).check(root) {
+        Ok(TrustState::Trusted(entry)) => Ok(entry),
+        Ok(TrustState::NotTrusted) => Err("git hints are off for this project".into()),
+        Ok(TrustState::RepositoryChanged { .. }) => {
+            Err("the repository in the code folder changed since you trusted it".into())
+        }
+        Err(e) => Err(format!("the list of trusted folders cannot be used ({e})")),
+    }
+}
+
+/// The worktrees of the repository that holds the request's code folder
+/// (`git worktree list` through [gitfacts::Reader::worktrees_granted]),
+/// only with git hints on for that folder: untrusted, changed or unusable
+/// trust runs no git and says why, naming the key that turns hints on.
+/// Blocking: call it from a job, or from a launch check.
+pub fn worktrees_now(req: &Request) -> Result<gitfacts::Worktrees, String> {
+    let root = req
+        .root
+        .as_deref()
+        .ok_or("the project has no code folder")?;
+    let turn_on = "; turn them on with t on Home";
+    match trust_of(req, root).0 {
+        GitHints::Loading | GitHints::Read => {}
+        GitHints::NoFolder => return Err("the code folder of the project is missing".into()),
+        GitHints::Off => return Err(format!("git hints are off for this project{turn_on}")),
+        GitHints::Changed => {
+            return Err(
+                "the repository in the code folder changed since you trusted it; turn git hints on again with t on Home".into(),
+            );
+        }
+        GitHints::Failed(e) => {
+            return Err(format!("the list of trusted folders cannot be used ({e})"));
+        }
+    }
+    let reader = located(req.path_env.as_deref(), req.git_env.as_ref())?;
+    let grant = grant_of(req, root)?;
+    let cancel = cancel_for(req, root, &grant);
+    reader
+        .worktrees_granted(&grant, &cancel)
+        .map_err(|e| not_available(&e))
+}
+
 /// Reads git and checks the files of every set against the records; also
 /// the tracked files ([Tracked]).
 /// Err: the reading was stopped by its cancel signal ([cancel_for]).
@@ -444,24 +494,9 @@ fn read_git(
         Ok(r) => r,
         Err(e) => return none_listed(e),
     };
-    // The grant as saved, looked up now: the reader compares what git
-    // reports with it, not with a fresh look at the folder.
-    let grant = match &req.trust_dir {
-        Ok(dir) => match TrustStore::new(dir).check(root) {
-            Ok(TrustState::Trusted(entry)) => entry,
-            Ok(TrustState::NotTrusted) => {
-                return none_listed("git hints are off for this project".into());
-            }
-            Ok(TrustState::RepositoryChanged { .. }) => {
-                return none_listed(
-                    "the repository in the code folder changed since you trusted it".into(),
-                );
-            }
-            Err(e) => {
-                return none_listed(format!("the list of trusted folders cannot be used ({e})"));
-            }
-        },
-        Err(e) => return none_listed(format!("the list of trusted folders cannot be used ({e})")),
+    let grant = match grant_of(req, root) {
+        Ok(g) => g,
+        Err(e) => return none_listed(e),
     };
     let cancel = cancel_for(req, root, &grant);
     let f = reader.read_granted(&grant, &cancel);
