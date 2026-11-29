@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### New Features
 
 - **Next step and reminders**: Home tells you what to do next and which changed files deepsec has not looked at. See [How the tool guides you](README.md#how-the-tool-guides-you).
