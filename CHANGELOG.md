@@ -48,6 +48,7 @@ Refs: `5555cae`, `f0d7213`, `63847b6`
 - Added a provider pin: for `process` and `revalidate` the app sets `--ai-provider` to the provider of the model you picked, so deepsec does not route the run through Vercel AI Gateway unseen. You can clear it in the form. Script mode does not add it.
 - Added an in-app guide (`guide` on Home) and the same text as [docs/GUIDE.md](docs/GUIDE.md): the steps in order, what each costs, routines for a commit, a push and a pull request, and common mistakes.
 - Added `?` help on every screen, built from one key table, with a plain explanation of the words that screen can show.
+- Added a size line to the Review of a check of chosen files that needs more than one run: how many files there are to read, how many go in this run and about how many runs in all. The push and branch checks add that a large push or branch reads every touched file.
 - Added `--help`, `-h` and `--version`, and the options `--ascii` and `--no-color`. `NO_COLOR` is honoured.
 
 #### A next step and reminders on Home
@@ -93,6 +94,10 @@ If the tool itself is ended or killed, the run it was watching is ended too. Wit
 - Changed the Pi config folder lookup to read `PI_CODING_AGENT_DIR`, the name Pi itself uses. `PI_AGENT_DIR` is still read when the other is unset.
 - Changed `init` and `setup` to keep deepsec's own full-screen view. The tool hands the terminal over and shows the result on Home afterwards.
 - Changed paid commands on Home to carry a `$` mark. Holding Enter never starts a command: Enter is ignored for a moment after a new screen appears.
+- Changed the next step on Home after the high and critical findings are re-checked: first the push check, then the branch check, otherwise a line that says nothing is to be checked now with the open findings counted by severity. Uncommitted and staged changes no longer become the next step; they stay reminders.
+- Changed "Send findings to a worktree" to export critical and high findings by default (`--min-severity HIGH`). Pick a lower severity in the form for more.
+- Changed the recipe "Look at everything again with a new pass" to "Full re-audit (on purpose)".
+- Changed the guide: it leads with how to keep the work from becoming endless, the main routine is the check before a push, the weekly full scan is replaced by a check of pulled code and a full re-audit on purpose, and the paid steps are described as deepsec 2.3.16 runs them.
 - Changed text that comes from scanned code, deepsec output or config files: terminal control sequences are removed before it is shown.
 
 ### Fixed
