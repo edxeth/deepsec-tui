@@ -433,9 +433,12 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::WORKTREE_FINDINGS,
         name: "Send findings to a worktree",
-        when: "Copies the open findings as markdown files into a git worktree you pick, in a folder git ignores, for an agent that fixes them there.",
+        when: "Copies the open findings from medium up (critical, high, high bug, medium) as markdown files into a git worktree you pick, in a folder git ignores, for an agent that fixes them there.",
         command: CommandId::Export,
-        values: &[("format", "md-dir")],
+        // Medium and up by default: export ranks HIGH_BUG above MEDIUM
+        // (SEVERITY_ORDER3), so this keeps critical, high, high bug and
+        // medium and leaves the many minor bugs out of a fix round.
+        values: &[("format", "md-dir"), ("min-severity", "MEDIUM")],
         file_list: None,
         inputs: &[Input::ExportFolder, Input::Project],
         listed: true,

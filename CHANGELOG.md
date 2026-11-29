@@ -6,7 +6,7 @@
 
 - **Next step and reminders**: Home tells you what to do next and which changed files deepsec has not looked at. See [How the tool guides you](README.md#how-the-tool-guides-you).
 - **Recipes**: Everyday checks, such as your uncommitted changes or a branch like a pull request, open filled in with careful limits. See [Recipes](docs/GUIDE.md#recipes).
-- **Send findings to a worktree**: Pick one of your repository's git worktrees and get the open findings there as markdown files, so a coding agent fixing them in that worktree never needs your main checkout's `.deepsec`. See [Recipes](docs/GUIDE.md#recipes).
+- **Send findings to a worktree**: Pick one of your repository's git worktrees and get the open findings from medium up there as markdown files (the many minor bugs stay out unless you pick "any severity"), so a coding agent fixing them in that worktree never needs your main checkout's `.deepsec`. See [Recipes](docs/GUIDE.md#recipes).
 - **In-app guide**: Learn the deepsec steps in order, what each costs and which mistakes to avoid, without leaving the tool. See [Using deepsec step by step](docs/GUIDE.md).
 - **Live run view**: Watch a run inside the tool, with findings by severity, cost and a stop that really stops. See [Using the screens](README.md#using-the-screens).
 - **Findings browser**: Search, filter and read findings and their suggested fixes in the terminal. See [Using the screens](README.md#using-the-screens).

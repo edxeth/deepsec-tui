@@ -1262,8 +1262,9 @@ fn a_linked_or_foreign_target_folder_is_refused() {
 }
 
 // The launch writes <worktree>/.deepsec-findings/.gitignore holding * before
-// deepsec runs, then runs export --format md-dir --out <that folder>
-// --project-id <id>; git status in the worktree stays clean afterwards.
+// deepsec runs, then runs export --format md-dir --min-severity MEDIUM (the
+// recipe's default: medium and up, the minor bugs left out) --out <that
+// folder> --project-id <id>; git status in the worktree stays clean afterwards.
 #[test]
 fn findings_go_to_the_worktree_and_git_ignores_them() {
     let Some((fx, ctx)) = fixture_or_skip("findings_go_to_the_worktree_and_git_ignores_them")
@@ -1282,7 +1283,7 @@ fn findings_go_to_the_worktree_and_git_ignores_them() {
     let target = wt.join(".deepsec-findings");
     assert!(
         log.contains(&format!(
-            "argv: [export] [--format] [md-dir] [--project-id] [web-store] [--out] [{}]\n",
+            "argv: [export] [--format] [md-dir] [--project-id] [web-store] [--min-severity] [MEDIUM] [--out] [{}]\n",
             target.display()
         )),
         "{log}"
