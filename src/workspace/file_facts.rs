@@ -49,7 +49,7 @@ use serde_json::Value;
 use super::discovery::Workspace;
 use super::error::WorkspaceError;
 use super::findings::collect_json_files;
-use super::model::{FileStatus, LoadWarning, RunPhase, RunRecord, Severity};
+use super::model::{FileStatus, LoadWarning, RunPhase, RunRecord, Severity, Verdict};
 use super::read::{DataReader, json_error, open_record, read_record};
 use super::sha256::sha256_hex;
 
@@ -78,6 +78,12 @@ pub struct FileSummary {
     /// `revalidate` takes: cli.mjs `if (!force && f2.revalidation) return
     /// false`).
     pub unchecked_by_severity: BTreeMap<Severity, usize>,
+    /// Open findings per severity, as the findings browser's "open" filter
+    /// keeps them: a finding with a title and a severity whose
+    /// `revalidation.verdict` is not fixed, false-positive, accepted-risk
+    /// or duplicate (deepsec export leaves those out without
+    /// --include-resolved, cli.mjs 74447).
+    pub open_by_severity: BTreeMap<Severity, usize>,
     pub warnings: Vec<LoadWarning>,
     /// `filePath` of every record with status `error`, sorted, no repeats.
     pub error_paths: Vec<String>,
@@ -333,6 +339,26 @@ pub fn summarize_files_while(
             let severity = finding.get("severity").and_then(Value::as_str);
             if let (false, Some(sev)) = (checked, severity) {
                 *sum.unchecked_by_severity
+                    .entry(Severity::parse(sev))
+                    .or_insert(0) += 1;
+            }
+            let titled = finding.get("title").is_some_and(Value::is_string);
+            let verdict = finding
+                .get("revalidation")
+                .and_then(|r| r.get("verdict"))
+                .and_then(Value::as_str)
+                .map(Verdict::parse);
+            let resolved = matches!(
+                verdict,
+                Some(
+                    Verdict::Fixed
+                        | Verdict::FalsePositive
+                        | Verdict::AcceptedRisk
+                        | Verdict::Duplicate
+                )
+            );
+            if let (true, false, Some(sev)) = (titled, resolved, severity) {
+                *sum.open_by_severity
                     .entry(Severity::parse(sev))
                     .or_insert(0) += 1;
             }

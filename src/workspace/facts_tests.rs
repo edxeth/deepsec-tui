@@ -349,6 +349,53 @@ fn put(ws: &Workspace, value: &Value) {
     );
 }
 
+// Plan D closing line: open findings per severity are those the findings
+// browser's "open" filter keeps: no verdict, true positive, uncertain or an
+// unknown verdict; not fixed, false positive, accepted risk or duplicate
+// (deepsec export without --include-resolved). A finding the browser skips
+// (no title) is not counted.
+#[test]
+fn file_summary_counts_open_findings_by_severity() {
+    let (_t, ws) = workspace();
+    let f = |sev: &str, verdict: Option<&str>| {
+        let mut v = json!({"severity": sev, "title": "t"});
+        if let Some(x) = verdict {
+            v["revalidation"] = json!({"verdict": x});
+        }
+        v
+    };
+    put(
+        &ws,
+        &file_record(
+            "a.ts",
+            "analyzed",
+            json!({"findings": [
+                f("CRITICAL", None),
+                f("HIGH", Some("true-positive")),
+                f("HIGH", Some("uncertain")),
+                f("HIGH", Some("fixed")),
+                f("HIGH", Some("false-positive")),
+                f("MEDIUM", Some("accepted-risk")),
+                f("MEDIUM", Some("duplicate")),
+                f("MEDIUM", Some("later")),
+                {"severity": "MEDIUM", "title": "t", "revalidation": {}},
+                {"severity": "BUG"},
+                f("HIGH_BUG", None),
+                f("BUG", None),
+                f("LOW", None),
+            ]}),
+        ),
+    );
+    let sum = summarize_files(&ws, "demo").unwrap();
+    let open = |s: Severity| sum.open_by_severity.get(&s).copied().unwrap_or(0);
+    assert_eq!(open(Severity::Critical), 1);
+    assert_eq!(open(Severity::High), 2);
+    assert_eq!(open(Severity::Medium), 2);
+    assert_eq!(open(Severity::HighBug), 1);
+    assert_eq!(open(Severity::Bug), 1);
+    assert_eq!(open(Severity::Low), 1);
+}
+
 // Waiting = what plain process takes besides errors (cli.mjs process2:
 // pending, or processing with a reclaimable lock); unchecked = findings
 // without revalidation (what plain revalidate takes).

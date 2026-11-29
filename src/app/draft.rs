@@ -123,6 +123,36 @@ impl RecipeFiles {
         self.total.saturating_sub(self.names.len())
     }
 
+    /// The Review's volume line for a check that needs more than one run
+    /// (plan v2, B): "212 files to read: 50 in this run, about 5 runs in
+    /// all.", and for the push and branch checks why smaller pieces keep a
+    /// check small. "about": the list is made again at each run. No money
+    /// estimate (costs are often unreported or from another model). `None`
+    /// for a single run.
+    pub fn volume(&self, set: deepsec::FileSet) -> Option<String> {
+        let later = self.later();
+        if later == 0 {
+            return None;
+        }
+        let (fit, _) = self.split();
+        let runs = 1 + later.div_ceil(deepsec::FAILED_LIMIT);
+        let mut line = format!(
+            "{} files to read: {} in this run, about {runs} runs in all.",
+            fit.len() + later,
+            fit.len()
+        );
+        match set {
+            deepsec::FileSet::Unpushed => line.push_str(
+                " A push this large reads every touched file; pushing in smaller pieces keeps each check small.",
+            ),
+            deepsec::FileSet::Branch => line.push_str(
+                " A branch this large reads every touched file; smaller branches keep each check small.",
+            ),
+            _ => {}
+        }
+        Some(line)
+    }
+
     /// The count in words: "3 files", or "50 of 120 files (at most 50 a
     /// run; run it again for the next)", with the names left out.
     pub fn words(&self) -> String {
@@ -286,6 +316,49 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn files(names: usize, total: usize) -> RecipeFiles {
+        RecipeFiles {
+            names: (0..names)
+                .map(|i| format!("src/f{i}.ts").into_bytes())
+                .collect(),
+            total,
+            left_out: Vec::new(),
+        }
+    }
+
+    // Plan v2 B: a check that needs more than one run says how many files
+    // it reads in all, the 50 of this run and the runs in all; the push and
+    // branch checks add why smaller pieces keep a check small. No dollar
+    // estimate, and nothing for a single run.
+    #[test]
+    fn the_volume_line_shows_exactly_when_a_check_needs_more_than_one_run() {
+        use deepsec::FileSet;
+        assert_eq!(
+            files(50, 212).volume(FileSet::Unpushed).as_deref(),
+            Some(
+                "212 files to read: 50 in this run, about 5 runs in all. A push this large reads every touched file; pushing in smaller pieces keeps each check small."
+            )
+        );
+        assert_eq!(
+            files(50, 212).volume(FileSet::Branch).as_deref(),
+            Some(
+                "212 files to read: 50 in this run, about 5 runs in all. A branch this large reads every touched file; smaller branches keep each check small."
+            )
+        );
+        assert_eq!(
+            files(50, 51).volume(FileSet::Uncommitted).as_deref(),
+            Some("51 files to read: 50 in this run, about 2 runs in all.")
+        );
+        for set in [FileSet::Unpushed, FileSet::Branch, FileSet::Staged] {
+            assert_eq!(files(50, 50).volume(set), None, "{set:?}");
+            assert_eq!(files(3, 3).volume(set), None, "{set:?}");
+        }
+        for set in [FileSet::Unpushed, FileSet::Branch, FileSet::Uncommitted] {
+            let line = files(50, 120).volume(set).unwrap();
+            assert!(!line.contains('$'), "{line}");
+        }
+    }
 
     fn picked(command: CommandId, provider: &str) -> Draft {
         let mut d = Draft::new(command);

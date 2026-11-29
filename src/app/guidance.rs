@@ -867,7 +867,14 @@ pub fn activate(answer: advice::Answer, g: &Guidance, ctx: &Ctx) -> Action {
         advice::Answer::Screen(advice::SCREEN_FINDINGS) if ctx.workspace.is_some() => {
             Action::Push(Box::new(screens::findings::FindingsScreen::new(ctx)))
         }
-        advice::Answer::Screen(advice::SCREEN_PAST_RUNS | advice::SCREEN_FINDINGS) => needs_ws(),
+        advice::Answer::Screen(advice::SCREEN_FINDINGS_SERIOUS) if ctx.workspace.is_some() => {
+            Action::Push(Box::new(screens::findings::FindingsScreen::open_serious(
+                ctx,
+            )))
+        }
+        advice::Answer::Screen(
+            advice::SCREEN_PAST_RUNS | advice::SCREEN_FINDINGS | advice::SCREEN_FINDINGS_SERIOUS,
+        ) => needs_ws(),
         advice::Answer::Screen(advice::SCREEN_STATUS) => {
             screens::start_command(CommandId::Status, ctx)
         }

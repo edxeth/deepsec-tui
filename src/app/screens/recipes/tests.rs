@@ -1045,10 +1045,7 @@ fn the_cursor_starts_on_the_recipe_that_fits() {
     let mut app = App::new(ctx, Box::new(RecipesScreen::new(&Ctx::for_tests())));
     app.wait_jobs();
     let row = cursor_row(&mut app);
-    assert!(
-        row.contains("Look at everything again with a new pass"),
-        "{row}"
-    );
+    assert!(row.contains("Full re-audit (on purpose)"), "{row}");
 }
 
 // Final check item 3 (D7): while files wait for their first review, the

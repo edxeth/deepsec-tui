@@ -14,7 +14,19 @@
 //! 6. files in error: review them again.
 //! 7. files waiting: review them, with the count and a limit.
 //! 8. HIGH-and-up findings never checked: re-check from HIGH.
-//! 9. else the top reminder's recipe, or "read the findings".
+//! 9. the push reminder's check (unpushed files not reviewed); a branch
+//!    with no upstream has none.
+//! 10. the branch reminder's check.
+//! 11. after the guards below (no file records, a stopped check whose list
+//!     is lost, unreadable records, unknown open counts), the closing line:
+//!     "Nothing to check now. Open: <c+h> critical or high, <m> medium,
+//!     <hb> high bug, <b> bug (medium and below are not re-checked).",
+//!     which opens the findings browser on the open critical and high
+//!     findings, or on all open findings when there are none of those.
+//!
+//! Uncommitted and staged changes never become the next step: they stay
+//! reminders (plan v2, D: a check per commit is optional, the push check is
+//! the routine).
 //!
 //! Rule 3 comes before rule 4 here, while the plan lists "setup not
 //! complete" first: advising setup while a run or setup still goes would
@@ -34,7 +46,7 @@
 use crate::deepsec::recipe_ids;
 use crate::workspace::{
     FileCounts, FileSummary, RunKind, RunPhase, RunRecord, RunScope, SetupPhase, SetupProgress,
-    SetupRead, SetupStop,
+    SetupRead, SetupStop, Severity,
 };
 
 /// A value that may be unknown, with the reason.
@@ -71,6 +83,20 @@ pub struct ProjectFacts {
     pub files: Fact<FileCounts>,
     /// Findings of severity HIGH or CRITICAL without a revalidation.
     pub unchecked_serious: Fact<usize>,
+    /// Open findings by severity, for the closing line.
+    pub open: Fact<OpenCounts>,
+}
+
+/// Open findings by severity: not resolved (no verdict, true positive,
+/// uncertain or a verdict deepsec-tui does not know; not fixed, false
+/// positive, accepted risk or duplicate), as the findings browser's
+/// "open" filter keeps them (deepsec export without --include-resolved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenCounts {
+    pub critical_high: usize,
+    pub medium: usize,
+    pub high_bug: usize,
+    pub bug: usize,
 }
 
 /// Where setup stands, from `setup-state.json` and the setup lock.
@@ -404,11 +430,9 @@ pub const STEP_RERUN_TRIAGE: &str = "rerun-triage";
 pub const STEP_PROCESS_ERRORS: &str = "process-errors";
 pub const STEP_PROCESS_WAITING: &str = "process-waiting";
 pub const STEP_RECHECK_SERIOUS: &str = "recheck-serious";
-pub const STEP_CHECK_UNCOMMITTED: &str = "check-uncommitted";
-pub const STEP_CHECK_STAGED: &str = "check-staged";
 pub const STEP_CHECK_UNPUSHED: &str = "check-unpushed";
 pub const STEP_CHECK_BRANCH: &str = "check-branch";
-pub const STEP_ALL_CHECKED: &str = "all-checked";
+pub const STEP_NOTHING_TO_CHECK: &str = "nothing-to-check";
 pub const STEP_NO_RECORDS: &str = "no-records";
 pub const STEP_CANNOT_TELL: &str = "cannot-tell";
 
@@ -464,6 +488,8 @@ pub const RECIPES: [&str; 13] = [
 pub const SCREEN_GUIDE: &str = "guide";
 pub const SCREEN_PAST_RUNS: &str = "past-runs";
 pub const SCREEN_FINDINGS: &str = "findings";
+/// The findings browser on the open critical and high findings.
+pub const SCREEN_FINDINGS_SERIOUS: &str = "findings-serious";
 pub const SCREEN_STATUS: &str = "status";
 pub const SCREEN_INIT_PROJECT: &str = "init-project";
 pub const SCREEN_TRUST_GIT: &str = "trust-git";
@@ -648,7 +674,13 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
             Answer::Recipe(RECIPE_RECHECK_SERIOUS),
         );
     }
-    if let Some(s) = reminders.iter().find_map(|r| reminder_step(facts, r)) {
+    // Rules 9 and 10: the reminders come in that order (unpushed before
+    // branch); the uncommitted and staged ones give no step.
+    if let Some(s) = reminders
+        .iter()
+        .filter(|r| matches!(r.id, REMINDER_UNPUSHED | REMINDER_BRANCH))
+        .find_map(|r| reminder_step(facts, r))
+    {
         return s;
     }
     if files.analyzed + files.waiting + files.error + files.in_progress + files.unknown == 0 {
@@ -679,11 +711,24 @@ fn next_step(facts: &Facts, reminders: &[Reminder]) -> Step {
             SCREEN_STATUS,
         );
     }
+    let open = match &p.open {
+        Fact::Known(o) => o,
+        Fact::Unknown(why) => {
+            return cannot_tell("which findings are open", why, SCREEN_FINDINGS);
+        }
+    };
     step(
-        STEP_ALL_CHECKED,
-        "Nothing waits for a review and every serious finding is re-checked: read the findings or write a report".to_string(),
+        STEP_NOTHING_TO_CHECK,
+        format!(
+            "Nothing to check now. Open: {} critical or high, {} medium, {} high bug, {} bug (medium and below are not re-checked).",
+            open.critical_high, open.medium, open.high_bug, open.bug
+        ),
         false,
-        Answer::Screen(SCREEN_FINDINGS),
+        Answer::Screen(if open.critical_high > 0 {
+            SCREEN_FINDINGS_SERIOUS
+        } else {
+            SCREEN_FINDINGS
+        }),
     )
 }
 
@@ -944,14 +989,9 @@ fn tally_of(facts: &Facts, reminder_id: &str) -> Option<ReviewTally> {
     let Some(Fact::Known(g)) = &facts.git else {
         return None;
     };
-    let set = match (reminder_id, &g.uncommitted, &g.upstream, &g.branch) {
-        (REMINDER_UNCOMMITTED, Fact::Known(u), _, _) => &u.set,
-        (REMINDER_STAGED, _, _, _) => match &g.staged {
-            Fact::Known(s) => s,
-            Fact::Unknown(_) => return None,
-        },
-        (REMINDER_UNPUSHED, _, Upstream::Known { set, .. }, _) => set,
-        (REMINDER_BRANCH, _, _, BranchVsDefault::Known { set, .. }) => set,
+    let set = match (reminder_id, &g.upstream, &g.branch) {
+        (REMINDER_UNPUSHED, Upstream::Known { set, .. }, _) => set,
+        (REMINDER_BRANCH, _, BranchVsDefault::Known { set, .. }) => set,
         _ => return None,
     };
     match &set.review {
@@ -964,16 +1004,6 @@ fn tally_of(facts: &Facts, reminder_id: &str) -> Option<ReviewTally> {
 fn reminder_step(facts: &Facts, r: &Reminder) -> Option<Step> {
     let n = r.count.filter(|n| *n > 0)?;
     let (id, what, recipe) = match r.id {
-        REMINDER_UNCOMMITTED => (
-            STEP_CHECK_UNCOMMITTED,
-            "Check your uncommitted changes",
-            RECIPE_CHECK_UNCOMMITTED,
-        ),
-        REMINDER_STAGED => (
-            STEP_CHECK_STAGED,
-            "Check your staged files",
-            RECIPE_CHECK_STAGED,
-        ),
         REMINDER_UNPUSHED => (
             STEP_CHECK_UNPUSHED,
             "Check what you are about to push",
@@ -1346,6 +1376,19 @@ fn one_line(text: &str) -> String {
 }
 
 // ---- building the project facts from workspace reads ----
+
+/// The open counts of the closing line from the file summary
+/// ([FileSummary::open_by_severity]); low and unknown severities are not
+/// named on the line.
+pub fn open_counts(summary: &FileSummary) -> OpenCounts {
+    let n = |s: Severity| summary.open_by_severity.get(&s).copied().unwrap_or(0);
+    OpenCounts {
+        critical_high: n(Severity::Critical) + n(Severity::High),
+        medium: n(Severity::Medium),
+        high_bug: n(Severity::HighBug),
+        bug: n(Severity::Bug),
+    }
+}
 
 /// The setup fact from the setup reader. `setup_alive`: a live process
 /// holds the setup lock ([crate::workspace::read_setup_lock_pid]).

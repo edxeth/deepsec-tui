@@ -1132,6 +1132,9 @@ impl ReviewScreen {
                 format!("{} to read", fit.len())
             };
             row("Files", &text, &mut lines);
+            if let Some(v) = launch::list::file_set(&self.draft).and_then(|set| files.volume(set)) {
+                row("Volume", &v, &mut lines);
+            }
             if !left.is_empty() {
                 row(
                     "Left out",
@@ -1823,6 +1826,39 @@ mod tests {
             .insert("comment-out".into(), own.display().to_string());
         let mine = ReviewScreen::new(d, &ctx);
         assert_eq!(name(&mine), own.display().to_string());
+    }
+
+    // Plan v2 B: the Review of a change check that needs more than one run
+    // shows the volume line; a single run does not.
+    #[test]
+    fn the_review_shows_the_volume_line_only_for_more_than_one_run() {
+        let ctx = || {
+            let mut ctx = Ctx::for_tests();
+            ctx.project = Some("web-store".into());
+            ctx
+        };
+        let draft = |total: usize| {
+            let mut d = Draft::new(CommandId::Process);
+            d.recipe = Some(crate::app::draft::RecipeRef {
+                id: crate::deepsec::recipe_ids::CHECK_UNPUSHED.into(),
+                file_set: Some(crate::deepsec::FileSet::Unpushed),
+            });
+            let n = total.min(crate::deepsec::FAILED_LIMIT);
+            d.recipe_files = Some(crate::app::draft::RecipeFiles {
+                names: (0..n)
+                    .map(|i| format!("src/f{i}.ts").into_bytes())
+                    .collect(),
+                total,
+                left_out: Vec::new(),
+            });
+            d
+        };
+        let s = review(ctx(), draft(212));
+        assert!(s.contains("212 files to read: 50 in this run"), "{s}");
+        assert!(s.contains("about 5 runs in all"), "{s}");
+        let s = review(ctx(), draft(50));
+        assert!(!s.contains("runs in all"), "{s}");
+        assert!(s.contains("50 to read"), "{s}");
     }
 
     // A background file check that comes back too old

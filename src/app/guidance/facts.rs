@@ -61,6 +61,11 @@ pub(super) fn project_facts(
         &setup_read,
         runs.as_ref().ok().map(Vec::as_slice),
     );
+    // The open counts need only the file records.
+    let open = match &summary {
+        Ok(s) => Fact::Known(advice::open_counts(s)),
+        Err(e) => Fact::Unknown(e.to_string()),
+    };
     let now = now_secs();
     let (runs_fact, files, unchecked) = match (&runs, &summary) {
         (Ok(list), Ok(s)) => {
@@ -91,6 +96,7 @@ pub(super) fn project_facts(
             runs: runs_fact,
             files,
             unchecked_serious: unchecked,
+            open,
         },
         summary.ok(),
         lives,

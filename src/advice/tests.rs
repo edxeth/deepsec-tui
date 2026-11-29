@@ -65,6 +65,7 @@ fn base() -> Facts {
                 }),
                 files: Fact::Known(files(0, 0)),
                 unchecked_serious: Fact::Known(0),
+                open: Fact::Known(OpenCounts::default()),
             }),
         }),
         git_trusted: true,
@@ -360,7 +361,16 @@ fn rule_table() {
         (
             "all checked",
             |_| {},
-            STEP_ALL_CHECKED,
+            STEP_NOTHING_TO_CHECK,
+            false,
+            Answer::Screen(SCREEN_FINDINGS),
+        ),
+        // Plan D: the closing line needs the open counts; unknown ones give
+        // a free cannot-tell step, never the closing line.
+        (
+            "open findings unknown",
+            |f| project(f).open = Fact::Unknown("records unreadable".into()),
+            STEP_CANNOT_TELL,
             false,
             Answer::Screen(SCREEN_FINDINGS),
         ),
@@ -630,11 +640,12 @@ fn untrusted_project_gets_only_the_offer() {
     let ids: Vec<_> = a.reminders.iter().map(|r| r.id).collect();
     assert_eq!(ids, vec![REMINDER_GIT_HINTS_OFF]);
     assert_eq!(a.reminders[0].answer, Answer::Screen(SCREEN_TRUST_GIT));
-    assert_eq!(a.next.unwrap().id, STEP_ALL_CHECKED);
+    assert_eq!(a.next.unwrap().id, STEP_NOTHING_TO_CHECK);
 }
 
-// Order by how soon the code leaves the machine; the first counted one is
-// the next step when everything else is done.
+// Order by how soon the code leaves the machine. Plan D: after rule 8 the
+// push check is the next step before the branch check, and the
+// uncommitted changes stay a reminder.
 #[test]
 fn reminders_are_ordered_uncommitted_unpushed_branch() {
     let mut f = base();
@@ -663,7 +674,145 @@ fn reminders_are_ordered_uncommitted_unpushed_branch() {
         ids,
         vec![REMINDER_UNCOMMITTED, REMINDER_UNPUSHED, REMINDER_BRANCH]
     );
-    assert_eq!(a.next.unwrap().id, STEP_CHECK_UNCOMMITTED);
+    assert_eq!(a.next.unwrap().id, STEP_CHECK_UNPUSHED);
+}
+
+/// Open counts for the closing line.
+fn open(critical_high: usize, medium: usize, high_bug: usize, bug: usize) -> OpenCounts {
+    OpenCounts {
+        critical_high,
+        medium,
+        high_bug,
+        bug,
+    }
+}
+
+// Plan D (1, 2): after rule 8 the push reminder's check beats the branch
+// reminder's check, whichever has more files.
+#[test]
+fn after_rule_8_the_push_check_beats_the_branch_check() {
+    let mut f = base();
+    let g = git(&mut f);
+    g.branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 9,
+        behind: None,
+        set: set(80, 70, 0),
+    };
+    g.upstream = Upstream::Known {
+        name: "origin/feat".into(),
+        ahead: 1,
+        behind: None,
+        set: set(2, 1, 0),
+    };
+    let s = next(&f);
+    assert_eq!(
+        (s.id, s.costs_money, s.answer),
+        (
+            STEP_CHECK_UNPUSHED,
+            true,
+            Answer::Recipe(RECIPE_CHECK_UNPUSHED)
+        ),
+        "{}",
+        s.words
+    );
+    // Rule 8 still comes first.
+    project(&mut f).unchecked_serious = Fact::Known(1);
+    assert_eq!(next(&f).id, STEP_RECHECK_SERIOUS);
+}
+
+// Plan D: uncommitted and staged changes never become the paid next step;
+// they stay reminders, and the next step is the push or branch check or
+// the closing line.
+#[test]
+fn uncommitted_and_staged_changes_never_become_the_paid_step() {
+    let mut f = base();
+    git(&mut f).uncommitted = Fact::Known(Uncommitted {
+        staged: 2,
+        unstaged: 3,
+        new: 1,
+        set: set(6, 6, 0),
+    });
+    let a = advise(&f);
+    assert!(
+        a.reminders
+            .iter()
+            .any(|r| r.id == REMINDER_UNCOMMITTED && r.count == Some(6)),
+        "{a:?}"
+    );
+    let s = a.next.unwrap();
+    assert_eq!(
+        (s.id, s.costs_money),
+        (STEP_NOTHING_TO_CHECK, false),
+        "{s:?}"
+    );
+    // The staged files on their own line (unstaged ones unknown) too.
+    let mut f = base();
+    git(&mut f).uncommitted = Fact::Unknown("git status failed".into());
+    git(&mut f).staged = Fact::Known(set(3, 3, 0));
+    let a = advise(&f);
+    assert!(a.reminders.iter().any(|r| r.id == REMINDER_STAGED), "{a:?}");
+    let s = a.next.unwrap();
+    assert_eq!(
+        (s.id, s.costs_money),
+        (STEP_NOTHING_TO_CHECK, false),
+        "{s:?}"
+    );
+    // With a branch to check, the branch check is the step, not the
+    // uncommitted changes.
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 1,
+        behind: None,
+        set: set(1, 1, 0),
+    };
+    assert_eq!(next(&f).id, STEP_CHECK_BRANCH);
+}
+
+// Plan D: a branch with no upstream has no push to check; the advice falls
+// through to the branch check, else to the closing line.
+#[test]
+fn no_upstream_falls_through_to_the_branch_check_or_the_closing_line() {
+    let mut f = base();
+    git(&mut f).upstream = Upstream::NoUpstream;
+    git(&mut f).branch = BranchVsDefault::Known {
+        default_name: "origin/main".into(),
+        ahead: 3,
+        behind: None,
+        set: set(4, 4, 0),
+    };
+    assert_eq!(next(&f).id, STEP_CHECK_BRANCH);
+    git(&mut f).branch = BranchVsDefault::OnDefault;
+    assert_eq!(next(&f).id, STEP_NOTHING_TO_CHECK);
+}
+
+// Plan D (3): the closing line's words carry the four open counts, and
+// enter opens the findings browser on open critical and high findings, or
+// on all open findings when there are none of those.
+#[test]
+fn the_closing_line_counts_open_findings_and_opens_them() {
+    let mut f = base();
+    project(&mut f).open = Fact::Known(open(1, 36, 13, 134));
+    let s = next(&f);
+    assert_eq!(
+        (s.id, s.costs_money, s.answer),
+        (
+            STEP_NOTHING_TO_CHECK,
+            false,
+            Answer::Screen(SCREEN_FINDINGS_SERIOUS)
+        )
+    );
+    assert_eq!(
+        s.words,
+        "Nothing to check now. Open: 1 critical or high, 36 medium, 13 high bug, 134 bug (medium and below are not re-checked)."
+    );
+    project(&mut f).open = Fact::Known(open(0, 2, 0, 5));
+    let s = next(&f);
+    assert_eq!(s.answer, Answer::Screen(SCREEN_FINDINGS));
+    assert_eq!(
+        s.words,
+        "Nothing to check now. Open: 0 critical or high, 2 medium, 0 high bug, 5 bug (medium and below are not re-checked)."
+    );
 }
 
 // ---- building facts from workspace reads ----
@@ -775,7 +924,7 @@ fn run_facts_from_records() {
 
 /// Steps that start paid AI work (written from the plan, not from the
 /// rule code).
-const PAID_STEPS: [&str; 13] = [
+const PAID_STEPS: [&str; 11] = [
     "first-audit",
     "continue-setup",
     "rerun-process",
@@ -785,8 +934,6 @@ const PAID_STEPS: [&str; 13] = [
     "process-errors",
     "process-waiting",
     "recheck-serious",
-    "check-uncommitted",
-    "check-staged",
     "check-unpushed",
     "check-branch",
 ];
@@ -816,6 +963,16 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
         {
             return Err(format!("opens recipe {id}, which is not in the table"));
         }
+    }
+    // Plan D: uncommitted and staged changes never become the next step.
+    if matches!(
+        s.answer,
+        Answer::Recipe(
+            crate::deepsec::recipe_ids::CHECK_UNCOMMITTED
+                | crate::deepsec::recipe_ids::CHECK_STAGED
+        )
+    ) {
+        return Err(format!("{} checks uncommitted or staged changes", s.id));
     }
     let paid = PAID_STEPS.contains(&s.id);
     if s.costs_money != paid {
@@ -913,7 +1070,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
                 ));
             }
         }
-        if s.id == "all-checked" {
+        if s.id == "nothing-to-check" {
             let setup_done = match &p.setup {
                 // Past the coverage gate: what is left are its files.
                 SetupFact::Complete
@@ -937,19 +1094,37 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
             {
                 return Err("everything checked while work is open or unknown".into());
             }
-            if a.reminders.iter().any(|r| r.count.is_some_and(|n| n > 0)) {
-                return Err("everything checked while a reminder counts files".into());
+            // Plan D: uncommitted and staged changes stay reminders beside
+            // the closing line; a push or branch to check does not.
+            if a.reminders
+                .iter()
+                .any(|r| matches!(r.id, "unpushed" | "branch") && r.count.is_some_and(|n| n > 0))
+            {
+                return Err("nothing to check while a push or branch counts files".into());
+            }
+            let Fact::Known(open) = &p.open else {
+                return Err("closing line without known open counts".into());
+            };
+            let want = if open.critical_high > 0 {
+                Answer::Screen(SCREEN_FINDINGS_SERIOUS)
+            } else {
+                Answer::Screen(SCREEN_FINDINGS)
+            };
+            if s.answer != want {
+                return Err(format!("closing line opens {:?}, not {want:?}", s.answer));
+            }
+            if !s
+                .words
+                .contains(&format!("Open: {} critical or high,", open.critical_high))
+            {
+                return Err(format!("closing line without its counts: {}", s.words));
             }
             if files.is_some_and(|c| c.analyzed == 0) {
                 return Err("everything checked without one reviewed file".into());
             }
         }
     }
-    for (rid, step) in [
-        ("uncommitted", "check-uncommitted"),
-        ("unpushed", "check-unpushed"),
-        ("branch", "check-branch"),
-    ] {
+    for (rid, step) in [("unpushed", "check-unpushed"), ("branch", "check-branch")] {
         if s.id == step && !a.reminders.iter().any(|r| r.id == rid) {
             return Err(format!("{step} without its reminder"));
         }
@@ -995,11 +1170,7 @@ fn oracle(f: &Facts, a: &Advice) -> Result<(), String> {
     }
     // A step's "n ... not reviewed" never exceeds the files known
     // to be not reviewed in the set it checks.
-    for (rid, step) in [
-        ("uncommitted", "check-uncommitted"),
-        ("unpushed", "check-unpushed"),
-        ("branch", "check-branch"),
-    ] {
+    for (rid, step) in [("unpushed", "check-unpushed"), ("branch", "check-branch")] {
         if s.id != step {
             continue;
         }
@@ -1238,13 +1409,24 @@ fn project_facts() -> BoxedStrategy<ProjectFacts> {
                 },
             ),
     );
-    (setup(), runs, counts, fact(small()))
-        .prop_map(|(setup, runs, files, unchecked_serious)| ProjectFacts {
-            setup,
-            runs,
-            files,
-            unchecked_serious,
-        })
+    let open = fact(
+        (small(), small(), small(), small()).prop_map(|(c, m, hb, b)| OpenCounts {
+            critical_high: c,
+            medium: m,
+            high_bug: hb,
+            bug: b,
+        }),
+    );
+    (setup(), runs, counts, fact(small()), open)
+        .prop_map(
+            |(setup, runs, files, unchecked_serious, open)| ProjectFacts {
+                setup,
+                runs,
+                files,
+                unchecked_serious,
+                open,
+            },
+        )
         .boxed()
 }
 
@@ -1312,6 +1494,29 @@ fn oracle_rejects_bad_advice() {
         s.answer = Answer::Recipe("no-such-recipe");
     }
     assert!(oracle(&f, &unknown).is_err(), "a recipe outside the table");
+    // Plan D: with a counted uncommitted reminder present (so no other
+    // rule objects), a step that checks the uncommitted changes is wrong.
+    let mut fu = base();
+    git(&mut fu).uncommitted = Fact::Known(Uncommitted {
+        staged: 2,
+        unstaged: 3,
+        new: 1,
+        set: set(6, 6, 0),
+    });
+    let mut uncommitted = advise(&fu);
+    assert!(oracle(&fu, &uncommitted).is_ok(), "{uncommitted:?}");
+    // Shaped as the step the advice gave before plan D, with the free mark
+    // so the cost-mark rule passes and only the plan-D rule can object.
+    uncommitted.next = Some(Step {
+        id: "check-uncommitted",
+        words: "Check 6 not reviewed".into(),
+        costs_money: false,
+        answer: Answer::Recipe(RECIPE_CHECK_UNCOMMITTED),
+    });
+    assert!(
+        oracle(&fu, &uncommitted).is_err(),
+        "uncommitted changes as the step"
+    );
 }
 
 // One source of truth for recipe ids;
@@ -1426,7 +1631,8 @@ fn a_failed_reading_does_not_hide_the_staged_files() {
             .any(|r| r.id == REMINDER_UNCOMMITTED_UNKNOWN && r.words.contains("git status failed")),
         "{a:?}"
     );
-    assert_eq!(a.next.unwrap().id, STEP_CHECK_STAGED);
+    // Plan D: the staged files stay a reminder, never the paid step.
+    assert_eq!(a.next.unwrap().id, STEP_NOTHING_TO_CHECK);
     // With the uncommitted set known, the staged files are part of it: one line.
     let mut f = base();
     git(&mut f).staged = Fact::Known(set(3, 3, 0));

@@ -260,7 +260,7 @@ const PROCESS_KEEPS: [&str; 5] = [
 
 /// What the note says when a stopped process run is run again and no file
 /// of it finished, so its entries cannot tell whether it was a new pass.
-pub(crate) const PASS_NOT_KNOWN: &str = "No file of the stopped AI review finished, so deepsec-tui cannot tell whether it was a new pass (--reinvestigate): deepsec does not record that in its run record. This runs it as a plain review. If it was a pass, go back and open 'Look at everything again with a new pass' instead: files reviewed outside the pass are read again, at a new cost, when the pass reaches them.";
+pub(crate) const PASS_NOT_KNOWN: &str = "No file of the stopped AI review finished, so deepsec-tui cannot tell whether it was a new pass (--reinvestigate): deepsec does not record that in its run record. This runs it as a plain review. If it was a pass, go back and open 'Full re-audit (on purpose)' instead: files reviewed outside the pass are read again, at a new cost, when the pass reaches them.";
 
 /// Makes a re-run draft of a full process run (rerun-process) the run that
 /// stopped: with its settings when they are known, else with the pass its
@@ -2353,9 +2353,6 @@ mod tests {
         assert!(!line.contains("--reinvestigate"), "{line}");
         let note = app.note().expect("a note on the re-run").text.clone();
         assert!(note.contains("cannot tell whether"), "{note}");
-        assert!(
-            note.contains("Look at everything again with a new pass"),
-            "{note}"
-        );
+        assert!(note.contains("Full re-audit (on purpose)"), "{note}");
     }
 }

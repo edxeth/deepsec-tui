@@ -826,7 +826,8 @@ fn an_edit_to_a_tracked_file_shows_on_home_within_three_seconds() {
     let before = screen_text(&mut app, 120, 30);
     // Git was read (only git knows there is no remote).
     assert!(before.contains("no remote"), "{before}");
-    assert!(!before.contains("uncommitted"), "{before}");
+    // The uncommitted reminder's words (plan v2 D: no longer the next step).
+    assert!(!before.contains("not committed"), "{before}");
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(code.join("a.ts"))
@@ -840,7 +841,7 @@ fn an_edit_to_a_tracked_file_shows_on_home_within_three_seconds() {
         app.tick();
         app.wait_jobs();
         let s = screen_text(&mut app, 120, 30);
-        if s.contains("uncommitted") {
+        if s.contains("not committed") {
             shown = Some(edited.elapsed());
             break;
         }

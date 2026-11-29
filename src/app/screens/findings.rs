@@ -35,8 +35,8 @@ use self::detail::{
 };
 use self::errors::ErrorsScreen;
 use self::filters::{
-    CheckFilter, Filters, SEVERITIES, check_text, check_values, severity_name, severity_text,
-    severity_values, sort_text, sort_values,
+    CheckFilter, Filters, SEVERITIES, SevFilter, check_text, check_values, severity_name,
+    severity_text, severity_values, sort_text, sort_values,
 };
 
 /// Width of the list box at 120+ columns, and of the filters panel.
@@ -156,6 +156,14 @@ impl FindingsScreen {
             owners_shown: false,
             page: 10,
         }
+    }
+
+    /// Opened by Home's closing line: the open critical and high findings
+    /// (severity High and up, check result open); x clears it as usual.
+    pub fn open_serious(ctx: &Ctx) -> Self {
+        let mut s = FindingsScreen::new(ctx);
+        s.filters.severity = SevFilter::AtLeast(crate::workspace::Severity::High);
+        s
     }
 
     fn data(&self) -> Option<&Arc<Data>> {

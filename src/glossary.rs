@@ -1,7 +1,7 @@
 //! The words a first-time user meets without an explanation (DESIGN.md §6
 //! Glossary): one sentence each, the one source for the `?` help of every
 //! screen that can show the word, for the context line of a selected row
-//! that shows it, and for the guide (docs/GUIDE.md, section 1, "The words
+//! that shows it, and for the guide (docs/GUIDE.md, section 2, "The words
 //! mean this"; a test fails when the guide's sentence differs).
 
 /// One word or phrase and its plain sentence.

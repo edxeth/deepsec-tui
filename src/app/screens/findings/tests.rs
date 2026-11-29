@@ -257,6 +257,68 @@ fn search_and_filters_narrow_the_list_and_the_count_agrees() {
     assert_eq!(finding_rows(&s).len(), 4);
 }
 
+/// The screen Home's next step opens for this answer, loaded.
+fn opened_by(answer: crate::advice::Answer, ctx: &Ctx) -> App {
+    use crate::app::guidance::{GitHints, Guidance};
+    let g = Guidance {
+        advice: crate::advice::Advice {
+            next: None,
+            reminders: Vec::new(),
+        },
+        files: Default::default(),
+        at: std::time::SystemTime::now(),
+        project: ctx.project.clone(),
+        root: None,
+        repo: None,
+        git: GitHints::Off,
+        stamp: Default::default(),
+    };
+    let crate::app::screen::Action::Push(screen) = crate::app::guidance::activate(answer, &g, ctx)
+    else {
+        panic!("{answer:?} opens no screen");
+    };
+    let mut app = App::new(ctx_clone(ctx), screen);
+    app.ctx.size = (80, 24);
+    app.wait_jobs();
+    app
+}
+
+// Plan D: the closing line counts the findings the browser shows as open,
+// and enter on it opens the browser on the open critical and high ones, or
+// on all open findings.
+#[test]
+fn the_closing_line_counts_and_opens_the_open_findings() {
+    use crate::advice::{Answer, OpenCounts, SCREEN_FINDINGS, SCREEN_FINDINGS_SERIOUS};
+    let (fx, ctx) = fixture();
+    twelve(&fx);
+    let sum = workspace::summarize_files(ctx.workspace.as_ref().unwrap(), "web-store").unwrap();
+    assert_eq!(
+        crate::advice::open_counts(&sum),
+        OpenCounts {
+            critical_high: 3,
+            medium: 3,
+            high_bug: 1,
+            bug: 1,
+        }
+    );
+    let mut app = opened_by(Answer::Screen(SCREEN_FINDINGS_SERIOUS), &ctx);
+    let s = render(&mut app, 80, 24);
+    assert_eq!(count_line(&s), (3, 12), "{}", s.join("\n"));
+    assert!(
+        s.join("\n").contains("Severity: High and up"),
+        "{}",
+        s.join("\n")
+    );
+    assert!(
+        s.join("\n").contains("Check result: open"),
+        "{}",
+        s.join("\n")
+    );
+    let mut app = opened_by(Answer::Screen(SCREEN_FINDINGS), &ctx);
+    let s = render(&mut app, 80, 24);
+    assert_eq!(count_line(&s), (8, 12), "{}", s.join("\n"));
+}
+
 // DESIGN.md §5: typing a search shows 'enter keep   esc clear   F1 help'; the filters panel shows
 // no '? help', and ? does nothing while it is open.
 #[test]

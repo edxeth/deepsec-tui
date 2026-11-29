@@ -441,6 +441,60 @@ fn through_coverage_stop_gives_files_wait() {
     assert_eq!(g.advice.next.unwrap().id, STEP_CONTINUE_SETUP);
 }
 
+// Plan D: the guidance job gathers the open counts of the closing line from
+// the file records (never in draw), and the closing line opens the open
+// critical and high findings, or all open ones when there are none.
+#[test]
+fn the_closing_line_carries_the_open_counts_the_job_gathered() {
+    let Some(fx) = Fx::new_or_skip(
+        "the_closing_line_carries_the_open_counts_the_job_gathered",
+        "",
+    ) else {
+        return;
+    };
+    let checked = |verdict: &str| {
+        json!({"verdict": verdict, "reasoning": "r",
+        "revalidatedAt": LATER, "runId": "r2", "model": "m"})
+    };
+    let put = |findings: Value| {
+        write_json(
+            &fx.ws_dir.join("data/app/files/src/a.ts.json"),
+            &json!({"filePath": "src/a.ts", "projectId": "app", "status": "analyzed",
+                "fileHash": "", "lastScannedAt": SCANNED, "candidates": [],
+                "findings": findings,
+                "analysisHistory": [{"runId": "r1", "investigatedAt": LATER,
+                    "agentType": "pi", "model": "m", "phase": "process"}]}),
+        )
+    };
+    put(json!([
+        {"severity": "CRITICAL", "title": "a", "revalidation": checked("true-positive")},
+        {"severity": "HIGH", "title": "b", "revalidation": checked("fixed")},
+        {"severity": "MEDIUM", "title": "c"},
+        {"severity": "HIGH_BUG", "title": "d"},
+        {"severity": "BUG", "title": "e"},
+        {"severity": "BUG", "title": "f"},
+    ]));
+    let next = last(&fx.request(1)).advice.next.unwrap();
+    assert_eq!(
+        next.words,
+        "Nothing to check now. Open: 1 critical or high, 1 medium, 1 high bug, 2 bug (medium and below are not re-checked)."
+    );
+    assert_eq!(
+        next.answer,
+        advice::Answer::Screen(advice::SCREEN_FINDINGS_SERIOUS)
+    );
+    put(json!([
+        {"severity": "CRITICAL", "title": "a", "revalidation": checked("false-positive")},
+        {"severity": "MEDIUM", "title": "c"},
+    ]));
+    let next = last(&fx.request(2)).advice.next.unwrap();
+    assert!(
+        next.words.contains("Open: 0 critical or high, 1 medium,"),
+        "{next:?}"
+    );
+    assert_eq!(next.answer, advice::Answer::Screen(advice::SCREEN_FINDINGS));
+}
+
 /// A live process whose command line names deepsec (as `run_life` checks).
 struct FakeDeepsec(std::process::Child);
 

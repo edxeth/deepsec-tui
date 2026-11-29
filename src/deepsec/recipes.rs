@@ -20,7 +20,13 @@
 //! - investigating waiting files and a new pass take at most 50 files
 //!   (`limit`, applied after selection at 72798).
 //! - re-checks start at HIGH (`min-severity` = HIGH covers CRITICAL and
-//!   HIGH, SEVERITY_ORDER2 73050, filter 73128).
+//!   HIGH, SEVERITY_ORDER2 73050, filter 73128). The filter selects
+//!   files: each file with a qualifying finding (73122-73134) is sent with
+//!   every finding in it that has no verdict, or every finding under
+//!   `force` (expectedFindingsForBatch, shouldRevalidateFinding 67531-67557).
+//! - sending findings to a worktree starts at HIGH (owner decision
+//!   2026-11-29): export's own order (SEVERITY_ORDER3 74148-74155) puts
+//!   HIGH_BUG above MEDIUM, and HIGH keeps critical and high only.
 //! - the four change checks and the re-check of failed files run in direct
 //!   mode, where deepsec ignores a file limit and a path filter (process2
 //!   call, 79317-79328); their bound is the exact file list the app
@@ -377,8 +383,8 @@ static RECIPES: &[Recipe] = &[
     },
     Recipe {
         id: ids::NEW_PASS,
-        name: "Look at everything again with a new pass",
-        when: "Reads every file again, also the ones reviewed already, 50 per run; continues the newest pass while files are left in it, else starts a new one.",
+        name: "Full re-audit (on purpose)",
+        when: "Pays for every file again, also the ones reviewed already, 50 per run, and reports known issues again.",
         command: CommandId::Process,
         values: &[("limit", "50")],
         file_list: None,
@@ -398,7 +404,7 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::RECHECK_AFTER_FIX,
         name: "Re-check serious findings after a fix",
-        when: "You fixed findings: the AI checks every high and critical finding again, also ones it checked before.",
+        when: "You fixed findings: the AI checks again every finding, of any severity, in each file that holds a high or critical one, also ones it checked before.",
         command: CommandId::Revalidate,
         values: &[("min-severity", "HIGH"), ("force", "true")],
         file_list: None,
@@ -433,12 +439,13 @@ static RECIPES: &[Recipe] = &[
     Recipe {
         id: ids::WORKTREE_FINDINGS,
         name: "Send findings to a worktree",
-        when: "Copies the open findings from medium up (critical, high, high bug, medium) as markdown files into a git worktree you pick, in a folder git ignores, for an agent that fixes them there.",
+        when: "Copies the open critical and high findings as markdown files into a git worktree you pick, in a folder git ignores, for an agent that fixes them there.",
         command: CommandId::Export,
-        // Medium and up by default: export ranks HIGH_BUG above MEDIUM
-        // (SEVERITY_ORDER3), so this keeps critical, high, high bug and
-        // medium and leaves the many minor bugs out of a fix round.
-        values: &[("format", "md-dir"), ("min-severity", "MEDIUM")],
+        // High and up by default (owner decision 2026-11-29): export ranks
+        // HIGH_BUG above MEDIUM (SEVERITY_ORDER3, 74148-74155), so HIGH
+        // keeps critical and high only: the finite list of one fix round,
+        // the same severities the after-fix re-check selects files by.
+        values: &[("format", "md-dir"), ("min-severity", "HIGH")],
         file_list: None,
         inputs: &[Input::ExportFolder, Input::Project],
         listed: true,
